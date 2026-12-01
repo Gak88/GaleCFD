@@ -4,12 +4,12 @@ GaleCFD runs on **Linux, Windows, macOS, and modern WebGPU browsers**, with nati
 
 ---
 
-## 1. Browser (WebGPU — Zero Installation)
+## 1. Browser (WebGPU)
 
-Open the live browser demo directly at **[https://gak88.github.io/GaleCFD/](https://gak88.github.io/GaleCFD/)**:
+Open the live WebGPU build directly at **[https://gak88.github.io/GaleCFD/](https://gak88.github.io/GaleCFD/)**:
 - **Windows / macOS:** Chrome/Edge 113+ or Safari 17.4+ with hardware acceleration enabled.
-- **Linux (Chrome / Chromium / Edge / Brave):** WebGPU is often disabled by default on Linux; open `chrome://flags/#enable-unsafe-webgpu`, set it to **Enabled**, and relaunch.
-- Drag and drop `.stl`, `.obj`, `.dxf`, or `.svg` files directly onto the 3D viewport, or select built-in aerodynamic & cooling-fan presets from the top bar.
+- **Linux (Chrome / Chromium / Brave / Edge / YaBrowser):** Hardware WebGPU and Vulkan are often disabled by default on Linux. Enable `chrome://flags/#enable-unsafe-webgpu` and `chrome://flags/#enable-vulkan` (`edge://flags/`, `brave://flags/`, `browser://flags/` in YaBrowser; also verify `#ignore-gpu-blocklist` if `webgpu found no adapters` occurs), relaunch the browser, and reload the page.
+- Load `.stl`, `.obj`, `.dxf`, or `.svg` files via drag-and-drop onto the 3D viewport, or select built-in aerodynamic and cooling-fan benchmark geometries.
 
 To serve the WebGPU build locally from source:
 ```bash
@@ -82,7 +82,7 @@ flatpak-builder --user --install --force-clean build-dir packaging/flatpak/org.g
 flatpak run org.galecfd.GaleCFD
 ```
 
-### Linux GPU / Vulkan / Wayland Quick Troubleshooting
+### Linux GPU / Vulkan / Wayland Troubleshooting
 - **Missing Vulkan ICD:** install Mesa Vulkan (`mesa-vulkan-drivers` on Debian/Ubuntu, `mesa-vulkan-drivers` on Fedora, `vulkan-radeon` / `vulkan-intel` / `nvidia-utils` on Arch). Verify with `vulkaninfo --summary`.
 - **Wayland vs X11 fallback:** if a compositing issue occurs on Wayland, force XWayland via `WAYLAND_DISPLAY="" galecfd` or force Wayland via `WINIT_UNIX_BACKEND=wayland`.
 - **F16 Ultra+ tier (`768×384×352`, 103.8M cells):** requires a GPU supporting Vulkan `shaderFloat16` and ≥ 8 GiB VRAM.
@@ -107,7 +107,7 @@ flatpak run org.galecfd.GaleCFD
 
 ---
 
-## 8. Building from Source & One-Click CAD Plugins
+## 8. Building from Source and CAD Integrations
 
 ### Build Native Binary
 ```bash
@@ -124,7 +124,7 @@ GaleCFD automatically writes runtime logs (`galecfd.log`) and panic crash dumps 
 
 You can also click **Save Log** or **Report Bug** directly inside the GUI sidebar.
 
-### One-Click CAD Bridges
+### CAD Integrations
 - **FreeCAD Workbench / Macro:** [`integrations/freecad/README.md`](../integrations/freecad/README.md)
 - **Blender 4.2+ Extension (N-Sidebar):** [`integrations/blender/README.md`](../integrations/blender/README.md)
 - **CADCraft 2D/3D + MCP Bridge:** [`integrations/cadcraft/README.md`](../integrations/cadcraft/README.md)

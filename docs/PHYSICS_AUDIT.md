@@ -1,4 +1,4 @@
-# GaleCFD 9-Suite Scientific Physics & Edge-Case Audit Report
+# GaleCFD Verification, Validation, and Numerical Stability Report
 
 - **GPU:** `NVIDIA GeForce RTX 4070 Ti SUPER` (`Vulkan`)
 - **Kernel:** In-Place AA-Pattern `D3Q19` **HRR-Cumulant (Geier et al. 2015 + Jacob et al. 2018)** + **TVD 2nd-order Quadratic Bouzidi SDF** + **WALE (Nicoud & Ducros 1999) / Spalding WMLES** + **2:1 Nested Grid Coupling** + **Momentum Exchange Method (MEM)**.
@@ -153,7 +153,7 @@
 - **3-Level Nested WMLES Note:** Exchange-point Spalding slip-velocity WMLES + `oy = 0` MovingBelt road continuity resolves the nose fillet (`R_nose = 21.5` voxels) and 4 stilts (`d = 6.4` voxels) at ERCOFTAC $Re_L = 2.78 \times 10^6$ ($1.97\%$ domain blockage).
 
 
-## 8. Compressed `f16` Parity & Numerical Robustness Torture
+## 8. Compressed `f16` Parity & Numerical Stability Tests
 
 ### 8A. IEEE-754 `f16` vs Exact `f32` Parity
 
@@ -169,10 +169,10 @@
 | 100000 | 0.5002 | 5000 | 1.3251 | 0.0531 | 0.1053% | 0 | 4609.3 |
 | 500000 | 0.5000 | 5000 | 1.3608 | 0.0524 | 0.1050% | 0 | 4740.4 |
 
-### 8C. Mid-Run Multi-Step Velocity Shock (`u_lb: 0.04 → 0.10 → 0.05`, Sphere `Re = 1000`, `192×96×96`)
+### 8C. Step-Change Inlet Velocity Transient (`u_lb: 0.04 → 0.10 → 0.05`, Sphere `Re = 1000`, `192×96×96`)
 
 - Stage 1 (`u_lb=0.04`, steps 0–1500): `Cd = 0.5723`, `bad = 0`
-- Stage 2 (`u_lb=0.10` shock, steps 1500–3500): `Cd = 0.4917`, `bad = 0`
+- Stage 2 (`u_lb=0.10` step increase, steps 1500–3500): `Cd = 0.4917`, `bad = 0`
 - Stage 3 (`u_lb=0.05` recovery, steps 3500–5500): `Cd = 0.4690`, max mass drift `3.4608%`, total bad cells `0`
 
 ## 9. Hardware Roofline Performance Summary (RTX 4070 Ti SUPER `672.0 GB/s` Peak & Parallel CPU BVH)

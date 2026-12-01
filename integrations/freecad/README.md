@@ -1,8 +1,8 @@
 # GaleCFD FreeCAD Integration
 
-Send any FreeCAD Part, Body, or Mesh selection directly into GaleCFD's GPU LBM wind tunnel or internal fan simulator.
+Export any FreeCAD Part, Body, or Mesh selection directly to GaleCFD for GPU Lattice Boltzmann simulation.
 
-## 3-Step Setup & Usage
+## Installation and Usage
 
 1. **Install as Workbench OR Macro:**
    - **Workbench (recommended):** Copy or symlink `integrations/freecad/` into your FreeCAD `Mod/GaleCFD/` folder (`~/.local/share/FreeCAD/Mod/GaleCFD/` on Linux, `%APPDATA%\FreeCAD\Mod\GaleCFD\` on Windows, `~/Library/Application Support/FreeCAD/Mod/GaleCFD/` on macOS).

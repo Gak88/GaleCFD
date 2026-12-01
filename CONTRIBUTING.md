@@ -21,7 +21,7 @@ cargo test -p aero-geo -p aero-core --release
 cargo test --workspace --release
 ```
 
-When modifying CFD kernels (`shaders/lbm_d3q19*.wgsl`, `shaders/boundary*.wgsl`, `shaders/grid_couple*.wgsl`), fan P–Q logic (`crates/aero-core/src/fans.rs`), or geometry/vector importers (`crates/aero-geo`), verify the automated physics benchmarks pass honestly without loosening tolerances:
+When modifying CFD kernels (`shaders/lbm_d3q19*.wgsl`, `shaders/boundary*.wgsl`, `shaders/grid_couple*.wgsl`), fan P–Q logic (`crates/aero-core/src/fans.rs`), or geometry/vector importers (`crates/aero-geo`), verify that the automated physics benchmarks pass without loosening tolerances:
 
 ```bash
 cargo run --release --bin galecfd -- --validate
@@ -36,7 +36,7 @@ cargo run --release --bin galecfd -- --bench
 - `crates/aero-render` — 3D orbit camera, surface $C_p$ mesh pipeline with double-sided cutaway clipping, X/Y/Z slices, 200k RK2 streamline ribbons, Q-criterion volumetric vortex raymarcher, offscreen PNG target
 - `crates/aero-app` — Desktop GUI (`egui` + `egui-wgpu`), headless CLI (`--validate`, `--physics-audit`, `--bench`, `--mode internal`, `--dxf`/`--svg`, `--screenshot`, `--csv`), and WebGPU WASM entrypoint
 - `shaders/` — Pure WGSL compute and render shaders shared across Vulkan, Metal, DX12, and browser WebGPU
-- `integrations/` — One-click CAD bridges for FreeCAD, Blender 4.2+, and CADCraft (`--mcp-stdio`)
+- `integrations/` — CAD integration plugins for FreeCAD, Blender 4.2+, and CADCraft (`--mcp-stdio`)
 
 ## Licensing
 
