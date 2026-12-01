@@ -60,14 +60,37 @@ impl GpuContext {
         instance: wgpu::Instance,
         compatible_surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, GpuError> {
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
+        let attempts = [
+            wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface,
                 force_fallback_adapter: false,
-            })
-            .await
-            .map_err(|_| GpuError::NoAdapter)?;
+            },
+            wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::None,
+                compatible_surface,
+                force_fallback_adapter: false,
+            },
+            wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::None,
+                compatible_surface,
+                force_fallback_adapter: true,
+            },
+        ];
+
+        let mut adapter_opt = None;
+        for (idx, opts) in attempts.iter().enumerate() {
+            match instance.request_adapter(opts).await {
+                Ok(a) => {
+                    adapter_opt = Some(a);
+                    break;
+                }
+                Err(e) => {
+                    log::warn!("GPU adapter request attempt {} failed: {e}", idx + 1);
+                }
+            }
+        }
+        let adapter = adapter_opt.ok_or(GpuError::NoAdapter)?;
 
         let adapter_info = adapter.get_info();
         let adapter_limits = adapter.limits();
@@ -79,19 +102,7 @@ impl GpuContext {
             wgpu::Features::empty()
         };
 
-        let required_limits = wgpu::Limits {
-            max_buffer_size: adapter_limits.max_buffer_size,
-            max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,
-            max_storage_buffers_per_shader_stage: adapter_limits
-                .max_storage_buffers_per_shader_stage,
-            max_compute_workgroups_per_dimension: adapter_limits
-                .max_compute_workgroups_per_dimension,
-            max_compute_invocations_per_workgroup: adapter_limits
-                .max_compute_invocations_per_workgroup,
-            max_texture_dimension_2d: adapter_limits.max_texture_dimension_2d,
-            max_texture_dimension_3d: adapter_limits.max_texture_dimension_3d,
-            ..Default::default()
-        };
+        let required_limits = adapter_limits.clone();
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {

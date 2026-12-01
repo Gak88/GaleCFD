@@ -1,6 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    aero_app::diagnostics::init_logging();
+    aero_app::diagnostics::install_panic_hook();
 
     use clap::Parser;
     let args = aero_app::CliArgs::parse();

@@ -7,7 +7,8 @@ GaleCFD runs on **Linux, Windows, macOS, and modern WebGPU browsers**, with nati
 ## 1. Browser (WebGPU — Zero Installation)
 
 Open the live browser demo directly at **[https://gak88.github.io/GaleCFD/](https://gak88.github.io/GaleCFD/)**:
-- **Chrome / Edge 113+**, **Safari 17.4+**, or **Firefox Nightly** (`dom.webgpu.enabled = true`).
+- **Windows / macOS:** Chrome/Edge 113+ or Safari 17.4+ with hardware acceleration enabled.
+- **Linux (Chrome / Chromium / Edge / Brave):** WebGPU is often disabled by default on Linux; open `chrome://flags/#enable-unsafe-webgpu`, set it to **Enabled**, and relaunch.
 - Drag and drop `.stl`, `.obj`, `.dxf`, or `.svg` files directly onto the 3D viewport, or select built-in aerodynamic & cooling-fan presets from the top bar.
 
 To serve the WebGPU build locally from source:
@@ -114,6 +115,14 @@ git clone https://github.com/Gak88/GaleCFD.git
 cd GaleCFD
 cargo run --release --bin galecfd
 ```
+
+### Reporting Bugs & Diagnostic Logs
+GaleCFD automatically writes runtime logs (`galecfd.log`) and panic crash dumps (`crash-*.log`) on desktop:
+- **Linux:** `~/.local/state/galecfd/galecfd.log`
+- **Windows:** `%LOCALAPPDATA%\GaleCFD\logs\galecfd.log`
+- **macOS:** `~/Library/Logs/GaleCFD/galecfd.log`
+
+You can also click **Save Log** or **Report Bug** directly inside the GUI sidebar.
 
 ### One-Click CAD Bridges
 - **FreeCAD Workbench / Macro:** [`integrations/freecad/README.md`](../integrations/freecad/README.md)

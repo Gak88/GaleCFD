@@ -24,10 +24,10 @@
       top: 10px;
       right: 12px;
       z-index: 20;
-      display: flex;
+      display: none;
       align-items: center;
       gap: 8px;
-      background: rgba(15, 22, 32, 0.86);
+      background: rgba(15, 22, 32, 0.88);
       border: 1px solid rgba(110, 170, 255, 0.28);
       border-radius: 10px;
       padding: 6px 10px;
@@ -55,19 +55,79 @@
       display: block;
       outline: none;
     }
+    #loading-overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      background: rgba(13, 18, 25, 0.92);
+      z-index: 40;
+      text-align: center;
+      padding: 24px;
+    }
     #webgpu-warning {
       display: none;
       position: fixed;
       inset: 24px;
-      max-width: 560px;
+      max-width: 620px;
       margin: auto;
       height: fit-content;
       padding: 24px;
-      border-radius: 12px;
-      background: #171f2a;
+      border-radius: 14px;
+      background: #151e29;
       border: 1px solid #d96b4e;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
       z-index: 50;
-      line-height: 1.5;
+      line-height: 1.55;
+      font-size: 14px;
+    }
+    #webgpu-warning h3 { margin-top: 0; color: #ff8c6b; }
+    #webgpu-warning code {
+      background: #0d131b;
+      padding: 2px 6px;
+      border-radius: 4px;
+      color: #8cc4ff;
+      font-size: 13px;
+    }
+    #webgpu-error-detail {
+      background: #0b1017;
+      border: 1px solid #2b3c52;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #f3b2a1;
+      overflow-x: auto;
+      margin: 12px 0;
+      white-space: pre-wrap;
+    }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .btn-row a, .btn-row button {
+      background: #1f4f8a;
+      color: #ffffff;
+      text-decoration: none;
+      border: 1px solid #3c7ac4;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-row a.secondary, .btn-row button.secondary {
+      background: #1b2533;
+      border-color: #364961;
+      color: #d6e4f5;
+    }
+    .btn-row a:hover, .btn-row button:hover {
+      filter: brightness(1.12);
     }
   </style>
 </head>
@@ -94,20 +154,58 @@
     <label for="stl-upload">Load STL/OBJ/DXF/SVG</label>
     <input id="stl-upload" type="file" accept=".stl,.obj,.dxf,.svg,.STL,.OBJ,.DXF,.SVG" />
   </div>
-  <div id="webgpu-warning">
-    <h3>WebGPU Required</h3>
-    <p>This browser build of GaleCFD requires a WebGPU-enabled browser (Chrome/Edge 113+, Safari 17.4+, or Firefox Nightly with WebGPU enabled). Use the native desktop binary for Vulkan/Metal/DX12 on any OS.</p>
+
+  <div id="loading-overlay">
+    <strong>Loading GaleCFD WebGPU…</strong>
+    <span style="opacity: 0.78; font-size: 13px;">Initializing WebAssembly &amp; GPU wind tunnel</span>
   </div>
+
+  <div id="webgpu-warning">
+    <h3>WebGPU Adapter Unavailable</h3>
+    <p>GaleCFD could not acquire a hardware WebGPU GPU adapter in this browser.</p>
+    <pre id="webgpu-error-detail">navigator.gpu is unavailable or returned no GPU adapter.</pre>
+    <ul style="padding-left: 20px; margin: 8px 0;">
+      <li><strong>Windows / macOS:</strong> Use Chrome/Edge 113+ or Safari 17.4+ with hardware acceleration enabled.</li>
+      <li><strong>Linux (Chrome / Chromium / Edge / Brave):</strong> Open <code>chrome://flags/#enable-unsafe-webgpu</code>, set it to <strong>Enabled</strong>, and click <strong>Relaunch</strong>.</li>
+      <li><strong>Or run natively at full speed:</strong> Download the desktop binary (Vulkan / Metal / DX12).</li>
+    </ul>
+    <div class="btn-row">
+      <a href="https://github.com/Gak88/GaleCFD/releases" target="_blank" rel="noopener">Download Native Desktop App</a>
+      <button type="button" id="copy-diag-btn" class="secondary">Copy Diagnostics</button>
+      <a href="https://github.com/Gak88/GaleCFD/issues/new?template=bug_report.yml" target="_blank" rel="noopener" class="secondary">Report Bug on GitHub</a>
+    </div>
+  </div>
+
   <canvas id="galecfd-canvas"></canvas>
   <script type="module">
+    const warn = document.getElementById('webgpu-warning');
+    const detail = document.getElementById('webgpu-error-detail');
+    const loading = document.getElementById('loading-overlay');
     if (!navigator.gpu) {
-      document.getElementById('webgpu-warning').style.display = 'block';
+      if (loading) loading.style.display = 'none';
+      if (detail) detail.textContent = 'navigator.gpu is undefined in this browser context.';
+      if (warn) warn.style.display = 'block';
     }
     const sel = document.getElementById('preset-select');
     if (sel) {
       sel.addEventListener('change', () => {
         if (window.wasmBindings && window.wasmBindings.load_preset_from_js) {
           window.wasmBindings.load_preset_from_js(sel.value);
+        }
+      });
+    }
+    const copyBtn = document.getElementById('copy-diag-btn');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        const wasmDiag = window.wasmBindings && window.wasmBindings.get_web_diagnostics
+          ? window.wasmBindings.get_web_diagnostics()
+          : (detail ? detail.textContent : 'WebGPU unavailable');
+        const info = wasmDiag + '\n\nUserAgent: ' + navigator.userAgent + '\nnavigator.gpu: ' + Boolean(navigator.gpu);
+        try {
+          await navigator.clipboard.writeText(info);
+          copyBtn.textContent = 'Copied!';
+        } catch (_) {
+          copyBtn.textContent = 'Copy Failed (check console)';
         }
       });
     }

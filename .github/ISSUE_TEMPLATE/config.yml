@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Installation & Troubleshooting Guide
+    url: https://github.com/Gak88/GaleCFD/blob/main/docs/INSTALL.md
+    about: Setup tips for Linux Vulkan, Wayland, macOS, Windows, and Linux WebGPU flags
+  - name: Live WebGPU Demo
+    url: https://gak88.github.io/GaleCFD/
+    about: Try GaleCFD directly in a WebGPU-capable browser

@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a bug, crash, WebGPU issue, or unexpected physics result in GaleCFD
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue!
+        Desktop GaleCFD automatically saves runtime logs to `galecfd.log` (and crash dumps to `crash-*.log`):
+        - **Linux:** `~/.local/state/galecfd/galecfd.log`
+        - **Windows:** `%LOCALAPPDATA%\GaleCFD\logs\galecfd.log`
+        - **macOS:** `~/Library/Logs/GaleCFD/galecfd.log`
+        You can also click **Save Log** directly inside the GaleCFD sidebar.
+
+  - type: input
+    id: version
+    attributes:
+      label: GaleCFD Version
+      placeholder: e.g. v1.0.0 or WebGPU demo
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: OS & Browser / GPU
+      placeholder: e.g. Arch Linux (Wayland), RTX 4070 Ti SUPER Vulkan / Chrome 130
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open GaleCFD ...
+        2. Load preset / drop file ...
+        3. Adjust setting ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostics Bundle / Logs (`galecfd.log` or "Save Log" output)
+      placeholder: Paste diagnostics output or drag-and-drop galecfd.log here
+      render: text

@@ -18,6 +18,7 @@ pub(crate) enum WebCommand {
 }
 
 static PENDING_EVENTS: Mutex<Vec<WebCommand>> = Mutex::new(Vec::new());
+static LAST_WEB_ERROR: Mutex<String> = Mutex::new(String::new());
 
 pub(crate) fn take_pending_events() -> Vec<WebCommand> {
     match PENDING_EVENTS.lock() {
@@ -33,6 +34,60 @@ fn push_event(cmd: WebCommand) {
     }
 }
 
+fn set_web_status(loading: bool, error_msg: Option<&str>) {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    if let Some(el) = doc.get_element_by_id("loading-overlay") {
+        let style = if loading {
+            "display:flex"
+        } else {
+            "display:none"
+        };
+        let _ = el.set_attribute("style", style);
+    }
+    if let Some(toolbar) = doc.get_element_by_id("toolbar") {
+        let style = if !loading && error_msg.is_none() {
+            "display:flex"
+        } else {
+            "display:none"
+        };
+        let _ = toolbar.set_attribute("style", style);
+    }
+    if let Some(warn) = doc.get_element_by_id("webgpu-warning") {
+        if let Some(msg) = error_msg {
+            if let Ok(mut guard) = LAST_WEB_ERROR.lock() {
+                *guard = msg.to_string();
+            }
+            if let Some(detail) = doc.get_element_by_id("webgpu-error-detail") {
+                detail.set_text_content(Some(msg));
+            }
+            let _ = warn.set_attribute("style", "display:block");
+        } else {
+            let _ = warn.set_attribute("style", "display:none");
+        }
+    }
+}
+
+fn sync_canvas_backing_size() -> Option<web_sys::HtmlCanvasElement> {
+    let win = web_sys::window()?;
+    let doc = win.document()?;
+    let canvas_el = doc.get_element_by_id("galecfd-canvas")?;
+    let canvas = canvas_el.dyn_into::<web_sys::HtmlCanvasElement>().ok()?;
+    let dpr = win.device_pixel_ratio().clamp(1.0, 3.0);
+    let css_w = f64::from(canvas.client_width().max(300));
+    let css_h = f64::from(canvas.client_height().max(200));
+    let px_w = (css_w * dpr).round().max(1.0) as u32;
+    let px_h = (css_h * dpr).round().max(1.0) as u32;
+    if canvas.width() != px_w {
+        canvas.set_width(px_w);
+    }
+    if canvas.height() != px_h {
+        canvas.set_height(px_h);
+    }
+    Some(canvas)
+}
+
 pub(crate) fn trigger_file_input() {
     if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
         if let Some(el) = doc.get_element_by_id("stl-upload") {
@@ -43,7 +98,7 @@ pub(crate) fn trigger_file_input() {
     }
 }
 
-pub(crate) fn download_csv(csv_text: &str) {
+pub(crate) fn download_text_file(filename: &str, mime: &str, text: &str) {
     let Some(win) = web_sys::window() else {
         return;
     };
@@ -51,9 +106,9 @@ pub(crate) fn download_csv(csv_text: &str) {
         return;
     };
     let parts = js_sys::Array::new();
-    parts.push(&JsValue::from_str(csv_text));
+    parts.push(&JsValue::from_str(text));
     let opts = web_sys::BlobPropertyBag::new();
-    opts.set_type("text/csv;charset=utf-8;");
+    opts.set_type(mime);
     let Ok(blob) = web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts) else {
         return;
     };
@@ -63,11 +118,26 @@ pub(crate) fn download_csv(csv_text: &str) {
     if let Ok(el) = doc.create_element("a") {
         if let Ok(a) = el.dyn_into::<web_sys::HtmlAnchorElement>() {
             a.set_href(&url);
-            a.set_download("galecfd_telemetry.csv");
+            a.set_download(filename);
             a.click();
         }
     }
     let _ = web_sys::Url::revoke_object_url(&url);
+}
+
+pub(crate) fn download_csv(csv_text: &str) {
+    download_text_file("galecfd_telemetry.csv", "text/csv;charset=utf-8;", csv_text);
+}
+
+#[wasm_bindgen]
+pub fn get_web_diagnostics() -> String {
+    let err = LAST_WEB_ERROR.lock().map(|g| g.clone()).unwrap_or_default();
+    let gpu_line = if err.is_empty() {
+        "WebGPU Browser Context"
+    } else {
+        err.as_str()
+    };
+    crate::diagnostics::build_diagnostics_report(gpu_line, "WebGPU WASM Session")
 }
 
 #[wasm_bindgen]
@@ -96,12 +166,14 @@ pub fn load_preset_from_js(name: &str) {
 
 pub fn run_wasm() {
     console_error_panic_hook::set_once();
-    let _ = console_log::init_with_level(log::Level::Info);
-
+    crate::diagnostics::init_logging();
+    set_web_status(true, None);
     install_browser_file_handlers();
 
     let Ok(event_loop) = EventLoop::new() else {
-        log::error!("Failed to initialize winit web event loop");
+        let msg = "Failed to initialize winit web event loop";
+        log::error!("{msg}");
+        set_web_status(false, Some(msg));
         return;
     };
     event_loop.spawn_app(WasmApp::default());
@@ -129,9 +201,18 @@ fn read_file_into_queue(file: web_sys::File) {
 }
 
 fn install_browser_file_handlers() {
-    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+    let Some(win) = web_sys::window() else {
         return;
     };
+    let Some(doc) = win.document() else {
+        return;
+    };
+
+    let on_win_resize = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        let _ = sync_canvas_backing_size();
+    });
+    let _ = win.add_event_listener_with_callback("resize", on_win_resize.as_ref().unchecked_ref());
+    on_win_resize.forget();
 
     if let Some(el) = doc.get_element_by_id("stl-upload") {
         let on_change = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
@@ -209,15 +290,20 @@ impl WasmApp {
                     ) {
                         Ok(state) => {
                             self.state = Some(state);
+                            set_web_status(false, None);
                             window.request_redraw();
                         }
                         Err(e) => {
-                            log::error!("RenderState initialization failed: {e}");
+                            let msg = format!("RenderState initialization failed: {e}");
+                            log::error!("{msg}");
+                            set_web_status(false, Some(&msg));
                         }
                     }
                 }
                 Err(e) => {
-                    log::error!("WebGPU adapter initialization failed: {e}");
+                    let msg = format!("WebGPU adapter initialization failed: {e}");
+                    log::error!("{msg}");
+                    set_web_status(false, Some(&msg));
                 }
             }
         }
@@ -231,31 +317,33 @@ impl ApplicationHandler for WasmApp {
         }
         self.init_started = true;
 
-        let canvas = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.get_element_by_id("galecfd-canvas"))
-            .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok());
-
+        let canvas = sync_canvas_backing_size();
         let attrs = Window::default_attributes()
             .with_title("GaleCFD WebGPU")
             .with_canvas(canvas);
 
         let Ok(window) = event_loop.create_window(attrs) else {
-            log::error!("Failed to attach winit window to canvas");
+            let msg = "Failed to attach winit window to canvas";
+            log::error!("{msg}");
+            set_web_status(false, Some(msg));
             return;
         };
         let window = Arc::new(window);
         let instance = GpuContext::create_instance();
         let Ok(surface) = instance.create_surface(window.clone()) else {
-            log::error!("Failed to create WebGPU surface");
+            let msg = "Failed to create WebGPU canvas surface";
+            log::error!("{msg}");
+            set_web_status(false, Some(msg));
             return;
         };
 
         let (tx, rx) = mpsc::channel();
         self.init_rx = Some(rx);
+        let wake_window = window.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let gpu_res = GpuContext::from_instance_and_surface(instance, Some(&surface)).await;
             let _ = tx.send((window, surface, gpu_res));
+            wake_window.request_redraw();
         });
     }
 
@@ -268,8 +356,5 @@ impl ApplicationHandler for WasmApp {
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
         self.poll_init();
-        if let Some(state) = &mut self.state {
-            state.render();
-        }
     }
 }

@@ -435,6 +435,9 @@ impl RenderState {
         let mut vis2d = Vis2dRenderer::new(&gpu.device, format);
         vis2d.bind_solver(&gpu.device, &solver2d);
 
+        #[cfg(target_arch = "wasm32")]
+        let grid_preset = GridPreset::Fast;
+        #[cfg(not(target_arch = "wasm32"))]
         let grid_preset =
             if u64::from(gpu.limits.max_storage_buffer_binding_size) >= 340 * 1024 * 1024 {
                 GridPreset::Default
@@ -1194,6 +1197,7 @@ impl RenderState {
         let mut open_file_clicked = false;
         let mut export_csv_clicked = false;
         let mut save_png_clicked = false;
+        let mut save_log_clicked = false;
         let mut viewport_rect = egui::Rect::NOTHING;
 
         let egui_ctx = self.egui_ctx.clone();
@@ -2050,6 +2054,15 @@ impl RenderState {
                                         self.recording_frames = !self.recording_frames;
                                     }
                                 });
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save Log").clicked() {
+                                        save_log_clicked = true;
+                                    }
+                                    ui.hyperlink_to(
+                                        "Report Bug",
+                                        crate::diagnostics::BUG_REPORT_URL,
+                                    );
+                                });
 
                                 ui.separator();
                                 let telem = self.backend.telemetry_solver();
@@ -2154,6 +2167,15 @@ impl RenderState {
                                     self.fps_ema,
                                     self.mlups_ema
                                 ));
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save Log").clicked() {
+                                        save_log_clicked = true;
+                                    }
+                                    ui.hyperlink_to(
+                                        "Report Bug",
+                                        crate::diagnostics::BUG_REPORT_URL,
+                                    );
+                                });
                             }
                         }
                     });
@@ -2217,6 +2239,25 @@ impl RenderState {
                 });
         });
 
+        let diag_report = if save_log_clicked {
+            let gpu_summary = format!(
+                "{} ({:?}), f16={}",
+                self.gpu.adapter_info.name, self.gpu.adapter_info.backend, self.gpu.has_shader_f16
+            );
+            let sim_summary = format!(
+                "{} | {} | {:?}",
+                self.raw_mesh.name,
+                self.grid_preset.label(),
+                self.sim_mode
+            );
+            Some(crate::diagnostics::build_diagnostics_report(
+                &gpu_summary,
+                &sim_summary,
+            ))
+        } else {
+            None
+        };
+
         #[cfg(not(target_arch = "wasm32"))]
         {
             if open_file_clicked {
@@ -2259,6 +2300,24 @@ impl RenderState {
                     self.save_clean_snapshot(&path);
                 }
             }
+            if let Some(report) = diag_report.as_deref() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("galecfd-diagnostics.txt")
+                    .add_filter("Log / Text", &["txt", "log", "md"])
+                    .save_file()
+                {
+                    match std::fs::write(&path, report) {
+                        Ok(()) => {
+                            self.status_banner = Some(format!("Saved log: {}", path.display()));
+                        }
+                        Err(e) => {
+                            self.error_banner = Some(format!("Log export failed: {e}"));
+                        }
+                    }
+                } else if let Some(auto_path) = crate::diagnostics::log_file_path() {
+                    self.status_banner = Some(format!("Live log: {}", auto_path.display()));
+                }
+            }
             if self.recording_frames && self.app_mode == AppMode::Tunnel3D {
                 self.recorded_frame_idx += 1;
                 let frame_path =
@@ -2277,6 +2336,13 @@ impl RenderState {
             if save_png_clicked {
                 self.status_banner =
                     Some("Right-click canvas -> Save Image for browser PNG snapshot".to_string());
+            }
+            if let Some(report) = diag_report.as_deref() {
+                crate::wasm::download_text_file(
+                    "galecfd-diagnostics.txt",
+                    "text/plain;charset=utf-8;",
+                    report,
+                );
             }
             let _ = self.recording_frames;
         }
@@ -2325,10 +2391,12 @@ impl RenderState {
             Ok(f) => f,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                 self.surface.configure(&self.gpu.device, &self.config);
+                self.window.request_redraw();
                 return;
             }
             Err(e) => {
                 log::warn!("Surface acquire error: {e}");
+                self.window.request_redraw();
                 return;
             }
         };
