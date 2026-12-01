@@ -50,14 +50,11 @@ jobs:
           appstreamcli validate --no-net packaging/linux/org.galecfd.GaleCFD.metainfo.xml
           python3 -c 'import yaml, xml.etree.ElementTree as ET; yaml.safe_load(open("packaging/flatpak/org.galecfd.GaleCFD.yml")); yaml.safe_load(open("packaging/windows/winget.yaml")); ET.parse("packaging/windows/galecfd.wxs")'
 
-  deploy-pages:
-    name: Build & Deploy WebGPU Demo to GitHub Pages
+  build-pages:
+    name: Build WebGPU Demo Bundle
     needs: [lint-and-test]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -73,5 +70,14 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist
+
+  deploy-pages:
+    name: Deploy WebGPU Demo to GitHub Pages
+    needs: [build-pages]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4

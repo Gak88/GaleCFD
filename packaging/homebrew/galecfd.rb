@@ -1,13 +1,13 @@
 cask "galecfd" do
-  version "1.0.0"
+  version "1.0.1"
 
   on_arm do
-    sha256 "cf8053ecd7d89abc50c90ff480a26bea1672c0838cbbd61bbb43aa27c4e240e0"
+    sha256 "3045ccef3b86f31034bab54fe7168d725b795f9e785b6f45c466d46b1e35f431"
     url "https://github.com/Gak88/GaleCFD/releases/download/v#{version}/GaleCFD-#{version}-arm64.dmg"
   end
 
   on_intel do
-    sha256 "d5baadbacdcc9ca0052b153926e6afb64576da4b88cf04e43b335577af4f49a0"
+    sha256 "001d4d549389d52cbf8ac3553b8d8a35b603f1881b817d2e922444f2391ba116"
     url "https://github.com/Gak88/GaleCFD/releases/download/v#{version}/GaleCFD-#{version}-x86_64.dmg"
   end
 
