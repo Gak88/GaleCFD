@@ -1,5 +1,5 @@
 PackageIdentifier: GaleCFD.GaleCFD
-PackageVersion: 1.0.1
+PackageVersion: 1.0.2
 PackageLocale: en-US
 Publisher: GaleCFD Contributors
 PackageName: GaleCFD Virtual Wind Tunnel
@@ -17,8 +17,8 @@ Tags:
 Installers:
   - Architecture: x64
     InstallerType: wix
-    InstallerUrl: https://github.com/Gak88/GaleCFD/releases/download/v1.0.1/GaleCFD-1.0.1-x86_64.msi
-    InstallerSha256: 14C4898CA430B765BF14ECFC53F8D570101A16122628F5945E9BD1354075261A
+    InstallerUrl: https://github.com/Gak88/GaleCFD/releases/download/v1.0.2/GaleCFD-1.0.2-x86_64.msi
+    InstallerSha256: C90BE03D184D289E63B825E848E59DC030A8726B93881A5ED49DCED5514AFBD8
     Commands:
       - galecfd
 ManifestType: singleton

@@ -1,6 +1,6 @@
 # Maintainer: Gak88 <87578068+Gak88@users.noreply.github.com>
 pkgname=galecfd-bin
-pkgver=1.0.1
+pkgver=1.0.2
 pkgrel=1
 pkgdesc="Real-time 3D GPU Lattice Boltzmann Virtual Wind Tunnel & Cooling Fan CFD Simulator"
 arch=('x86_64')
@@ -10,7 +10,7 @@ depends=('vulkan-icd-loader' 'libxkbcommon' 'wayland' 'gtk3')
 provides=('galecfd')
 conflicts=('galecfd')
 source_x86_64=("https://github.com/Gak88/GaleCFD/releases/download/v${pkgver}/galecfd-${pkgver}-x86_64-linux.tar.gz")
-sha256sums_x86_64=('f64c80a7a6b7271fa125c59b3894dd86edf86b516542cf53e38b69a2007c8925')
+sha256sums_x86_64=('c7e05b6631b1355d4eb271dbbf1947be00cd62c92384f97a811ac8a3f8e0124b')
 
 package() {
   install -Dm755 "${srcdir}/galecfd" "${pkgdir}/usr/bin/galecfd"
