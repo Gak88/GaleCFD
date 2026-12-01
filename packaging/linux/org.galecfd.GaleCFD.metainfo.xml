@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.galecfd.GaleCFD</id>
+  <name>GaleCFD</name>
+  <summary>Real-time 3D GPU Virtual Wind Tunnel &amp; Cooling Fan CFD Simulator</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <developer id="org.galecfd">
+    <name>GaleCFD Contributors</name>
+  </developer>
+  <description>
+    <p>
+      GaleCFD is an open-source, cross-platform In-Place AA-Pattern D3Q19 HRR-Cumulant
+      Lattice Boltzmann virtual wind tunnel and internal cooling-fan CFD simulator written
+      in pure Rust and WGSL (wgpu).
+    </p>
+    <p>
+      Load 3D STL/OBJ models or 2D DXF/SVG profiles, inspect real-time aerodynamic drag/lift
+      coefficients (Cd, Cl, L/D), P-Q fan operating points, surface pressure contours, GPU
+      streamlines, and volumetric Q-criterion vortex cores on Vulkan, Metal, DirectX 12, or WebGPU.
+    </p>
+  </description>
+  <launchable type="desktop-id">galecfd.desktop</launchable>
+  <provides>
+    <binary>galecfd</binary>
+  </provides>
+  <url type="homepage">https://github.com/Gak88/GaleCFD</url>
+  <url type="bugtracker">https://github.com/Gak88/GaleCFD/issues</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-12-01">
+      <description>
+        <p>
+          Public v1.0.0 release featuring Exchange-Point Slip WMLES, 2:1 nested refinement,
+          internal cooling-fan P-Q curve solver, pure-Rust DXF/SVG 2D and 3D extrusion importer,
+          and FreeCAD, Blender, and CADCraft integrations.
+        </p>
+      </description>
+    </release>
+  </releases>
+  <categories>
+    <category>Science</category>
+    <category>Engineering</category>
+    <category>Physics</category>
+  </categories>
+</component>

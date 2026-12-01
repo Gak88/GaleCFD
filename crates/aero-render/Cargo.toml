@@ -1,0 +1,16 @@
+[package]
+name = "aero-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+aero-core.workspace = true
+aero-geo.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+png.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true

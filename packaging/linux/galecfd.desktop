@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=GaleCFD
+GenericName=Virtual Wind Tunnel
+Comment=Real-time 3D GPU Lattice Boltzmann Virtual Wind Tunnel & Cooling Fan CFD
+Exec=galecfd --gui %F
+Icon=galecfd
+Terminal=false
+Categories=Science;Engineering;Physics;
+Keywords=CFD;LBM;Wind Tunnel;Aerodynamics;Fan;DXF;STL;
+MimeType=model/stl;model/obj;image/vnd.dxf;image/svg+xml;
+StartupNotify=true
+StartupWMClass=galecfd

@@ -1,0 +1,21 @@
+"""One-click FreeCAD macro to send the active selection to GaleCFD."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+# Also check GALECFD_FREECAD_DIR if macro was copied separately into ~/.local/share/FreeCAD/Macro
+_ENV_DIR = os.environ.get("GALECFD_FREECAD_DIR", "").strip()
+if _ENV_DIR and _ENV_DIR not in sys.path:
+    sys.path.insert(0, _ENV_DIR)
+
+import galecfd_freecad  # noqa: E402
+
+if __name__ == "__main__":
+    galecfd_freecad.open_dialog()

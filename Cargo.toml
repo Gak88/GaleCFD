@@ -1,0 +1,62 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/aero-core",
+    "crates/aero-geo",
+    "crates/aero-render",
+    "crates/aero-app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["Gak88", "GaleCFD Contributors"]
+repository = "https://github.com/Gak88/GaleCFD"
+
+[workspace.dependencies]
+aero-core = { path = "crates/aero-core" }
+aero-geo = { path = "crates/aero-geo" }
+aero-render = { path = "crates/aero-render" }
+
+wgpu = "27.0.1"
+egui = "0.33.3"
+egui-wgpu = "0.33.3"
+egui-winit = { version = "0.33.3", default-features = false, features = ["links"] }
+egui_plot = "0.34.0"
+winit = "0.30.13"
+
+bytemuck = { version = "1.25", features = ["derive"] }
+glam = { version = "0.30", features = ["bytemuck"] }
+png = "0.17"
+tobj = "4.0"
+rustfft = "6.4"
+thiserror = "2.0"
+anyhow = "1.0"
+log = "0.4"
+web-time = "1.1"
+
+# Native-only dependencies
+rayon = "1.12"
+pollster = "0.4"
+clap = { version = "4.6", features = ["derive"] }
+rfd = "0.16"
+env_logger = "0.10"
+
+# WASM-only dependencies
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = "0.3"
+console_error_panic_hook = "0.1"
+console_log = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1

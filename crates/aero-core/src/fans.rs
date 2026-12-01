@@ -1,0 +1,1133 @@
+//! Built-in 5-category cooling fan & blower preset library with P–Q curves and affinity laws.
+
+use crate::lattice::AIR_DENSITY_KG_M3;
+use std::f64::consts::PI;
+
+pub const PA_PER_MMH2O: f64 = 9.806_65;
+pub const M3S_PER_CFM: f64 = 0.000_471_947_443_2;
+pub const M3H_PER_CFM: f64 = 1.699_010_795_5;
+pub const LPM_PER_CFM: f64 = 28.316_846_592;
+pub const PQ_CURVE_EXPONENT: f64 = 1.6;
+
+#[inline]
+#[must_use]
+pub fn cfm_to_m3s(cfm: f64) -> f64 {
+    cfm * M3S_PER_CFM
+}
+
+#[inline]
+#[must_use]
+pub fn m3s_to_cfm(m3s: f64) -> f64 {
+    m3s / M3S_PER_CFM
+}
+
+#[inline]
+#[must_use]
+pub fn cfm_to_m3h(cfm: f64) -> f64 {
+    cfm * M3H_PER_CFM
+}
+
+#[inline]
+#[must_use]
+pub fn m3h_to_cfm(m3h: f64) -> f64 {
+    m3h / M3H_PER_CFM
+}
+
+#[inline]
+#[must_use]
+pub fn cfm_to_lpm(cfm: f64) -> f64 {
+    cfm * LPM_PER_CFM
+}
+
+#[inline]
+#[must_use]
+pub fn pa_to_mmh2o(pa: f64) -> f64 {
+    pa / PA_PER_MMH2O
+}
+
+#[inline]
+#[must_use]
+pub fn mmh2o_to_pa(mmh2o: f64) -> f64 {
+    mmh2o * PA_PER_MMH2O
+}
+
+#[inline]
+fn sanitize_pos_f32(v: f32, default: f32, min_v: f32, max_v: f32) -> f32 {
+    if v.is_finite() && v > 0.0 {
+        v.clamp(min_v, max_v)
+    } else {
+        default
+    }
+}
+
+/// Application category for cooling fans & blowers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FanCategory {
+    Printers3d,
+    PcCasesRadiators,
+    NasHomeServers,
+    ServersDataCenters,
+    Custom,
+}
+
+impl FanCategory {
+    pub const ALL: &'static [Self] = &[
+        Self::Printers3d,
+        Self::PcCasesRadiators,
+        Self::NasHomeServers,
+        Self::ServersDataCenters,
+        Self::Custom,
+    ];
+
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Printers3d => "3D Printers & Small Electronics",
+            Self::PcCasesRadiators => "PC Cases, Radiators & SFF/ITX",
+            Self::NasHomeServers => "NAS & Home Servers",
+            Self::ServersDataCenters => "Servers & Data Centers",
+            Self::Custom => "Custom Fan",
+        }
+    }
+}
+
+/// Aperture geometry of a fan discharge or blower nozzle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FanShape {
+    AxialCircle { diameter_mm: f32, hub_ratio: f32 },
+    RadialBlower { width_mm: f32, height_mm: f32 },
+}
+
+impl FanShape {
+    /// Open flow area in square meters (subtracts hub disk for axial fans).
+    #[must_use]
+    pub fn effective_area_m2(&self) -> f64 {
+        match *self {
+            Self::AxialCircle {
+                diameter_mm,
+                hub_ratio,
+            } => {
+                let d_m = f64::from(sanitize_pos_f32(diameter_mm, 80.0, 4.0, 1000.0)) * 1.0e-3;
+                let h = if hub_ratio.is_finite() {
+                    f64::from(hub_ratio.clamp(0.0, 0.75))
+                } else {
+                    0.35
+                };
+                0.25 * PI * d_m * d_m * (1.0 - h * h)
+            }
+            Self::RadialBlower {
+                width_mm,
+                height_mm,
+            } => {
+                let w_m = f64::from(sanitize_pos_f32(width_mm, 20.0, 2.0, 1000.0)) * 1.0e-3;
+                let h_m = f64::from(sanitize_pos_f32(height_mm, 15.0, 2.0, 1000.0)) * 1.0e-3;
+                w_m * h_m
+            }
+        }
+    }
+
+    /// Hydraulic diameter `D_h = 4A / P` in meters.
+    #[must_use]
+    pub fn hydraulic_diameter_m(&self) -> f64 {
+        match *self {
+            Self::AxialCircle {
+                diameter_mm,
+                hub_ratio,
+            } => {
+                let d_m = f64::from(sanitize_pos_f32(diameter_mm, 80.0, 4.0, 1000.0)) * 1.0e-3;
+                let h = if hub_ratio.is_finite() {
+                    f64::from(hub_ratio.clamp(0.0, 0.75))
+                } else {
+                    0.35
+                };
+                d_m * (1.0 - h).max(0.2)
+            }
+            Self::RadialBlower {
+                width_mm,
+                height_mm,
+            } => {
+                let w_m = f64::from(sanitize_pos_f32(width_mm, 20.0, 2.0, 1000.0)) * 1.0e-3;
+                let h_m = f64::from(sanitize_pos_f32(height_mm, 15.0, 2.0, 1000.0)) * 1.0e-3;
+                (2.0 * w_m * h_m) / (w_m + h_m)
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn is_axial(&self) -> bool {
+        matches!(self, Self::AxialCircle { .. })
+    }
+}
+
+/// Complete aerodynamic & geometric datasheet specification for a fan or blower.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FanSpec {
+    pub id: String,
+    pub name: String,
+    pub category: FanCategory,
+    pub shape: FanShape,
+    /// Housing dimensions `[width_mm, height_mm, depth_mm]`.
+    pub dims_mm: [f32; 3],
+    /// Maximum free-delivery airflow at 100% PWM `[CFM]`.
+    pub q_max_cfm: f32,
+    /// Maximum shutoff static pressure at `Q = 0`, 100% PWM `[Pa]`.
+    pub p_max_pa: f32,
+    /// Swirl velocity component relative to axial jet speed (`0.0` for counter-rotating/blowers).
+    pub swirl_ratio: f32,
+}
+
+impl FanSpec {
+    /// Clamped normalized rotational speed `n = PWM% / 100 ∈ [0.20, 1.00]`.
+    #[must_use]
+    pub fn pwm_fraction(pwm_pct: f32) -> f64 {
+        let p = if pwm_pct.is_finite() {
+            pwm_pct.clamp(20.0, 100.0)
+        } else {
+            100.0
+        };
+        f64::from(p) * 0.01
+    }
+
+    /// Affinity-law scaled free-delivery flow rate `Q_max(n) = Q_max * n [CFM]`.
+    #[must_use]
+    pub fn q_max_cfm_at_pwm(&self, pwm_pct: f32) -> f64 {
+        let q = f64::from(sanitize_pos_f32(self.q_max_cfm, 10.0, 0.05, 50_000.0));
+        q * Self::pwm_fraction(pwm_pct)
+    }
+
+    /// Affinity-law scaled shutoff static pressure `P_max(n) = P_max * n^2 [Pa]`.
+    #[must_use]
+    pub fn p_max_pa_at_pwm(&self, pwm_pct: f32) -> f64 {
+        let n = Self::pwm_fraction(pwm_pct);
+        let p = f64::from(sanitize_pos_f32(self.p_max_pa, 20.0, 0.1, 100_000.0));
+        p * n * n
+    }
+
+    /// Evaluates fan static pressure curve `ΔP(Q) = P_max * (1 - (Q / Q_max)^1.6) [Pa]`.
+    #[must_use]
+    pub fn pressure_at_flow_pa(&self, q_cfm: f64, pwm_pct: f32) -> f64 {
+        let q_max = self.q_max_cfm_at_pwm(pwm_pct);
+        let p_max = self.p_max_pa_at_pwm(pwm_pct);
+        if !q_cfm.is_finite() || q_max <= 1.0e-12 {
+            return 0.0;
+        }
+        let ratio = (q_cfm / q_max).clamp(0.0, 1.0);
+        p_max * (1.0 - ratio.powf(PQ_CURVE_EXPONENT))
+    }
+
+    /// Inverse P–Q curve: airflow `Q [CFM]` delivered against system static backpressure `ΔP [Pa]`.
+    #[must_use]
+    pub fn flow_at_pressure_cfm(&self, delta_p_pa: f64, pwm_pct: f32) -> f64 {
+        let q_max = self.q_max_cfm_at_pwm(pwm_pct);
+        let p_max = self.p_max_pa_at_pwm(pwm_pct);
+        if !delta_p_pa.is_finite() || p_max <= 1.0e-12 {
+            return 0.0;
+        }
+        let ratio = (delta_p_pa / p_max).clamp(0.0, 1.0);
+        q_max * (1.0 - ratio).powf(1.0 / PQ_CURVE_EXPONENT)
+    }
+
+    /// Mean free-air exit velocity across the effective aperture `U_open [m/s]`.
+    #[must_use]
+    pub fn open_air_velocity_ms(&self, pwm_pct: f32) -> f64 {
+        let q_m3s = cfm_to_m3s(self.q_max_cfm_at_pwm(pwm_pct));
+        q_m3s / self.shape.effective_area_m2().max(1.0e-7)
+    }
+
+    /// Low-Mach lattice velocity keeping `3 * P_max_lb <= 0.0036` for `< 0.2%` mean compressibility drift.
+    #[must_use]
+    pub fn recommended_u_lb(&self, pwm_pct: f32) -> f32 {
+        let u_open = self.open_air_velocity_ms(pwm_pct).max(0.1);
+        let p_max = self.p_max_pa_at_pwm(pwm_pct).max(0.1);
+        let u_lb_raw = ((0.0036 / 3.0) * AIR_DENSITY_KG_M3 * u_open * u_open / p_max).sqrt();
+        if u_lb_raw.is_finite() {
+            (u_lb_raw as f32).clamp(0.014, 0.055)
+        } else {
+            0.022
+        }
+    }
+
+    /// Samples `samples` `[Q_cfm, ΔP_pa]` points uniformly along the P–Q curve at `pwm_pct`.
+    #[must_use]
+    pub fn pq_curve_points(&self, pwm_pct: f32, samples: usize) -> Vec<[f64; 2]> {
+        let n_pts = samples.max(2);
+        let q_max = self.q_max_cfm_at_pwm(pwm_pct);
+        (0..n_pts)
+            .map(|i| {
+                let q = q_max * (i as f64) / ((n_pts - 1) as f64);
+                [q, self.pressure_at_flow_pa(q, pwm_pct)]
+            })
+            .collect()
+    }
+
+    /// Constructs a sanitized custom fan specification (never panics on invalid floats).
+    #[must_use]
+    pub fn custom(
+        name: impl Into<String>,
+        shape: FanShape,
+        q_max_cfm: f32,
+        p_max_pa: f32,
+        swirl_ratio: f32,
+    ) -> Self {
+        let sanitized_shape = match shape {
+            FanShape::AxialCircle {
+                diameter_mm,
+                hub_ratio,
+            } => FanShape::AxialCircle {
+                diameter_mm: sanitize_pos_f32(diameter_mm, 80.0, 5.0, 1000.0),
+                hub_ratio: if hub_ratio.is_finite() {
+                    hub_ratio.clamp(0.0, 0.70)
+                } else {
+                    0.35
+                },
+            },
+            FanShape::RadialBlower {
+                width_mm,
+                height_mm,
+            } => FanShape::RadialBlower {
+                width_mm: sanitize_pos_f32(width_mm, 20.0, 3.0, 1000.0),
+                height_mm: sanitize_pos_f32(height_mm, 15.0, 3.0, 1000.0),
+            },
+        };
+        let dims_mm = match sanitized_shape {
+            FanShape::AxialCircle { diameter_mm, .. } => [diameter_mm, diameter_mm, 25.0],
+            FanShape::RadialBlower {
+                width_mm,
+                height_mm,
+            } => [width_mm, height_mm, width_mm.max(height_mm)],
+        };
+        let raw_name = name.into();
+        let clean_name = if raw_name.trim().is_empty() {
+            "Custom Fan".to_string()
+        } else {
+            raw_name
+        };
+        Self {
+            id: "custom".to_string(),
+            name: clean_name,
+            category: FanCategory::Custom,
+            shape: sanitized_shape,
+            dims_mm,
+            q_max_cfm: sanitize_pos_f32(q_max_cfm, 50.0, 0.1, 20_000.0),
+            p_max_pa: sanitize_pos_f32(p_max_pa, 25.0, 0.5, 50_000.0),
+            swirl_ratio: if swirl_ratio.is_finite() {
+                swirl_ratio.clamp(0.0, 0.5)
+            } else {
+                0.0
+            },
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn axial(
+    id: &str,
+    name: &str,
+    category: FanCategory,
+    d_mm: f32,
+    depth_mm: f32,
+    hub_ratio: f32,
+    q_cfm: f32,
+    p_pa: f32,
+    swirl: f32,
+) -> FanSpec {
+    FanSpec {
+        id: id.to_string(),
+        name: name.to_string(),
+        category,
+        shape: FanShape::AxialCircle {
+            diameter_mm: d_mm,
+            hub_ratio,
+        },
+        dims_mm: [d_mm, d_mm, depth_mm],
+        q_max_cfm: q_cfm,
+        p_max_pa: p_pa,
+        swirl_ratio: swirl,
+    }
+}
+
+fn blower(
+    id: &str,
+    name: &str,
+    housing_mm: [f32; 3],
+    outlet_w_mm: f32,
+    outlet_h_mm: f32,
+    q_cfm: f32,
+    p_pa: f32,
+) -> FanSpec {
+    FanSpec {
+        id: id.to_string(),
+        name: name.to_string(),
+        category: FanCategory::Printers3d,
+        shape: FanShape::RadialBlower {
+            width_mm: outlet_w_mm,
+            height_mm: outlet_h_mm,
+        },
+        dims_mm: housing_mm,
+        q_max_cfm: q_cfm,
+        p_max_pa: p_pa,
+        swirl_ratio: 0.0,
+    }
+}
+
+/// Returns the complete built-in library of cooling fans across all 5 categories.
+#[must_use]
+pub fn all_fan_presets() -> Vec<FanSpec> {
+    use FanCategory::*;
+    vec![
+        // 1. 3D Printers & Small Electronics
+        axial(
+            "2510",
+            "Axial 2510 (25×10 mm)",
+            Printers3d,
+            25.0,
+            10.0,
+            0.44,
+            2.1,
+            18.0,
+            0.14,
+        ),
+        axial(
+            "3010",
+            "Axial 3010 (30×10 mm)",
+            Printers3d,
+            30.0,
+            10.0,
+            0.42,
+            3.6,
+            24.0,
+            0.14,
+        ),
+        axial(
+            "4010",
+            "Axial 4010 (40×10 mm Hotend)",
+            Printers3d,
+            40.0,
+            10.0,
+            0.40,
+            6.5,
+            26.0,
+            0.14,
+        ),
+        axial(
+            "4020",
+            "Axial 4020 (40×20 mm High-Static)",
+            Printers3d,
+            40.0,
+            20.0,
+            0.40,
+            8.2,
+            48.0,
+            0.15,
+        ),
+        axial(
+            "5010",
+            "Axial 5010 (50×10 mm)",
+            Printers3d,
+            50.0,
+            10.0,
+            0.38,
+            10.5,
+            28.0,
+            0.14,
+        ),
+        axial(
+            "6015",
+            "Axial 6015 (60×15 mm Electronics)",
+            Printers3d,
+            60.0,
+            15.0,
+            0.38,
+            18.0,
+            35.0,
+            0.13,
+        ),
+        axial(
+            "6025",
+            "Axial 6025 (60×25 mm PSU/Bay)",
+            Printers3d,
+            60.0,
+            25.0,
+            0.38,
+            25.0,
+            58.0,
+            0.14,
+        ),
+        blower(
+            "blower-3010",
+            "Radial Blower 3010 (11×7.5 mm outlet)",
+            [30.0, 30.0, 10.0],
+            11.0,
+            7.5,
+            1.6,
+            85.0,
+        ),
+        blower(
+            "blower-4010",
+            "Radial Blower 4010 (15×8 mm outlet)",
+            [40.0, 40.0, 10.0],
+            15.0,
+            8.0,
+            2.8,
+            130.0,
+        ),
+        blower(
+            "blower-4020",
+            "Radial Blower 4020 (16×16 mm outlet)",
+            [40.0, 40.0, 20.0],
+            16.0,
+            16.0,
+            4.2,
+            210.0,
+        ),
+        blower(
+            "5015",
+            "Radial Blower 5015 (20×15 mm outlet)",
+            [50.0, 50.0, 15.0],
+            20.0,
+            15.0,
+            5.8,
+            260.0,
+        ),
+        blower(
+            "5020",
+            "Radial Blower 5020 (20×17 mm outlet)",
+            [50.0, 50.0, 20.0],
+            20.0,
+            17.0,
+            7.4,
+            340.0,
+        ),
+        blower(
+            "7530",
+            "Radial Blower 7530 (32×26 mm outlet)",
+            [75.0, 75.0, 30.0],
+            32.0,
+            26.0,
+            16.5,
+            450.0,
+        ),
+        blower(
+            "9733",
+            "Radial Blower 9733 (52×29 mm high-flow)",
+            [97.0, 97.0, 33.0],
+            52.0,
+            29.0,
+            34.0,
+            620.0,
+        ),
+        axial(
+            "ws7040",
+            "CPAP Turbine WS7040 (18 mm hose, ~5.2 kPa)",
+            Printers3d,
+            18.0,
+            40.0,
+            0.0,
+            14.5,
+            5200.0,
+            0.05,
+        ),
+        // 2. PC Cases, Radiators & SFF/ITX
+        axial(
+            "8015",
+            "80×15 Slim Case Fan",
+            PcCasesRadiators,
+            80.0,
+            15.0,
+            0.36,
+            24.0,
+            11.0,
+            0.12,
+        ),
+        axial(
+            "8025",
+            "80×25 Case / SFF Fan",
+            PcCasesRadiators,
+            80.0,
+            25.0,
+            0.36,
+            32.0,
+            22.0,
+            0.13,
+        ),
+        axial(
+            "9214",
+            "92×14 Slim Low-Profile (SFF/ITX)",
+            PcCasesRadiators,
+            92.0,
+            14.0,
+            0.36,
+            29.7,
+            16.0,
+            0.12,
+        ),
+        axial(
+            "9225",
+            "92×25 Tower / ITX Cooler Fan",
+            PcCasesRadiators,
+            92.0,
+            25.0,
+            0.36,
+            46.0,
+            23.0,
+            0.13,
+        ),
+        axial(
+            "12015",
+            "120×15 Slim SFF/Radiator Fan",
+            PcCasesRadiators,
+            120.0,
+            15.0,
+            0.35,
+            55.0,
+            15.0,
+            0.12,
+        ),
+        axial(
+            "12025-af",
+            "120×25 Airflow Case Fan",
+            PcCasesRadiators,
+            120.0,
+            25.0,
+            0.34,
+            68.0,
+            19.0,
+            0.12,
+        ),
+        axial(
+            "12025-sp",
+            "120×25 Static Pressure Radiator",
+            PcCasesRadiators,
+            120.0,
+            25.0,
+            0.35,
+            60.0,
+            29.0,
+            0.12,
+        ),
+        axial(
+            "12030",
+            "120×30 High-Pressure (T30-class)",
+            PcCasesRadiators,
+            120.0,
+            30.0,
+            0.35,
+            101.0,
+            70.0,
+            0.13,
+        ),
+        axial(
+            "14015",
+            "140×15 Slim Case Fan",
+            PcCasesRadiators,
+            140.0,
+            15.0,
+            0.34,
+            66.0,
+            12.0,
+            0.11,
+        ),
+        axial(
+            "14025",
+            "140×25 Performance Radiator/Case",
+            PcCasesRadiators,
+            140.0,
+            25.0,
+            0.34,
+            85.0,
+            24.0,
+            0.12,
+        ),
+        axial(
+            "14030",
+            "140×30 High-Static Enthusiast",
+            PcCasesRadiators,
+            140.0,
+            30.0,
+            0.34,
+            112.0,
+            44.0,
+            0.12,
+        ),
+        axial(
+            "18032",
+            "180×32 High-Volume Chassis Fan",
+            PcCasesRadiators,
+            180.0,
+            32.0,
+            0.32,
+            150.0,
+            26.0,
+            0.10,
+        ),
+        axial(
+            "20030",
+            "200×30 Wide Mesh Intake Fan",
+            PcCasesRadiators,
+            200.0,
+            30.0,
+            0.32,
+            110.0,
+            14.0,
+            0.10,
+        ),
+        // 3. NAS & Home Servers
+        axial(
+            "nas-4020",
+            "40×20 Quiet Mini-NAS / Switch",
+            NasHomeServers,
+            40.0,
+            20.0,
+            0.40,
+            5.5,
+            22.0,
+            0.12,
+        ),
+        axial(
+            "nas-6025",
+            "60×25 Silent NAS Enclosure",
+            NasHomeServers,
+            60.0,
+            25.0,
+            0.38,
+            17.2,
+            21.0,
+            0.12,
+        ),
+        axial(
+            "nas-7015",
+            "70×15 Compact Storage Fan",
+            NasHomeServers,
+            70.0,
+            15.0,
+            0.38,
+            21.0,
+            15.0,
+            0.12,
+        ),
+        axial(
+            "nas-7025",
+            "70×25 NAS Drive Array Fan",
+            NasHomeServers,
+            70.0,
+            25.0,
+            0.38,
+            28.5,
+            28.0,
+            0.12,
+        ),
+        axial(
+            "nas-8025-q",
+            "80×25 Quiet Home-NAS Exhaust",
+            NasHomeServers,
+            80.0,
+            25.0,
+            0.36,
+            29.0,
+            19.0,
+            0.12,
+        ),
+        axial(
+            "nas-8025-hp",
+            "80×25 High-Pressure HDD Cage",
+            NasHomeServers,
+            80.0,
+            25.0,
+            0.38,
+            48.0,
+            62.0,
+            0.14,
+        ),
+        axial(
+            "nas-9225",
+            "92×25 NAS Backplane Fan",
+            NasHomeServers,
+            92.0,
+            25.0,
+            0.36,
+            44.0,
+            31.0,
+            0.12,
+        ),
+        axial(
+            "nas-12025",
+            "120×25 4–8 Bay HDD Cage Fan",
+            NasHomeServers,
+            120.0,
+            25.0,
+            0.35,
+            62.0,
+            34.0,
+            0.12,
+        ),
+        // 4. Servers & Data Centers
+        axial(
+            "4028",
+            "1U Server 40×28 High-Static",
+            ServersDataCenters,
+            40.0,
+            28.0,
+            0.42,
+            24.0,
+            390.0,
+            0.16,
+        ),
+        axial(
+            "4056",
+            "1U Dual-Rotor 40×56 Counter-Rotating",
+            ServersDataCenters,
+            40.0,
+            56.0,
+            0.42,
+            34.0,
+            960.0,
+            0.0,
+        ),
+        axial(
+            "6038",
+            "2U Server 60×38 Rack Fan",
+            ServersDataCenters,
+            60.0,
+            38.0,
+            0.40,
+            58.0,
+            360.0,
+            0.15,
+        ),
+        axial(
+            "6056",
+            "2U Dual-Rotor 60×56 Counter-Rotating",
+            ServersDataCenters,
+            60.0,
+            56.0,
+            0.40,
+            78.0,
+            820.0,
+            0.0,
+        ),
+        axial(
+            "8038",
+            "2U Server 80×38 High-Static Rack",
+            ServersDataCenters,
+            80.0,
+            38.0,
+            0.38,
+            96.0,
+            310.0,
+            0.15,
+        ),
+        axial(
+            "8056",
+            "2U Server 80×56 High-Pressure",
+            ServersDataCenters,
+            80.0,
+            56.0,
+            0.38,
+            122.0,
+            580.0,
+            0.14,
+        ),
+        axial(
+            "8076",
+            "2U Dual-Rotor 80×76 Counter-Rotating",
+            ServersDataCenters,
+            80.0,
+            76.0,
+            0.38,
+            148.0,
+            940.0,
+            0.0,
+        ),
+        axial(
+            "9238",
+            "3U Server 92×38 GPU Node Fan",
+            ServersDataCenters,
+            92.0,
+            38.0,
+            0.38,
+            135.0,
+            350.0,
+            0.14,
+        ),
+        axial(
+            "12038",
+            "4U / GPU Server 120×38 Heavy-Duty",
+            ServersDataCenters,
+            120.0,
+            38.0,
+            0.36,
+            220.0,
+            410.0,
+            0.14,
+        ),
+        axial(
+            "12076",
+            "4U Dual-Rotor 120×76 Counter-Rotating",
+            ServersDataCenters,
+            120.0,
+            76.0,
+            0.36,
+            290.0,
+            1050.0,
+            0.0,
+        ),
+        axial(
+            "14038",
+            "4U Compute Node 140×38 Server Fan",
+            ServersDataCenters,
+            140.0,
+            38.0,
+            0.35,
+            280.0,
+            380.0,
+            0.13,
+        ),
+        axial(
+            "17251",
+            "Cabinet Axial 172×51 High-Flow",
+            ServersDataCenters,
+            172.0,
+            51.0,
+            0.34,
+            390.0,
+            340.0,
+            0.12,
+        ),
+        axial(
+            "17215051",
+            "Cabinet Flattened 172×150×51 Rack Blower",
+            ServersDataCenters,
+            150.0,
+            51.0,
+            0.34,
+            350.0,
+            310.0,
+            0.12,
+        ),
+        // 5. Custom template
+        FanSpec::custom(
+            "Custom Datasheet Fan",
+            FanShape::AxialCircle {
+                diameter_mm: 80.0,
+                hub_ratio: 0.36,
+            },
+            45.0,
+            40.0,
+            0.10,
+        ),
+    ]
+}
+
+/// Returns presets belonging to `category`.
+#[must_use]
+pub fn fan_presets_in_category(category: FanCategory) -> Vec<FanSpec> {
+    all_fan_presets()
+        .into_iter()
+        .filter(|f| f.category == category)
+        .collect()
+}
+
+/// Resolves a fan preset by CLI/config ID or common alias (case-insensitive).
+#[must_use]
+pub fn find_fan_preset(query: &str) -> Option<FanSpec> {
+    let key = query.trim().to_ascii_lowercase().replace(['×', ' '], "");
+    if key.is_empty() {
+        return None;
+    }
+    let canonical = match key.as_str() {
+        "blower-5015" => "5015",
+        "blower-5020" => "5020",
+        "blower-7530" => "7530",
+        "blower-9733" => "9733",
+        "cpap-ws7040" => "ws7040",
+        "12025" | "120x25" => "12025-af",
+        "t30" | "120x30" => "12030",
+        "80x38" => "8038",
+        "4056-cr" => "4056",
+        "6056-cr" => "6056",
+        "8076-cr" => "8076",
+        "12076-cr" => "12076",
+        "172x51" => "17251",
+        "172x150x51" => "17215051",
+        "40x20" => "nas-4020",
+        "80x25" => "8025",
+        "92x25" => "9225",
+        "140x25" => "14025",
+        _ => key.as_str(),
+    };
+    all_fan_presets()
+        .into_iter()
+        .find(|f| f.id.eq_ignore_ascii_case(canonical))
+}
+
+/// Solves `P* = r_eff * (sum_i Q_i(P*))^2` via 40-step monotone bisection on `[0, max P_max]`.
+/// Returns `(operating_delta_p_pa, per_fan_flows_cfm)`.
+#[must_use]
+pub fn solve_parallel_pq_operating_point(
+    fans: &[(&FanSpec, f32)],
+    r_eff_pa_per_cfm2: f64,
+) -> (f64, Vec<f64>) {
+    if fans.is_empty() {
+        return (0.0, Vec::new());
+    }
+    let r = if r_eff_pa_per_cfm2.is_finite() && r_eff_pa_per_cfm2 > 0.0 {
+        r_eff_pa_per_cfm2
+    } else {
+        0.0
+    };
+    let p_hi_init = fans
+        .iter()
+        .map(|(f, pwm)| f.p_max_pa_at_pwm(*pwm))
+        .fold(0.0_f64, f64::max);
+    if p_hi_init <= 1.0e-12 {
+        return (0.0, vec![0.0; fans.len()]);
+    }
+
+    let mut lo = 0.0_f64;
+    let mut hi = p_hi_init;
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        let q_sum: f64 = fans
+            .iter()
+            .map(|(f, pwm)| f.flow_at_pressure_cfm(mid, *pwm))
+            .sum();
+        let p_sys = r * q_sum * q_sum;
+        // System curve p_sys(P) is strictly non-increasing while P is strictly increasing -> unique root
+        if p_sys >= mid {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let p_star = 0.5 * (lo + hi);
+    let q_each = fans
+        .iter()
+        .map(|(f, pwm)| f.flow_at_pressure_cfm(p_star, *pwm))
+        .collect();
+    (p_star, q_each)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fan_library_completeness_and_lookup() {
+        let all = all_fan_presets();
+        for cat in FanCategory::ALL {
+            assert!(
+                !fan_presets_in_category(*cat).is_empty(),
+                "Category {:?} must not be empty",
+                cat
+            );
+        }
+        assert!(all.len() >= 45);
+
+        let required_ids = [
+            "2510",
+            "3010",
+            "4010",
+            "4020",
+            "5010",
+            "6015",
+            "6025",
+            "blower-3010",
+            "blower-4010",
+            "blower-4020",
+            "5015",
+            "blower-5015",
+            "5020",
+            "7530",
+            "9733",
+            "ws7040",
+            "cpap-ws7040",
+            "8015",
+            "8025",
+            "9214",
+            "9225",
+            "12015",
+            "12025",
+            "12025-af",
+            "12025-sp",
+            "12030",
+            "t30",
+            "14015",
+            "14025",
+            "14030",
+            "18032",
+            "20030",
+            "nas-4020",
+            "nas-6025",
+            "nas-7015",
+            "nas-7025",
+            "nas-8025-q",
+            "nas-8025-hp",
+            "nas-9225",
+            "nas-12025",
+            "4028",
+            "4056",
+            "4056-cr",
+            "6038",
+            "6056",
+            "8038",
+            "8056",
+            "8076",
+            "9238",
+            "12038",
+            "12076",
+            "14038",
+            "17251",
+            "17215051",
+            "172x150x51",
+            "custom",
+        ];
+        for id in required_ids {
+            assert!(find_fan_preset(id).is_some(), "Missing fan preset '{id}'");
+        }
+        assert!(find_fan_preset("").is_none());
+        assert!(find_fan_preset("nonexistent-fan-xyz").is_none());
+    }
+
+    #[test]
+    fn pq_curve_affinity_laws_and_bisection() {
+        let f5015 = find_fan_preset("5015").expect("5015 blower");
+        assert!((f5015.q_max_cfm_at_pwm(50.0) - 0.5 * f64::from(f5015.q_max_cfm)).abs() < 1e-9);
+        assert!((f5015.p_max_pa_at_pwm(50.0) - 0.25 * f64::from(f5015.p_max_pa)).abs() < 1e-9);
+        assert!((pa_to_mmh2o(PA_PER_MMH2O) - 1.0).abs() < 1e-9);
+
+        // Round-trip PQ inverse check
+        for q_frac in [0.0, 0.2, 0.5, 0.85, 1.0] {
+            let q = q_frac * f5015.q_max_cfm_at_pwm(80.0);
+            let p = f5015.pressure_at_flow_pa(q, 80.0);
+            let q_back = f5015.flow_at_pressure_cfm(p, 80.0);
+            assert!(
+                (q - q_back).abs() < 1e-6,
+                "Round-trip mismatch: {q} vs {q_back}"
+            );
+        }
+
+        // Parallel 3x 8038 fans against system resistance
+        let f8038 = find_fan_preset("8038").expect("8038");
+        let fans = [(&f8038, 100.0_f32); 3];
+        let r_sys = 0.004;
+        let (p_star, q_vec) = solve_parallel_pq_operating_point(&fans, r_sys);
+        let q_tot: f64 = q_vec.iter().sum();
+        assert!((r_sys * q_tot * q_tot - p_star).abs() < 1e-5);
+        assert!((f8038.pressure_at_flow_pa(q_vec[0], 100.0) - p_star).abs() < 1e-5);
+
+        // Custom zero-panic sanitization under NaN/Inf/negative inputs
+        let bad = FanSpec::custom(
+            "",
+            FanShape::AxialCircle {
+                diameter_mm: f32::NAN,
+                hub_ratio: -9.0,
+            },
+            f32::INFINITY,
+            -10.0,
+            f32::NAN,
+        );
+        assert!(bad.q_max_cfm.is_finite() && bad.q_max_cfm > 0.0);
+        assert!(bad.p_max_pa.is_finite() && bad.p_max_pa > 0.0);
+        assert!(bad.open_air_velocity_ms(f32::NAN).is_finite());
+    }
+}

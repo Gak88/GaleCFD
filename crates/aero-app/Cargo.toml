@@ -1,0 +1,105 @@
+[package]
+name = "aero-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Real-time 3D GPU Lattice Boltzmann Virtual Wind Tunnel and Cooling Fan CFD Simulator"
+readme = "../../README.md"
+keywords = ["cfd", "lbm", "aerodynamics", "wgpu", "simulation"]
+categories = ["science", "simulation", "visualization"]
+
+[package.metadata.deb]
+name = "galecfd"
+maintainer = "Gak88 <87578068+Gak88@users.noreply.github.com>"
+copyright = "2026 GaleCFD Contributors"
+license-file = ["../../LICENSE-MIT", "0"]
+extended-description = """\
+GaleCFD is a real-time 3D GPU Lattice Boltzmann (D3Q19 HRR-Cumulant + WALE WMLES) \
+virtual wind tunnel and internal cooling-fan CFD simulator running natively via Vulkan/Metal/DX12 \
+and in browsers via WebGPU. Supports STL, OBJ, DXF, and SVG geometry."""
+depends = "$auto, libvulkan1, libxkbcommon0"
+section = "science"
+priority = "optional"
+assets = [
+    ["../../target/release/galecfd", "usr/bin/galecfd", "755"],
+    ["../../packaging/linux/galecfd.desktop", "usr/share/applications/galecfd.desktop", "644"],
+    ["../../packaging/linux/org.galecfd.GaleCFD.metainfo.xml", "usr/share/metainfo/org.galecfd.GaleCFD.metainfo.xml", "644"],
+    ["../../assets/icon.svg", "usr/share/icons/hicolor/scalable/apps/galecfd.svg", "644"],
+    ["../../assets/icon-256.png", "usr/share/icons/hicolor/256x256/apps/galecfd.png", "644"],
+    ["../../assets/icon.png", "usr/share/icons/hicolor/512x512/apps/galecfd.png", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "galecfd"
+assets = [
+    { source = "../../target/release/galecfd", dest = "/usr/bin/galecfd", mode = "755" },
+    { source = "../../packaging/linux/galecfd.desktop", dest = "/usr/share/applications/galecfd.desktop", mode = "644" },
+    { source = "../../packaging/linux/org.galecfd.GaleCFD.metainfo.xml", dest = "/usr/share/metainfo/org.galecfd.GaleCFD.metainfo.xml", mode = "644" },
+    { source = "../../assets/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/galecfd.svg", mode = "644" },
+    { source = "../../assets/icon-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/galecfd.png", mode = "644" },
+    { source = "../../assets/icon.png", dest = "/usr/share/icons/hicolor/512x512/apps/galecfd.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+vulkan-loader = "*"
+libxkbcommon = "*"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "galecfd"
+path = "src/main.rs"
+
+[dependencies]
+aero-core.workspace = true
+aero-geo.workspace = true
+aero-render.workspace = true
+anyhow.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+egui_plot.workspace = true
+glam.workspace = true
+log.workspace = true
+web-time.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+clap.workspace = true
+egui-winit = { workspace = true, features = ["clipboard", "wayland", "x11"] }
+env_logger.workspace = true
+pollster.workspace = true
+rfd.workspace = true
+rustfft.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook.workspace = true
+console_log.workspace = true
+getrandom = { version = "0.4", features = ["wasm_js"] }
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "HtmlInputElement",
+    "HtmlAnchorElement",
+    "Blob",
+    "BlobPropertyBag",
+    "Url",
+    "FileList",
+    "File",
+    "FileReader",
+    "DragEvent",
+    "DataTransfer",
+    "Event",
+    "EventTarget",
+    "ProgressEvent",
+    "console",
+] }

@@ -1,0 +1,33 @@
+id: org.galecfd.GaleCFD
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: galecfd
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=home:ro
+  - --filesystem=xdg-documents
+modules:
+  - name: galecfd
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/galecfd/cargo
+    build-commands:
+      - cargo --offline build --release --bin galecfd
+      - install -Dm755 target/release/galecfd /app/bin/galecfd
+      - install -Dm644 packaging/linux/galecfd.desktop /app/share/applications/org.galecfd.GaleCFD.desktop
+      - install -Dm644 packaging/linux/org.galecfd.GaleCFD.metainfo.xml /app/share/metainfo/org.galecfd.GaleCFD.metainfo.xml
+      - install -Dm644 assets/icon.svg /app/share/icons/hicolor/scalable/apps/org.galecfd.GaleCFD.svg
+      - install -Dm644 assets/icon-256.png /app/share/icons/hicolor/256x256/apps/org.galecfd.GaleCFD.png
+      - install -Dm644 assets/icon.png /app/share/icons/hicolor/512x512/apps/org.galecfd.GaleCFD.png
+    sources:
+      - type: git
+        url: https://github.com/Gak88/GaleCFD.git
+        tag: v1.0.0

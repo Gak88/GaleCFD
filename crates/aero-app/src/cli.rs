@@ -1,0 +1,1577 @@
+//! Headless CLI execution for 2D/3D simulations, screenshots, CSV telemetry, and asset generation.
+
+use aero_core::{
+    find_fan_preset, AreaMode, FanShape, FanSpec, FlowAxis, ForceSample, GpuContext, GridPreset,
+    GroundMode, InternalFlowTelemetry, Lbm2dConfig, Lbm2dSolver, Lbm3dConfig, Lbm3dSolver,
+    NestedGridSolver, SimulationMode, StoragePrecision, TurbulenceModel,
+};
+use aero_geo::{
+    load_mesh_file, load_vector2d_file, voxelize_mesh, GeometryPreset, Mesh, TransformConfig,
+};
+use aero_render::{
+    Colormap, EmitterMode, MeshSurfaceMode, OffscreenTarget, OrbitCamera, ParticleColorMode,
+    ParticleSettings, QCriterionColorMode, QCriterionSettings, RenderTarget, SceneOptions,
+    SceneRenderer, SliceScalarMode, SliceSettings, Vis2dMode, Vis2dRenderer,
+};
+use anyhow::{bail, Result};
+use clap::{Parser, ValueEnum};
+use glam::Vec3;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use web_time::Instant;
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Vis2dCliMode {
+    Vorticity,
+    Velocity,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum PresetCli {
+    Naca0012,
+    Naca2412,
+    Naca4412,
+    SlottedFlap,
+    SupercriticalSc20714,
+    EpplerE387,
+    Sphere,
+    Cylinder,
+    CoolingDuct,
+    #[value(name = "printer-duct-5015", alias = "printer-duct5015")]
+    PrinterDuct5015,
+    #[value(name = "server-chassis-2u", alias = "server-chassis2-u")]
+    ServerChassis2U,
+    FpvWing,
+    Ahmed25,
+    Ahmed25Stilts,
+    Ahmed35Stilts,
+    Cube,
+    FlatPlate90,
+}
+
+impl From<PresetCli> for GeometryPreset {
+    fn from(value: PresetCli) -> Self {
+        match value {
+            PresetCli::Naca0012 => Self::Naca0012,
+            PresetCli::Naca2412 => Self::Naca2412,
+            PresetCli::Naca4412 => Self::Naca4412,
+            PresetCli::SlottedFlap => Self::SlottedFlap,
+            PresetCli::SupercriticalSc20714 => Self::SupercriticalSc20714,
+            PresetCli::EpplerE387 => Self::EpplerE387,
+            PresetCli::Sphere => Self::Sphere,
+            PresetCli::Cylinder => Self::Cylinder,
+            PresetCli::CoolingDuct => Self::CoolingDuct,
+            PresetCli::PrinterDuct5015 => Self::PrinterDuct5015,
+            PresetCli::ServerChassis2U => Self::ServerChassis2U,
+            PresetCli::FpvWing => Self::FpvWing,
+            PresetCli::Ahmed25 => Self::Ahmed25,
+            PresetCli::Ahmed25Stilts => Self::Ahmed25Stilts,
+            PresetCli::Ahmed35Stilts => Self::Ahmed35Stilts,
+            PresetCli::Cube => Self::Cube,
+            PresetCli::FlatPlate90 => Self::FlatPlate90,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum SimModeCli {
+    External,
+    Internal,
+}
+
+impl From<SimModeCli> for SimulationMode {
+    fn from(value: SimModeCli) -> Self {
+        match value {
+            SimModeCli::External => Self::ExternalTunnel,
+            SimModeCli::Internal => Self::InternalFlow,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum FanAxisCli {
+    PosX,
+    NegX,
+    PosY,
+    NegY,
+    PosZ,
+    NegZ,
+}
+
+impl From<FanAxisCli> for FlowAxis {
+    fn from(value: FanAxisCli) -> Self {
+        match value {
+            FanAxisCli::PosX => Self::PosX,
+            FanAxisCli::NegX => Self::NegX,
+            FanAxisCli::PosY => Self::PosY,
+            FanAxisCli::NegY => Self::NegY,
+            FanAxisCli::PosZ => Self::PosZ,
+            FanAxisCli::NegZ => Self::NegZ,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum GridCli {
+    Fast,
+    Default,
+    High,
+    Ultra,
+    UltraPlus,
+}
+
+impl From<GridCli> for GridPreset {
+    fn from(value: GridCli) -> Self {
+        match value {
+            GridCli::Fast => Self::Fast,
+            GridCli::Default => Self::Default,
+            GridCli::High => Self::High,
+            GridCli::Ultra => Self::Ultra,
+            GridCli::UltraPlus => Self::UltraPlus,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum GroundCli {
+    FreeSlip,
+    NoSlip,
+    MovingBelt,
+}
+
+impl From<GroundCli> for GroundMode {
+    fn from(value: GroundCli) -> Self {
+        match value {
+            GroundCli::FreeSlip => Self::FreeSlip,
+            GroundCli::NoSlip => Self::StationaryWall,
+            GroundCli::MovingBelt => Self::MovingBelt,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum TurbulenceCli {
+    Auto,
+    None,
+    Wale,
+    Wmles,
+}
+
+impl From<TurbulenceCli> for TurbulenceModel {
+    fn from(value: TurbulenceCli) -> Self {
+        match value {
+            TurbulenceCli::Auto => Self::Auto,
+            TurbulenceCli::None => Self::None,
+            TurbulenceCli::Wale => Self::Wale,
+            TurbulenceCli::Wmles => Self::WaleWallModeled,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Vis3dScalarCli {
+    Velocity,
+    Cp,
+    Vorticity,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum ColormapCli {
+    Turbo,
+    Viridis,
+    Coolwarm,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum CameraCli {
+    Iso,
+    Side,
+    Cutaway,
+    Wing3d,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum SurfaceCli {
+    Cp,
+    Shaded,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum EmitterCli {
+    Focus,
+    Rake,
+    Grid,
+    FanPorts,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum AreaCli {
+    Frontal,
+    Planform,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum PrecisionCli {
+    F32,
+    F16,
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "galecfd",
+    version,
+    about = "GaleCFD — 3D GPU Virtual Wind Tunnel (Rust + wgpu)"
+)]
+pub struct CliArgs {
+    /// Run the automated 4-benchmark scientific validation suite and write docs/VALIDATION.md
+    #[arg(long)]
+    pub validate: bool,
+
+    /// Run extended 9-suite real-physics audit & numerical torture tests (writes docs/PHYSICS_AUDIT.md)
+    #[arg(long)]
+    pub physics_audit: bool,
+
+    /// Benchmark f32 vs f16 throughput (MLUPS/s & VRAM) across grid resolutions
+    #[arg(long)]
+    pub bench: bool,
+
+    /// Run the 2D D2Q9 Kármán vortex street benchmark/screenshot
+    #[arg(long)]
+    pub demo_2d: bool,
+
+    /// Export built-in sample STL meshes into assets/
+    #[arg(long)]
+    pub export_assets: bool,
+
+    /// Built-in 3D geometry preset
+    #[arg(long, value_enum, default_value_t = PresetCli::Naca0012)]
+    pub preset: PresetCli,
+
+    /// Load custom .stl file for 3D simulation
+    #[arg(long)]
+    pub stl: Option<PathBuf>,
+
+    /// Load custom .obj file for 3D simulation
+    #[arg(long)]
+    pub obj: Option<PathBuf>,
+
+    /// Load 2D .dxf CAD profile (use --2d for 2D wind tunnel, or --extrude for 3D)
+    #[arg(long)]
+    pub dxf: Option<PathBuf>,
+
+    /// Load 2D .svg vector drawing (use --2d for 2D wind tunnel, or --extrude for 3D)
+    #[arg(long)]
+    pub svg: Option<PathBuf>,
+
+    /// 3D extrusion depth in meters when loading --dxf or --svg into the 3D tunnel
+    #[arg(long, default_value_t = 0.1)]
+    pub extrude: f32,
+
+    /// Run 2D real-time D2Q9 tunnel mode (supports --dxf / --svg or default cylinder)
+    #[arg(long = "2d")]
+    pub mode_2d: bool,
+
+    /// Force launching interactive desktop GUI initialized with the given flags
+    #[arg(long)]
+    pub gui: bool,
+
+    /// Force headless execution even without --screenshot / --csv / --validate
+    #[arg(long)]
+    pub headless: bool,
+
+    /// 3D grid resolution preset
+    #[arg(long, value_enum, default_value_t = GridCli::Default)]
+    pub grid: GridCli,
+
+    /// Angle of attack in degrees (+AoA pitches nose up)
+    #[arg(long, default_value_t = 0.0)]
+    pub aoa: f32,
+
+    /// Freestream air speed in m/s
+    #[arg(long, default_value_t = 15.0)]
+    pub speed: f32,
+
+    /// Number of LBM steps to run
+    #[arg(long, default_value_t = 2000)]
+    pub steps: u32,
+
+    /// Output PNG path for headless screenshot
+    #[arg(long)]
+    pub screenshot: Option<PathBuf>,
+
+    /// Output CSV path for aerodynamic telemetry time series
+    #[arg(long)]
+    pub csv: Option<PathBuf>,
+
+    /// 2D demo visualization mode
+    #[arg(long, value_enum, default_value_t = Vis2dCliMode::Vorticity)]
+    pub vis: Vis2dCliMode,
+
+    /// 3D slice scalar field mode
+    #[arg(long, value_enum, default_value_t = Vis3dScalarCli::Velocity)]
+    pub vis_mode: Vis3dScalarCli,
+
+    /// 3D slice colormap
+    #[arg(long, value_enum, default_value_t = ColormapCli::Turbo)]
+    pub colormap: ColormapCli,
+
+    /// Camera preset for 3D headless screenshots
+    #[arg(long, value_enum, default_value_t = CameraCli::Iso)]
+    pub camera: CameraCli,
+
+    /// Surface coloring mode on the 3D STL model
+    #[arg(long, value_enum, default_value_t = SurfaceCli::Cp)]
+    pub surface: SurfaceCli,
+
+    /// Enable/disable 3D GPU streamlines
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    pub streamlines: bool,
+
+    /// Enable/disable Z midplane slice on headless 3D screenshots
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    pub z_slice: bool,
+
+    /// Enable volumetric 3D Q-criterion vortex core rendering
+    #[arg(long)]
+    pub q_criterion: bool,
+
+    /// Dimensionless Q-criterion isosurface threshold
+    #[arg(long, default_value_t = 2.8)]
+    pub q_threshold: f32,
+
+    /// Volumetric Q-criterion vortex opacity
+    #[arg(long, default_value_t = 0.78)]
+    pub q_opacity: f32,
+
+    /// Enable cutaway clipping of the 3D mesh along the Z slice
+    #[arg(long)]
+    pub cutaway: bool,
+
+    /// Streamline emitter layout
+    #[arg(long, value_enum)]
+    pub emitter: Option<EmitterCli>,
+
+    /// Simulation flow mode (`external` wind tunnel or `internal` fan/blower duct)
+    #[arg(long, value_enum)]
+    pub mode: Option<SimModeCli>,
+
+    /// Cooling fan preset ID/alias for internal mode (e.g. `5015`, `8038`, `ws7040`, `custom`)
+    #[arg(long)]
+    pub fan: Option<String>,
+
+    /// Fan PWM duty cycle setpoint `[20..100]`%
+    #[arg(long, default_value_t = 100.0)]
+    pub fan_pwm: f32,
+
+    /// Custom/override fan free-delivery flow rate in CFM
+    #[arg(long)]
+    pub fan_cfm: Option<f32>,
+
+    /// Custom/override fan max static pressure in Pa
+    #[arg(long)]
+    pub fan_pa: Option<f32>,
+
+    /// Override fan discharge axis (`pos-x`, `neg-x`, `pos-y`, `neg-y`, `pos-z`, `neg-z`)
+    #[arg(long, value_enum)]
+    pub fan_axis: Option<FanAxisCli>,
+
+    /// Enable Y-normal horizontal slice plane at normalized height `[0..1]`
+    #[arg(long)]
+    pub y_slice: Option<f32>,
+
+    /// Clip mesh geometry above normalized height `[0..1]` for cutaway visualization
+    #[arg(long)]
+    pub cut_y: Option<f32>,
+
+    /// Reference area mode for Cd/Cl
+    #[arg(long, value_enum)]
+    pub area_mode: Option<AreaCli>,
+
+    /// Lattice distribution storage precision (f32 or f16 compressed)
+    #[arg(long, value_enum, default_value_t = PrecisionCli::F32)]
+    pub precision: PrecisionCli,
+
+    /// Reynolds number (2D demo or 3D override)
+    #[arg(long)]
+    pub re: Option<f32>,
+
+    /// Enable automatic 2:1 nested refinement patch around the geometry
+    #[arg(long)]
+    pub nested: bool,
+
+    /// Tunnel floor boundary condition (`free-slip`, `no-slip`, `moving-belt`)
+    #[arg(long, value_enum)]
+    pub ground: Option<GroundCli>,
+
+    /// Turbulence model override
+    #[arg(long, value_enum, default_value_t = TurbulenceCli::Auto)]
+    pub turbulence: TurbulenceCli,
+}
+
+impl CliArgs {
+    #[must_use]
+    pub fn has_custom_geometry(&self) -> bool {
+        self.stl.is_some() || self.obj.is_some() || self.dxf.is_some() || self.svg.is_some()
+    }
+
+    #[must_use]
+    pub fn is_headless(&self) -> bool {
+        if self.gui {
+            return false;
+        }
+        self.headless
+            || self.validate
+            || self.physics_audit
+            || self.bench
+            || self.demo_2d
+            || self.export_assets
+            || self.screenshot.is_some()
+            || self.csv.is_some()
+            || self.has_custom_geometry()
+            || self.mode_2d
+    }
+}
+
+pub fn export_sample_assets(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let items = [
+        ("sphere.stl", GeometryPreset::Sphere.build_mesh()),
+        ("naca0012.stl", GeometryPreset::Naca0012.build_mesh()),
+        ("cooling_duct.stl", GeometryPreset::CoolingDuct.build_mesh()),
+        ("fpv_wing.stl", GeometryPreset::FpvWing.build_mesh()),
+    ];
+    for (name, mesh) in items {
+        std::fs::write(dir.join(name), mesh.to_binary_stl_bytes())?;
+    }
+    Ok(())
+}
+
+pub fn write_telemetry_csv(path: &Path, samples: &[ForceSample]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+    writeln!(
+        f,
+        "step,time_s,cd,cl,cs_side,l_over_d,drag_n,lift_n,side_n,mass_drift_pct"
+    )?;
+    for s in samples {
+        writeln!(
+            f,
+            "{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
+            s.step,
+            s.time_s,
+            s.cd,
+            s.cl,
+            s.cs_side,
+            s.l_over_d,
+            s.drag_n,
+            s.lift_n,
+            s.side_n,
+            s.mass_drift_pct
+        )?;
+    }
+    Ok(())
+}
+
+/// Validates CLI numeric ranges and flag combinations before touching GPU resources.
+pub fn validate_cli_args(args: &CliArgs) -> Result<()> {
+    if !args.aoa.is_finite() || !(-90.0..=90.0).contains(&args.aoa) {
+        bail!(
+            "--aoa must be finite and within [-90, 90], got {}",
+            args.aoa
+        );
+    }
+    if !args.speed.is_finite() || args.speed <= 0.0 || args.speed > 300.0 {
+        bail!("--speed must be within (0, 300] m/s, got {}", args.speed);
+    }
+    if let Some(re) = args.re {
+        if !re.is_finite() || re < 1.0 || re > 1.0e8 {
+            bail!("--re must be within [1, 1e8], got {re}");
+        }
+    }
+    if !args.q_threshold.is_finite() || args.q_threshold < 0.0 {
+        bail!(
+            "--q-threshold must be finite and non-negative, got {}",
+            args.q_threshold
+        );
+    }
+    if !args.q_opacity.is_finite() || !(0.0..=1.0).contains(&args.q_opacity) {
+        bail!("--q-opacity must be within [0, 1], got {}", args.q_opacity);
+    }
+    if !args.fan_pwm.is_finite() || !(20.0..=100.0).contains(&args.fan_pwm) {
+        bail!(
+            "--fan-pwm must be finite and within [20, 100], got {}",
+            args.fan_pwm
+        );
+    }
+    if let Some(cfm) = args.fan_cfm {
+        if !cfm.is_finite() || cfm <= 0.0 || cfm > 50_000.0 {
+            bail!("--fan-cfm must be within (0, 50000], got {cfm}");
+        }
+    }
+    if let Some(pa) = args.fan_pa {
+        if !pa.is_finite() || pa <= 0.0 || pa > 50_000.0 {
+            bail!("--fan-pa must be within (0, 50000], got {pa}");
+        }
+    }
+    if let Some(ys) = args.y_slice {
+        if !ys.is_finite() || !(0.0..=1.0).contains(&ys) {
+            bail!("--y-slice must be within [0, 1], got {ys}");
+        }
+    }
+    if let Some(cy) = args.cut_y {
+        if !cy.is_finite() || !(0.0..=1.0).contains(&cy) {
+            bail!("--cut-y must be within [0, 1], got {cy}");
+        }
+    }
+    if !args.extrude.is_finite() || args.extrude <= 0.0 || args.extrude > 100.0 {
+        bail!("--extrude must be within (0, 100] m, got {}", args.extrude);
+    }
+    let custom_sources = [
+        args.stl.is_some(),
+        args.obj.is_some(),
+        args.dxf.is_some(),
+        args.svg.is_some(),
+    ]
+    .into_iter()
+    .filter(|&b| b)
+    .count();
+    if custom_sources > 1 {
+        bail!("Specify only one of --stl, --obj, --dxf, or --svg");
+    }
+    if args.mode_2d && (args.stl.is_some() || args.obj.is_some()) {
+        bail!("--2d mode supports the default cylinder or --dxf / --svg, not --stl / --obj");
+    }
+    Ok(())
+}
+
+pub fn run_cli(args: CliArgs) -> Result<()> {
+    validate_cli_args(&args)?;
+
+    if args.validate {
+        let passed = crate::validation::run_validation_suite()?;
+        if !passed {
+            bail!("One or more scientific validation benchmarks failed (see docs/VALIDATION.md)");
+        }
+        return Ok(());
+    }
+
+    if args.physics_audit {
+        return crate::physics_audit::run_physics_audit();
+    }
+
+    if args.bench {
+        return crate::validation::run_gpu_benchmark();
+    }
+
+    if args.export_assets {
+        let dir = PathBuf::from("assets");
+        export_sample_assets(&dir)?;
+        println!("Exported sample STL assets to {}", dir.display());
+        if !args.demo_2d && args.screenshot.is_none() && args.csv.is_none() {
+            return Ok(());
+        }
+    }
+
+    if args.demo_2d || args.mode_2d {
+        return run_2d_demo(&args);
+    }
+
+    run_3d_headless(&args)
+}
+
+fn run_2d_demo(args: &CliArgs) -> Result<()> {
+    let gpu = GpuContext::new_headless_blocking()?;
+    let cfg = Lbm2dConfig {
+        reynolds: args.re.unwrap_or(160.0),
+        ..Default::default()
+    };
+    let mut solver = Lbm2dSolver::new(gpu.clone(), cfg.clone())?;
+    if let Some(vec_path) = args.dxf.as_ref().or(args.svg.as_ref()) {
+        let vec2d = load_vector2d_file(vec_path)?;
+        let (mask, char_len) = vec2d.rasterize_2d(cfg.nx, cfg.ny, args.aoa, 0.36, 0.28);
+        solver.set_obstacle_mask(&mask, Some(char_len))?;
+    }
+    solver.step_batch(args.steps, true)?;
+    let stats = solver.read_stats()?;
+
+    println!(
+        "2D_DEMO steps={} mlups={:.2} mass={:.2} drift_pct={:.4} bad_cells={} vram_mib={:.2}",
+        stats.step,
+        stats.mlups,
+        stats.total_mass,
+        stats.mass_drift_pct,
+        stats.bad_cells,
+        stats.vram_bytes as f64 / (1024.0 * 1024.0)
+    );
+
+    if stats.bad_cells > 0 {
+        bail!(
+            "2D simulation produced {} NaN/Inf/invalid cells",
+            stats.bad_cells
+        );
+    }
+
+    if let Some(path) = &args.screenshot {
+        let target = OffscreenTarget::new(&gpu.device, cfg.nx * 3, cfg.ny * 3);
+        let mut vis = Vis2dRenderer::new(&gpu.device, target.color_format);
+        vis.bind_solver(&gpu.device, &solver);
+        let mode = match args.vis {
+            Vis2dCliMode::Vorticity => Vis2dMode::Vorticity,
+            Vis2dCliMode::Velocity => Vis2dMode::Velocity,
+        };
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("demo-2d-screenshot"),
+            });
+        vis.render(
+            &gpu.queue,
+            &mut encoder,
+            &target.color_view,
+            &solver,
+            mode,
+            None,
+        );
+        gpu.queue.submit(Some(encoder.finish()));
+        target.save_png_blocking(&gpu, path)?;
+        println!("Saved screenshot to {}", path.display());
+    }
+    Ok(())
+}
+
+fn load_cli_mesh(args: &CliArgs) -> Result<Mesh> {
+    if let Some(path) = &args.stl {
+        return Ok(load_mesh_file(path)?);
+    }
+    if let Some(path) = &args.obj {
+        return Ok(load_mesh_file(path)?);
+    }
+    if let Some(path) = args.dxf.as_ref().or(args.svg.as_ref()) {
+        let vec2d = load_vector2d_file(path)?;
+        return Ok(vec2d.extrude_to_mesh(args.extrude)?);
+    }
+    Ok(GeometryPreset::from(args.preset).build_mesh())
+}
+
+fn resolve_cli_fan(args: &CliArgs) -> Result<Option<FanSpec>> {
+    let mut base = match args.fan.as_deref() {
+        Some(raw) => {
+            let clean = raw.trim();
+            if clean.eq_ignore_ascii_case("custom") {
+                Some(FanSpec::custom(
+                    "Custom Fan",
+                    FanShape::AxialCircle {
+                        diameter_mm: 80.0,
+                        hub_ratio: 0.35,
+                    },
+                    args.fan_cfm.unwrap_or(45.0),
+                    args.fan_pa.unwrap_or(140.0),
+                    0.12,
+                ))
+            } else {
+                let spec = find_fan_preset(clean).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Unknown fan preset `{clean}` (try e.g. 5015, 8038, ws7040, 12025-sp, 4028, custom)"
+                    )
+                })?;
+                Some(spec)
+            }
+        }
+        None => {
+            if args.fan_cfm.is_some() || args.fan_pa.is_some() {
+                Some(FanSpec::custom(
+                    "Custom Fan",
+                    FanShape::AxialCircle {
+                        diameter_mm: 80.0,
+                        hub_ratio: 0.35,
+                    },
+                    args.fan_cfm.unwrap_or(45.0),
+                    args.fan_pa.unwrap_or(140.0),
+                    0.12,
+                ))
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(ref mut spec) = base {
+        if let Some(cfm) = args.fan_cfm {
+            spec.q_max_cfm = cfm.clamp(0.05, 50_000.0);
+        }
+        if let Some(pa) = args.fan_pa {
+            spec.p_max_pa = pa.clamp(1.0, 50_000.0);
+        }
+    }
+    Ok(base)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ScreenshotInternalHints {
+    preset: Option<GeometryPreset>,
+    default_cutaway_z: bool,
+    default_cutaway_y: Option<f32>,
+    default_y_slice: Option<f32>,
+}
+
+fn render_headless_screenshot(
+    args: &CliArgs,
+    gpu: &GpuContext,
+    solver: &Lbm3dSolver,
+    mesh: &Mesh,
+    is_ground_vehicle: bool,
+    hints: ScreenshotInternalHints,
+    path: &Path,
+) -> Result<()> {
+    let cfg = solver.config();
+    let width = 1600;
+    let height = 900;
+    let target = OffscreenTarget::new(&gpu.device, width, height);
+    let particle_count = if (cfg.nx * cfg.ny * cfg.nz) <= 600_000 {
+        64_000
+    } else {
+        200_000
+    };
+    let mut scene = SceneRenderer::new(
+        &gpu.device,
+        target.color_format,
+        width,
+        height,
+        particle_count,
+    );
+    scene.bind_scene(&gpu.device, &gpu.queue, solver, mesh);
+
+    let camera = match args.camera {
+        CameraCli::Iso if matches!(hints.preset, Some(GeometryPreset::PrinterDuct5015)) => {
+            OrbitCamera {
+                target: Vec3::new(-0.12, 0.01, 0.0),
+                yaw: 0.34,
+                pitch: 0.24,
+                distance: 1.32,
+                ..Default::default()
+            }
+        }
+        CameraCli::Iso if matches!(hints.preset, Some(GeometryPreset::ServerChassis2U)) => {
+            OrbitCamera {
+                target: Vec3::new(0.0, -0.02, 0.0),
+                yaw: 0.54,
+                pitch: 0.62,
+                distance: 1.92,
+                ..Default::default()
+            }
+        }
+        CameraCli::Iso if is_ground_vehicle => OrbitCamera {
+            target: Vec3::new(-0.14, -0.16, 0.0),
+            distance: 1.42,
+            ..Default::default()
+        },
+        CameraCli::Iso => OrbitCamera::default(),
+        CameraCli::Side => OrbitCamera {
+            target: Vec3::new(-0.18, 0.0, 0.0),
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 1.48,
+            ..Default::default()
+        },
+        CameraCli::Cutaway => OrbitCamera {
+            target: Vec3::new(-0.22, 0.0, 0.0),
+            yaw: 0.34,
+            pitch: 0.20,
+            distance: 1.38,
+            ..Default::default()
+        },
+        CameraCli::Wing3d => OrbitCamera {
+            target: Vec3::new(-0.12, -0.01, 0.0),
+            yaw: 0.68,
+            pitch: 0.38,
+            distance: 1.38,
+            ..Default::default()
+        },
+    };
+
+    let scalar_mode = match args.vis_mode {
+        Vis3dScalarCli::Velocity => SliceScalarMode::Velocity,
+        Vis3dScalarCli::Cp => SliceScalarMode::PressureCp,
+        Vis3dScalarCli::Vorticity => SliceScalarMode::Vorticity,
+    };
+    let colormap = match args.colormap {
+        ColormapCli::Turbo => Colormap::Turbo,
+        ColormapCli::Viridis => Colormap::Viridis,
+        ColormapCli::Coolwarm => Colormap::Coolwarm,
+    };
+    let surface_mode = match args.surface {
+        SurfaceCli::Cp => MeshSurfaceMode::SurfaceCp,
+        SurfaceCli::Shaded => MeshSurfaceMode::Shaded,
+    };
+    let default_emitter = if cfg.simulation_mode == SimulationMode::InternalFlow {
+        EmitterMode::FanPorts
+    } else {
+        EmitterMode::FocusBox
+    };
+    let emitter = match args.emitter {
+        Some(EmitterCli::Focus) => EmitterMode::FocusBox,
+        Some(EmitterCli::Rake) => EmitterMode::VerticalRake,
+        Some(EmitterCli::Grid) => EmitterMode::GridArray,
+        Some(EmitterCli::FanPorts) => EmitterMode::FanPorts,
+        None => default_emitter,
+    };
+    let y_frac_opt = args.y_slice.or(hints.default_y_slice);
+    let cutaway_y_frac = args.cut_y.or(hints.default_cutaway_y);
+    let cutaway_z = args.cutaway
+        || matches!(args.camera, CameraCli::Side | CameraCli::Cutaway)
+        || hints.default_cutaway_z;
+
+    let options = SceneOptions {
+        show_mesh: true,
+        show_wireframe: true,
+        cutaway_at_z_slice: cutaway_z,
+        cutaway_y_frac,
+        surface_mode,
+        slices: SliceSettings {
+            z_enabled: args.z_slice,
+            z_frac: 0.5,
+            y_enabled: y_frac_opt.is_some(),
+            y_frac: y_frac_opt.unwrap_or(0.5),
+            scalar_mode,
+            colormap,
+            opacity: 0.90,
+            ..Default::default()
+        },
+        particles: ParticleSettings {
+            enabled: args.streamlines,
+            emitter,
+            color_mode: ParticleColorMode::Velocity,
+            trail_scale: 2.8,
+            opacity: 0.45,
+            dt_adv: 1.35,
+        },
+        q_criterion: QCriterionSettings {
+            enabled: args.q_criterion,
+            threshold: args.q_threshold,
+            opacity: args.q_opacity,
+            color_mode: QCriterionColorMode::StreamwiseVorticity,
+        },
+    };
+
+    if args.streamlines {
+        let mut adv_enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("advect-streamlines"),
+            });
+        scene.advect_particles(&gpu.queue, &mut adv_enc, solver, &options, 200);
+        gpu.queue.submit(Some(adv_enc.finish()));
+    }
+
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("screenshot-3d"),
+        });
+    scene.render(
+        &gpu.queue,
+        &mut encoder,
+        RenderTarget {
+            view: &target.color_view,
+            viewport: None,
+        },
+        solver,
+        &camera,
+        &options,
+    );
+    gpu.queue.submit(Some(encoder.finish()));
+    target.save_png_blocking(gpu, path)?;
+    println!("Saved 3D screenshot to {}", path.display());
+    Ok(())
+}
+
+fn run_3d_headless(args: &CliArgs) -> Result<()> {
+    let gpu = GpuContext::new_headless_blocking()?;
+    let grid_preset = GridPreset::from(args.grid);
+    if matches!(grid_preset, GridPreset::UltraPlus) && !gpu.supports_ultra_plus() {
+        bail!(
+            "Grid preset `ultra-plus` (768x384x352 F16) requires SHADER_F16 and >= 2076 MB max storage binding on this GPU"
+        );
+    }
+
+    let mesh = load_cli_mesh(args)?;
+    let (nx, ny, nz) = grid_preset.dims();
+    let geo_preset = GeometryPreset::from(args.preset);
+    let preset_opt = if !args.has_custom_geometry() {
+        Some(geo_preset)
+    } else {
+        None
+    };
+    let sim_mode = args.mode.map(SimulationMode::from).unwrap_or_else(|| {
+        if preset_opt.is_some_and(|p| p.is_internal_preset()) {
+            SimulationMode::InternalFlow
+        } else {
+            SimulationMode::ExternalTunnel
+        }
+    });
+    let fan_override = resolve_cli_fan(args)?;
+
+    let is_ground_vehicle = sim_mode == SimulationMode::ExternalTunnel
+        && preset_opt.is_some_and(|p| {
+            matches!(
+                p,
+                GeometryPreset::Ahmed25Stilts | GeometryPreset::Ahmed35Stilts
+            )
+        });
+    let ground_mode = args
+        .ground
+        .map(GroundMode::from)
+        .unwrap_or(if is_ground_vehicle {
+            GroundMode::MovingBelt
+        } else {
+            GroundMode::FreeSlip
+        });
+
+    let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
+        crate::internal::build_internal_transform(preset_opt, nx, ny, nz, args.aoa)
+    } else if is_ground_vehicle {
+        let l_lb = (nx as f32 * 0.36).min(ny as f32 * 0.78);
+        let scale = l_lb / mesh.extent().x.max(1.0e-6);
+        let y_off = if matches!(ground_mode, GroundMode::FreeSlip) {
+            1.0
+        } else {
+            -0.5
+        };
+        let cy = y_off + 0.5 * mesh.extent().y * scale;
+        TransformConfig {
+            pitch_aoa_deg: args.aoa,
+            target_length_lb: Some(l_lb),
+            center_lb: Some([nx as f32 * 0.32, cy, (nz as f32 - 1.0) * 0.5]),
+            ..Default::default()
+        }
+    } else {
+        TransformConfig {
+            pitch_aoa_deg: args.aoa,
+            ..Default::default()
+        }
+    };
+
+    let vox_t0 = Instant::now();
+    let voxel = voxelize_mesh(&mesh, nx, ny, nz, &transform_cfg);
+    let vox_ms = vox_t0.elapsed().as_secs_f64() * 1000.0;
+
+    let area_mode = match args.area_mode {
+        Some(AreaCli::Frontal) => AreaMode::Frontal,
+        Some(AreaCli::Planform) => AreaMode::Planform,
+        None => {
+            if !args.has_custom_geometry() && geo_preset.is_wing_planform() {
+                AreaMode::Planform
+            } else {
+                AreaMode::Frontal
+            }
+        }
+    };
+
+    for w in &voxel.warnings {
+        eprintln!("GEO_WARNING: {w}");
+    }
+
+    let precision = if matches!(grid_preset, GridPreset::UltraPlus) {
+        StoragePrecision::F16
+    } else {
+        match args.precision {
+            PrecisionCli::F32 => StoragePrecision::F32,
+            PrecisionCli::F16 => StoragePrecision::F16,
+        }
+    };
+    let turbulence = TurbulenceModel::from(args.turbulence);
+    let use_nested = args.nested
+        && !matches!(grid_preset, GridPreset::UltraPlus)
+        && sim_mode != SimulationMode::InternalFlow;
+
+    if sim_mode == SimulationMode::InternalFlow {
+        let setup = crate::internal::build_internal_flow_setup(
+            preset_opt,
+            &voxel,
+            fan_override,
+            args.fan_pwm,
+            args.fan_axis.map(FlowAxis::from),
+            None,
+        );
+        let turb = if matches!(turbulence, TurbulenceModel::Auto) {
+            TurbulenceModel::Wale
+        } else {
+            turbulence
+        };
+        let sim_cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_phys: setup.u_phys,
+            l_phys: setup.l_phys,
+            u_lb: setup.u_lb,
+            re_override: args.re,
+            char_length_lb: voxel.char_length_lb as f32,
+            frontal_area_lb: voxel.frontal_area_lb,
+            planform_area_lb: voxel.planform_area_lb,
+            turbulence: turb,
+            precision,
+            simulation_mode: SimulationMode::InternalFlow,
+            internal_flow: setup.internal_flow,
+            ..Default::default()
+        };
+        let mut solver = Lbm3dSolver::new(gpu.clone(), sim_cfg, &voxel.sdf)?;
+        let mut internal_samples: Vec<InternalFlowTelemetry> = Vec::new();
+        let mut last_sample = ForceSample::default();
+        let t0 = Instant::now();
+        let mut remaining = args.steps;
+        while remaining > 0 {
+            let chunk = remaining.min(15);
+            let (s, telem) = solver.step_and_update_internal_flow(chunk)?;
+            if s.bad_cells > 0 {
+                bail!(
+                    "Internal 3D simulation produced {} NaN/Inf/invalid cells at step {}",
+                    s.bad_cells,
+                    s.step
+                );
+            }
+            last_sample = s;
+            internal_samples.push(telem);
+            remaining -= chunk;
+        }
+        let elapsed = t0.elapsed().as_secs_f64();
+        let mlups = if args.steps > 0 && elapsed > 1.0e-9 {
+            (nx as f64) * (ny as f64) * (nz as f64) * (args.steps as f64) / (elapsed * 1e6)
+        } else {
+            0.0
+        };
+        let last_t = internal_samples.last().copied().unwrap_or_default();
+        println!(
+            "INTERNAL_FLOW grid={}x{}x{} voxel_ms={:.1} steps={} mlups={:.2} Q_cfm={:.2} Q_m3h={:.2} Q_lpm={:.1} Q_pct={:.1} dP_pa={:.1} dP_mmh2o={:.2} v_exit={:.2} v_peak={:.2} Re_ch={:.0} drift_pct={:.4} bad_cells={} vram_mib={:.2}",
+            nx,
+            ny,
+            nz,
+            vox_ms,
+            last_t.step,
+            mlups,
+            last_t.flow_cfm,
+            last_t.flow_m3h,
+            last_t.flow_lpm,
+            last_t.flow_pct_qmax,
+            last_t.delta_p_pa,
+            last_t.delta_p_mmh2o,
+            last_t.mean_exit_vel_ms,
+            last_t.peak_exit_vel_ms,
+            last_t.channel_re,
+            last_sample.mass_drift_pct,
+            last_sample.bad_cells,
+            solver.vram_bytes() as f64 / (1024.0 * 1024.0)
+        );
+        if let Some(csv_path) = &args.csv {
+            crate::internal::write_internal_telemetry_csv(csv_path, &internal_samples)?;
+            println!("Saved internal telemetry CSV to {}", csv_path.display());
+        }
+        if let Some(path) = &args.screenshot {
+            render_headless_screenshot(
+                args,
+                &gpu,
+                &solver,
+                &voxel.transformed_mesh,
+                false,
+                ScreenshotInternalHints {
+                    preset: preset_opt,
+                    default_cutaway_z: setup.default_cutaway_z,
+                    default_cutaway_y: setup.default_cutaway_y,
+                    default_y_slice: setup.default_y_slice,
+                },
+                path,
+            )?;
+        }
+        return Ok(());
+    }
+
+    let mut samples = Vec::new();
+    let t0 = Instant::now();
+    let (vram_bytes, mlups, render_data): (u64, f64, Result<()>) = if use_nested {
+        let (spec, fine_voxel) =
+            crate::ui::build_auto_nested_patch(&voxel, ground_mode, false, 16_000_000);
+        let sim_cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_phys: args.speed,
+            re_override: args.re,
+            char_length_lb: voxel.char_length_lb as f32,
+            frontal_area_lb: fine_voxel.frontal_area_lb / 4.0,
+            planform_area_lb: fine_voxel.planform_area_lb / 4.0,
+            ground_mode,
+            turbulence,
+            precision,
+            area_mode,
+            ..Default::default()
+        };
+        let mut nested = NestedGridSolver::new(gpu.clone(), sim_cfg, &voxel.sdf, &[spec])?;
+        let coarse_total = if args.steps == 0 {
+            0
+        } else {
+            args.steps.div_ceil(2)
+        };
+        let mut remaining = coarse_total;
+        while remaining > 0 {
+            let chunk = remaining.min(25);
+            let sample = nested.step_and_sample_force(chunk)?;
+            if sample.bad_cells > 0 {
+                bail!(
+                    "Nested 3D simulation produced {} NaN/Inf/invalid cells at fine step {}",
+                    sample.bad_cells,
+                    sample.step
+                );
+            }
+            samples.push(sample);
+            remaining -= chunk;
+        }
+        let elapsed = t0.elapsed().as_secs_f64();
+        let f_cfg = nested.finest().config();
+        let updates_per_coarse = f64::from(nx) * f64::from(ny) * f64::from(nz)
+            + 2.0 * f64::from(f_cfg.nx) * f64::from(f_cfg.ny) * f64::from(f_cfg.nz);
+        let eff_mlups = if coarse_total > 0 && elapsed > 1.0e-9 {
+            updates_per_coarse * f64::from(coarse_total) / (elapsed * 1e6)
+        } else {
+            0.0
+        };
+        let render_res = if let Some(path) = &args.screenshot {
+            render_headless_screenshot(
+                args,
+                &gpu,
+                nested.finest(),
+                &fine_voxel.transformed_mesh,
+                is_ground_vehicle,
+                ScreenshotInternalHints::default(),
+                path,
+            )
+        } else {
+            Ok(())
+        };
+        (nested.total_vram_bytes(), eff_mlups, render_res)
+    } else {
+        let sim_cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_phys: args.speed,
+            re_override: args.re,
+            char_length_lb: voxel.char_length_lb as f32,
+            frontal_area_lb: voxel.frontal_area_lb,
+            planform_area_lb: voxel.planform_area_lb,
+            ground_mode,
+            turbulence,
+            precision,
+            area_mode,
+            ..Default::default()
+        };
+        let mut solver = Lbm3dSolver::new(gpu.clone(), sim_cfg, &voxel.sdf)?;
+        let sample_interval = 50u32;
+        let mut remaining = args.steps;
+        while remaining > 0 {
+            let chunk = remaining.min(sample_interval);
+            let sample = solver.step_and_sample_force(chunk)?;
+            if sample.bad_cells > 0 {
+                bail!(
+                    "3D simulation produced {} NaN/Inf/invalid cells at step {}",
+                    sample.bad_cells,
+                    sample.step
+                );
+            }
+            samples.push(sample);
+            remaining -= chunk;
+        }
+        let elapsed = t0.elapsed().as_secs_f64();
+        let mlups = if args.steps > 0 && elapsed > 1.0e-9 {
+            (nx as f64) * (ny as f64) * (nz as f64) * (args.steps as f64) / (elapsed * 1e6)
+        } else {
+            0.0
+        };
+        let render_res = if let Some(path) = &args.screenshot {
+            render_headless_screenshot(
+                args,
+                &gpu,
+                &solver,
+                &voxel.transformed_mesh,
+                is_ground_vehicle,
+                ScreenshotInternalHints::default(),
+                path,
+            )
+        } else {
+            Ok(())
+        };
+        (solver.vram_bytes(), mlups, render_res)
+    };
+
+    let half = samples.len() / 2;
+    let tail = &samples[half..];
+    let avg_cd = if tail.is_empty() {
+        0.0
+    } else {
+        tail.iter().map(|s| s.cd).sum::<f64>() / tail.len() as f64
+    };
+    let avg_cl = if tail.is_empty() {
+        0.0
+    } else {
+        tail.iter().map(|s| s.cl).sum::<f64>() / tail.len() as f64
+    };
+    let avg_drag_n = if tail.is_empty() {
+        0.0
+    } else {
+        tail.iter().map(|s| s.drag_n).sum::<f64>() / tail.len() as f64
+    };
+    let avg_lift_n = if tail.is_empty() {
+        0.0
+    } else {
+        tail.iter().map(|s| s.lift_n).sum::<f64>() / tail.len() as f64
+    };
+    let last = samples.last().copied().unwrap_or_default();
+
+    println!(
+        "3D_SIM grid={}x{}x{} voxel_ms={:.1} blockage_pct={:.2} steps={} mlups={:.2} Cd={:.4} Cl={:.4} Drag_N={:.4} Lift_N={:.4} drift_pct={:.4} bad_cells={} vram_mib={:.2}",
+        nx,
+        ny,
+        nz,
+        vox_ms,
+        voxel.blockage_ratio * 100.0,
+        last.step,
+        mlups,
+        avg_cd,
+        avg_cl,
+        avg_drag_n,
+        avg_lift_n,
+        last.mass_drift_pct,
+        last.bad_cells,
+        vram_bytes as f64 / (1024.0 * 1024.0)
+    );
+
+    if let Some(csv_path) = &args.csv {
+        write_telemetry_csv(csv_path, &samples)?;
+        println!("Saved telemetry CSV to {}", csv_path.display());
+    }
+    render_data?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_2d_karman_smoke_test() {
+        let gpu = GpuContext::new_headless_blocking().expect("GPU adapter required for smoke test");
+        let cfg = Lbm2dConfig::default();
+        let mut solver = Lbm2dSolver::new(gpu.clone(), cfg.clone()).expect("create Lbm2dSolver");
+        solver.step_batch(1500, true).expect("step 2D LBM");
+        let stats = solver.read_stats().expect("read 2D stats");
+        assert_eq!(stats.bad_cells, 0, "No NaN/Inf cells allowed");
+        assert!(
+            stats.mass_drift_pct < 2.0,
+            "Mass drift too large: {:.3}%",
+            stats.mass_drift_pct
+        );
+
+        let out_path = std::env::temp_dir().join("galecfd_smoke_2d.png");
+        let target = OffscreenTarget::new(&gpu.device, cfg.nx * 2, cfg.ny * 2);
+        let mut vis = Vis2dRenderer::new(&gpu.device, target.color_format);
+        vis.bind_solver(&gpu.device, &solver);
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("smoke-2d-vis"),
+            });
+        vis.render(
+            &gpu.queue,
+            &mut encoder,
+            &target.color_view,
+            &solver,
+            Vis2dMode::Vorticity,
+            None,
+        );
+        gpu.queue.submit(Some(encoder.finish()));
+        target
+            .save_png_blocking(&gpu, &out_path)
+            .expect("save smoke PNG");
+        let meta = std::fs::metadata(&out_path).expect("PNG exists");
+        assert!(meta.len() > 1000, "PNG should be non-empty");
+        let _ = std::fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn sphere_256x128x128_stability_2000_steps() {
+        let gpu = GpuContext::new_headless_blocking().expect("GPU adapter required");
+        let sphere = GeometryPreset::Sphere.build_mesh();
+        let (nx, ny, nz) = GridPreset::Default.dims();
+
+        let t0 = Instant::now();
+        let voxel = voxelize_mesh(
+            &sphere,
+            nx,
+            ny,
+            nz,
+            &TransformConfig {
+                target_length_lb: Some(28.0),
+                ..Default::default()
+            },
+        );
+        let vox_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            vox_ms < 300.0,
+            "256x128x128 voxelization took {vox_ms:.1} ms (> 300 ms limit)"
+        );
+
+        let cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            char_length_lb: voxel.char_length_lb as f32,
+            frontal_area_lb: voxel.frontal_area_lb,
+            planform_area_lb: voxel.planform_area_lb,
+            ..Default::default()
+        };
+        let mut solver = Lbm3dSolver::new(gpu, cfg, &voxel.sdf).expect("create 3D solver");
+        solver.step_batch(2000, true).expect("step 3D solver");
+        let stats = solver.read_stats(&voxel.sdf).expect("read 3D stats");
+
+        println!(
+            "SPHERE_256_STABILITY voxel_ms={:.1} mlups={:.2} vram_mib={:.2} drift_pct={:.4} bad_cells={}",
+            vox_ms,
+            stats.mlups,
+            stats.vram_bytes as f64 / (1024.0 * 1024.0),
+            stats.mass_drift_pct,
+            stats.bad_cells
+        );
+        assert_eq!(stats.bad_cells, 0, "Zero NaN/Inf cells allowed");
+        assert!(
+            stats.mass_drift_pct < 1.0,
+            "Mass drift exceeded 1.0%: {:.4}%",
+            stats.mass_drift_pct
+        );
+    }
+
+    #[test]
+    fn sphere_drag_and_symmetry() {
+        let gpu = GpuContext::new_headless_blocking().expect("GPU adapter required");
+        let sphere = GeometryPreset::Sphere.build_mesh();
+        let (nx, ny, nz) = GridPreset::Fast.dims();
+        let voxel = voxelize_mesh(
+            &sphere,
+            nx,
+            ny,
+            nz,
+            &TransformConfig {
+                target_length_lb: Some(18.0),
+                center_lb: Some([36.0, (ny as f32 - 1.0) * 0.5, (nz as f32 - 1.0) * 0.5]),
+                ..Default::default()
+            },
+        );
+        let cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            re_override: Some(100.0),
+            char_length_lb: 18.0,
+            frontal_area_lb: voxel.frontal_area_lb,
+            planform_area_lb: voxel.planform_area_lb,
+            area_mode: AreaMode::Frontal,
+            ..Default::default()
+        };
+        let mut solver = Lbm3dSolver::new(gpu, cfg, &voxel.sdf).expect("3D solver");
+        solver.step_batch(1500, false).expect("warmup");
+        let mut cd_sum = 0.0;
+        let mut cl_sum = 0.0;
+        let samples = 10;
+        for _ in 0..samples {
+            let s = solver.step_and_sample_force(50).expect("sample");
+            assert_eq!(s.bad_cells, 0);
+            cd_sum += s.cd;
+            cl_sum += s.cl;
+        }
+        let cd = cd_sum / samples as f64;
+        let cl = cl_sum / samples as f64;
+        println!("SPHERE_128 Cd={cd:.4} Cl={cl:.4}");
+        assert!(cd > 0.5, "Expected Sphere Cd > 0.5, got {cd:.4}");
+        assert!(cl.abs() < 0.05, "Expected |Cl| < 0.05, got {cl:.4}");
+    }
+
+    #[test]
+    fn naca0012_lift_and_drag() {
+        let gpu = GpuContext::new_headless_blocking().expect("GPU adapter required");
+        let wing = aero_geo::generate_naca_4digit("0012", 1.0, 2.0, 96, 4, true).expect("NACA");
+        let (nx, ny, nz) = (256, 128, 4);
+        let chord = 64.0_f64;
+        let voxel = voxelize_mesh(
+            &wing,
+            nx,
+            ny,
+            nz,
+            &TransformConfig {
+                pitch_aoa_deg: 8.0,
+                target_length_lb: Some(chord as f32),
+                full_span_z: true,
+                center_lb: Some([76.0, (ny as f32 - 1.0) * 0.5, (nz as f32 - 1.0) * 0.5]),
+                ..Default::default()
+            },
+        );
+        let cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            re_override: Some(1500.0),
+            char_length_lb: chord as f32,
+            frontal_area_lb: voxel.frontal_area_lb,
+            planform_area_lb: chord * nz as f64,
+            area_mode: AreaMode::Planform,
+            z_periodic: true,
+            ..Default::default()
+        };
+        let mut solver = Lbm3dSolver::new(gpu, cfg, &voxel.sdf).expect("3D solver");
+        solver.step_batch(3500, false).expect("warmup");
+        let mut cd_sum = 0.0;
+        let mut cl_sum = 0.0;
+        let samples = 12;
+        for _ in 0..samples {
+            let s = solver.step_and_sample_force(50).expect("sample");
+            assert_eq!(s.bad_cells, 0);
+            cd_sum += s.cd;
+            cl_sum += s.cl;
+        }
+        let cd = cd_sum / samples as f64;
+        let cl = cl_sum / samples as f64;
+        println!("NACA0012_8DEG Cd={cd:.4} Cl={cl:.4}");
+        assert!(cl > 0.3, "Expected NACA 0012 +8° Cl > 0.3, got {cl:.4}");
+        assert!(cd > 0.02, "Expected positive Cd > 0.02, got {cd:.4}");
+    }
+
+    #[test]
+    fn f16_vs_f32_sphere_parity() {
+        let gpu = GpuContext::new_headless_blocking().expect("GPU adapter required");
+        let sphere = GeometryPreset::Sphere.build_mesh();
+        let (nx, ny, nz) = GridPreset::Fast.dims();
+        let voxel = voxelize_mesh(
+            &sphere,
+            nx,
+            ny,
+            nz,
+            &TransformConfig {
+                target_length_lb: Some(16.0),
+                center_lb: Some([36.0, 31.5, 31.5]),
+                ..Default::default()
+            },
+        );
+        let run_prec = |precision: StoragePrecision| -> (f64, u32) {
+            let cfg = Lbm3dConfig {
+                nx,
+                ny,
+                nz,
+                re_override: Some(100.0),
+                char_length_lb: 16.0,
+                frontal_area_lb: std::f64::consts::PI * 64.0,
+                planform_area_lb: voxel.planform_area_lb,
+                precision,
+                ..Default::default()
+            };
+            let mut solver = Lbm3dSolver::new(gpu.clone(), cfg, &voxel.sdf).expect("solver");
+            solver.step_batch(1500, false).expect("warmup");
+            let s = solver.step_and_sample_force(100).expect("sample");
+            (s.cd, s.bad_cells)
+        };
+        let (cd_f32, bad_f32) = run_prec(StoragePrecision::F32);
+        let (cd_f16, bad_f16) = run_prec(StoragePrecision::F16);
+        assert_eq!(bad_f32, 0);
+        assert_eq!(bad_f16, 0);
+        let rel_diff = (cd_f16 - cd_f32).abs() / cd_f32.max(1e-4);
+        println!(
+            "F16_PARITY cd_f32={cd_f32:.4} cd_f16={cd_f16:.4} diff={:.2}%",
+            rel_diff * 100.0
+        );
+        assert!(rel_diff < 0.03, "f16 Cd diverged from f32: {rel_diff:.4}");
+    }
+
+    #[test]
+    fn cli_flag_validation_and_zero_one_step_execution() {
+        let valid_zero = CliArgs::parse_from(["galecfd", "--grid", "fast", "--steps", "0"]);
+        run_cli(valid_zero).expect("0 steps must complete cleanly without div-by-zero");
+
+        let valid_one = CliArgs::parse_from(["galecfd", "--grid", "fast", "--steps", "1"]);
+        run_cli(valid_one).expect("1 step must complete cleanly");
+
+        let valid_nested = CliArgs::parse_from([
+            "galecfd",
+            "--preset",
+            "ahmed25-stilts",
+            "--grid",
+            "fast",
+            "--nested",
+            "--ground",
+            "moving-belt",
+            "--turbulence",
+            "wmles",
+            "--steps",
+            "2",
+        ]);
+        run_cli(valid_nested).expect("nested CLI execution must complete cleanly");
+
+        let bad_aoa = CliArgs::parse_from(["galecfd", "--aoa=120"]);
+        assert!(run_cli(bad_aoa).is_err());
+
+        let bad_speed = CliArgs::parse_from(["galecfd", "--speed", "0"]);
+        assert!(run_cli(bad_speed).is_err());
+
+        let bad_re = CliArgs::parse_from(["galecfd", "--re=-10"]);
+        assert!(run_cli(bad_re).is_err());
+
+        let missing_stl = CliArgs::parse_from(["galecfd", "--stl", "/nonexistent/path/mesh.stl"]);
+        assert!(run_cli(missing_stl).is_err());
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dxf_path = root.join("assets/airfoil_profile.dxf");
+        let svg_path = root.join("assets/duct_section.svg");
+
+        let dxf_2d = CliArgs::parse_from([
+            "galecfd",
+            "--dxf",
+            dxf_path.to_str().unwrap_or("assets/airfoil_profile.dxf"),
+            "--2d",
+            "--aoa",
+            "6",
+            "--re",
+            "200",
+            "--steps",
+            "5",
+        ]);
+        run_cli(dxf_2d).expect("2D DXF CLI execution must succeed");
+
+        let svg_3d = CliArgs::parse_from([
+            "galecfd",
+            "--svg",
+            svg_path.to_str().unwrap_or("assets/duct_section.svg"),
+            "--extrude",
+            "0.08",
+            "--grid",
+            "fast",
+            "--steps",
+            "2",
+        ]);
+        run_cli(svg_3d).expect("3D extruded SVG CLI execution must succeed");
+
+        let bad_extrude = CliArgs::parse_from([
+            "galecfd",
+            "--svg",
+            svg_path.to_str().unwrap_or("assets/duct_section.svg"),
+            "--extrude=-0.5",
+        ]);
+        assert!(validate_cli_args(&bad_extrude).is_err());
+
+        let conflict_src = CliArgs::parse_from(["galecfd", "--stl", "a.stl", "--dxf", "b.dxf"]);
+        assert!(validate_cli_args(&conflict_src).is_err());
+
+        let conflict_2d_stl = CliArgs::parse_from(["galecfd", "--stl", "a.stl", "--2d"]);
+        assert!(validate_cli_args(&conflict_2d_stl).is_err());
+
+        let gui_override = CliArgs::parse_from(["galecfd", "--gui", "--dxf", "a.dxf", "--2d"]);
+        assert!(!gui_override.is_headless());
+    }
+}

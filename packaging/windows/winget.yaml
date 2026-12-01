@@ -1,0 +1,25 @@
+PackageIdentifier: GaleCFD.GaleCFD
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: GaleCFD Contributors
+PackageName: GaleCFD Virtual Wind Tunnel
+PackageUrl: https://github.com/Gak88/GaleCFD
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/Gak88/GaleCFD/blob/main/LICENSE-MIT
+ShortDescription: Real-time 3D GPU Lattice Boltzmann Virtual Wind Tunnel and Cooling Fan CFD
+Tags:
+  - cfd
+  - aerodynamics
+  - wind-tunnel
+  - simulation
+  - wgpu
+  - engineering
+Installers:
+  - Architecture: x64
+    InstallerType: wix
+    InstallerUrl: https://github.com/Gak88/GaleCFD/releases/download/v1.0.0/GaleCFD-1.0.0-x86_64.msi
+    InstallerSha256: REPLACE_WITH_RELEASE_MSI_SHA256
+    Commands:
+      - galecfd
+ManifestType: singleton
+ManifestVersion: 1.6.0

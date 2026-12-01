@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="GaleCFD Virtual Wind Tunnel"
+    Manufacturer="GaleCFD Contributors"
+    Version="1.0.0"
+    UpgradeCode="4B7F6E82-62A1-4E53-9F3C-6E9D53B19801"
+    Scope="perMachine">
+    <SummaryInformation
+      Description="Real-time 3D GPU Lattice Boltzmann Virtual Wind Tunnel and Cooling Fan CFD"
+      Manufacturer="GaleCFD Contributors" />
+
+    <MajorUpgrade
+      DowngradeErrorMessage="A newer version of GaleCFD is already installed." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="GaleCFD">
+        <Component Id="GaleCFDBinary" Guid="91D53C01-3B57-46A3-8A1F-82B1B1D4E101">
+          <File Id="GaleCFDExe" Source="target\release\galecfd.exe" KeyPath="yes" />
+          <File Id="GaleCFDIconPng" Source="assets\icon-256.png" />
+          <Environment
+            Id="PATHUpdate"
+            Name="PATH"
+            Value="[INSTALLFOLDER]"
+            Permanent="no"
+            Part="last"
+            Action="set"
+            System="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="GaleCFD">
+        <Component Id="StartMenuShortcut" Guid="A2C3E9B0-4271-41EC-9C28-7C55AB93D202">
+          <Shortcut
+            Id="GaleCFDStartShortcut"
+            Name="GaleCFD Virtual Wind Tunnel"
+            Description="Launch GaleCFD 3D GPU Virtual Wind Tunnel"
+            Target="[INSTALLFOLDER]galecfd.exe"
+            WorkingDirectory="INSTALLFOLDER" />
+          <RemoveFolder Id="CleanStartMenuDir" On="uninstall" />
+          <RegistryValue
+            Root="HKCU"
+            Key="Software\GaleCFD\GaleCFD"
+            Name="installed"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="GaleCFD" Level="1">
+      <ComponentRef Id="GaleCFDBinary" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

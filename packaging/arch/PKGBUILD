@@ -1,0 +1,24 @@
+# Maintainer: Gak88 <87578068+Gak88@users.noreply.github.com>
+pkgname=galecfd-bin
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Real-time 3D GPU Lattice Boltzmann Virtual Wind Tunnel & Cooling Fan CFD Simulator"
+arch=('x86_64')
+url="https://github.com/Gak88/GaleCFD"
+license=('MIT' 'Apache-2.0')
+depends=('vulkan-icd-loader' 'libxkbcommon' 'wayland' 'gtk3')
+provides=('galecfd')
+conflicts=('galecfd')
+source_x86_64=("https://github.com/Gak88/GaleCFD/releases/download/v${pkgver}/galecfd-${pkgver}-x86_64-linux.tar.gz")
+sha256sums_x86_64=('SKIP')
+
+package() {
+  install -Dm755 "${srcdir}/galecfd" "${pkgdir}/usr/bin/galecfd"
+  install -Dm644 "${srcdir}/galecfd.desktop" "${pkgdir}/usr/share/applications/galecfd.desktop"
+  install -Dm644 "${srcdir}/org.galecfd.GaleCFD.metainfo.xml" "${pkgdir}/usr/share/metainfo/org.galecfd.GaleCFD.metainfo.xml"
+  install -Dm644 "${srcdir}/galecfd.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/galecfd.svg"
+  install -Dm644 "${srcdir}/galecfd-256.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/galecfd.png"
+  install -Dm644 "${srcdir}/galecfd-512.png" "${pkgdir}/usr/share/icons/hicolor/512x512/apps/galecfd.png"
+  install -Dm644 "${srcdir}/LICENSE-MIT" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE-MIT"
+  install -Dm644 "${srcdir}/LICENSE-APACHE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE-APACHE"
+}

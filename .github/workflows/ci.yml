@@ -1,0 +1,77 @@
+name: GaleCFD CI & WebGPU Pages
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  lint-and-test:
+    name: Format, Clippy, CPU/WASM & Plugin/Packaging Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux validation tools & build libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev desktop-file-utils appstream python3-yaml
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Clippy workspace (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy WebGPU WASM target (-D warnings)
+        run: cargo clippy --target wasm32-unknown-unknown -p aero-app -- -D warnings
+      - name: Run CPU geometry & core tests
+        run: cargo test -p aero-geo -p aero-core --release -- --skip gpu_ --skip probe_ --skip internal_flow --skip nested_ --skip solver_edge_cases --skip slip_wmles
+      - name: Validate CAD plugins & manifests
+        run: |
+          python3 -m py_compile integrations/freecad/galecfd_freecad.py integrations/freecad/InitGui.py integrations/freecad/GaleCFD.FCMacro integrations/blender/__init__.py integrations/cadcraft/galecfd_cadcraft.py
+          python3 -c 'import tomllib, json; tomllib.load(open("integrations/blender/blender_manifest.toml","rb")); json.load(open("integrations/cadcraft/manifest.json"))'
+      - name: Validate packaging scripts & freedesktop metadata
+        run: |
+          bash -n packaging/install.sh packaging/linux/build-deb.sh packaging/linux/build-appimage.sh packaging/macos/build-dmg.sh packaging/arch/PKGBUILD packaging/arch/PKGBUILD-src
+          desktop-file-validate packaging/linux/galecfd.desktop
+          appstreamcli validate --no-net packaging/linux/org.galecfd.GaleCFD.metainfo.xml
+          python3 -c 'import yaml, xml.etree.ElementTree as ET; yaml.safe_load(open("packaging/flatpak/org.galecfd.GaleCFD.yml")); yaml.safe_load(open("packaging/windows/winget.yaml")); ET.parse("packaging/windows/galecfd.wxs")'
+
+  deploy-pages:
+    name: Build & Deploy WebGPU Demo to GitHub Pages
+    needs: [lint-and-test]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: jetli/trunk-action@v0.4.0
+        with:
+          version: latest
+      - name: Build WebGPU WASM bundle with Trunk
+        run: trunk build --release
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - id: deployment
+        uses: actions/deploy-pages@v4

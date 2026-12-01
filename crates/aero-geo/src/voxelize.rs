@@ -1,0 +1,478 @@
+//! Mesh normalization, AoA/Yaw/Roll rotation, BVH-accelerated parallel parity raycast,
+//! and narrow-band exact signed distance field builder.
+
+use crate::bvh::Bvh;
+use crate::Mesh;
+use glam::{Mat3, Vec3};
+
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::prelude::*;
+
+/// Controls how a `Mesh` is oriented, scaled, and positioned inside an `nx × ny × nz` lattice domain.
+#[derive(Clone, Debug)]
+pub struct TransformConfig {
+    /// Angle of attack in degrees (`+AoA` pitches leading edge `-X` up toward `+Y`).
+    pub pitch_aoa_deg: f32,
+    /// Yaw rotation around `+Y` in degrees.
+    pub yaw_deg: f32,
+    /// Roll rotation around `+X` in degrees.
+    pub roll_deg: f32,
+    /// Target characteristic extent along X (or max XY) in lattice cells. `None` auto-fits safely.
+    pub target_length_lb: Option<f32>,
+    /// Obstacle center in lattice coordinates. `None` uses `(0.28*nx, 0.5*(ny-1), 0.5*(nz-1))`.
+    pub center_lb: Option<[f32; 3]>,
+    /// If true, stretches Z span across `[-2, nz + 1]` for spanwise-periodic 2.5D wing/cylinder setups.
+    pub full_span_z: bool,
+}
+
+impl Default for TransformConfig {
+    fn default() -> Self {
+        Self {
+            pitch_aoa_deg: 0.0,
+            yaw_deg: 0.0,
+            roll_deg: 0.0,
+            target_length_lb: None,
+            center_lb: None,
+            full_span_z: false,
+        }
+    }
+}
+
+/// Voxelized obstacle representation + exact signed distance field (`sdf < 0` solid, `sdf > 0` fluid).
+#[derive(Clone, Debug)]
+pub struct VoxelGrid {
+    pub nx: u32,
+    pub ny: u32,
+    pub nz: u32,
+    /// Signed distance in lattice units (`< 0` inside solid, `> 0` in fluid), indexed `x + nx * (y + ny * z)`.
+    pub sdf: Vec<f32>,
+    pub solid_count: usize,
+    pub frontal_area_lb: f64,
+    pub planform_area_lb: f64,
+    pub char_length_lb: f64,
+    pub blockage_ratio: f64,
+    pub blockage_warning: bool,
+    pub warnings: Vec<String>,
+    /// Mesh transformed into lattice coordinates `(0..nx, 0..ny, 0..nz)` for 3D GPU rendering.
+    pub transformed_mesh: Mesh,
+}
+
+impl VoxelGrid {
+    #[inline]
+    #[must_use]
+    pub fn is_solid(&self, x: u32, y: u32, z: u32) -> bool {
+        if x >= self.nx || y >= self.ny || z >= self.nz {
+            return false;
+        }
+        let idx = (x + self.nx * (y + self.ny * z)) as usize;
+        self.sdf.get(idx).is_some_and(|&v| v < 0.0)
+    }
+}
+
+#[inline]
+fn sanitize_angle(deg: f32) -> f32 {
+    if deg.is_finite() {
+        deg.clamp(-360.0, 360.0)
+    } else {
+        0.0
+    }
+}
+
+/// Transforms a mesh into lattice space and builds its occupancy mask and narrow-band exact SDF.
+#[must_use]
+pub fn voxelize_mesh(mesh: &Mesh, nx: u32, ny: u32, nz: u32, cfg: &TransformConfig) -> VoxelGrid {
+    let nx = nx.max(4);
+    let ny = ny.max(4);
+    let nz = nz.max(4);
+    let transformed_mesh = transform_mesh_to_lattice(mesh, nx, ny, nz, cfg);
+    voxelize_transformed_mesh(transformed_mesh, nx, ny, nz)
+}
+
+/// Transforms a mesh from arbitrary model coordinates into lattice space `(0..nx, 0..ny, 0..nz)`.
+#[must_use]
+pub fn transform_mesh_to_lattice(
+    mesh: &Mesh,
+    nx: u32,
+    ny: u32,
+    nz: u32,
+    cfg: &TransformConfig,
+) -> Mesh {
+    let nx = nx.max(4);
+    let ny = ny.max(4);
+    let nz = nz.max(4);
+
+    let center_raw = if mesh.center().is_finite() {
+        mesh.center()
+    } else {
+        Vec3::ZERO
+    };
+    let extent_raw = if mesh.extent().is_finite() {
+        mesh.extent().max(Vec3::splat(1.0e-18))
+    } else {
+        Vec3::ONE
+    };
+
+    // Rotation order: Roll (X) -> Pitch/AoA (around Z, +AoA raises -X) -> Yaw (Y)
+    let pitch = sanitize_angle(cfg.pitch_aoa_deg).to_radians();
+    let yaw = sanitize_angle(cfg.yaw_deg).to_radians();
+    let roll = sanitize_angle(cfg.roll_deg).to_radians();
+
+    let rot =
+        Mat3::from_rotation_y(yaw) * Mat3::from_rotation_z(-pitch) * Mat3::from_rotation_x(roll);
+
+    let max_xy = extent_raw.x.max(extent_raw.y).max(1.0e-18);
+    let scale = match cfg.target_length_lb {
+        Some(target_len) if target_len.is_finite() && target_len > 0.0 => {
+            target_len / extent_raw.x.max(1.0e-18)
+        }
+        _ => {
+            let target_xy = 0.38 * ny as f32;
+            let max_z_target = 0.72 * nz as f32;
+            let s_xy = target_xy / max_xy;
+            let s_z = if extent_raw.z > 1.0e-18 && !cfg.full_span_z {
+                max_z_target / extent_raw.z
+            } else {
+                f32::INFINITY
+            };
+            s_xy.min(s_z)
+        }
+    };
+
+    let target_center = match cfg.center_lb {
+        Some(c) if c.iter().all(|v| v.is_finite()) => Vec3::from_array(c),
+        _ => Vec3::new(
+            nx as f32 * 0.28,
+            (ny as f32 - 1.0) * 0.5,
+            (nz as f32 - 1.0) * 0.5,
+        ),
+    };
+
+    let z_span_scale = if cfg.full_span_z && extent_raw.z > 1.0e-18 {
+        let denom = extent_raw.z * scale;
+        if denom > 1.0e-12 {
+            (nz as f32 + 16.0) / denom
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+
+    let mut vertices = Vec::with_capacity(mesh.vertices.len());
+    for &v in &mesh.vertices {
+        let p_in = Vec3::from_array(v);
+        let p_safe = if p_in.is_finite() { p_in } else { center_raw };
+        let mut p = rot * ((p_safe - center_raw) * scale);
+        p.z *= z_span_scale;
+        let out_p = p + target_center;
+        vertices.push(if out_p.is_finite() {
+            out_p.to_array()
+        } else {
+            target_center.to_array()
+        });
+    }
+
+    let normals: Vec<[f32; 3]> = mesh
+        .normals
+        .iter()
+        .map(|&n| {
+            let rn_in = Vec3::from_array(n);
+            let mut rn = if rn_in.is_finite() {
+                rot * rn_in
+            } else {
+                Vec3::Y
+            };
+            if (z_span_scale - 1.0).abs() > 1.0e-6 {
+                rn.z /= z_span_scale;
+            }
+            let norm = rn.normalize_or_zero();
+            if norm.length_squared() > 0.5 {
+                norm.to_array()
+            } else {
+                [0.0, 1.0, 0.0]
+            }
+        })
+        .collect();
+
+    let mut out = Mesh {
+        name: mesh.name.clone(),
+        vertices,
+        normals,
+        indices: mesh.indices.clone(),
+        bounds_min: [0.0; 3],
+        bounds_max: [0.0; 3],
+    };
+    out.recompute_bounds();
+    out
+}
+
+/// Maps an already-transformed parent-grid mesh into 2:1 nested child-grid lattice coordinates
+/// centered around half-voxel cell centers (`xf = 2 * (xc - ox) + 0.5`).
+#[must_use]
+pub fn map_mesh_to_nested_level(parent_mesh: &Mesh, origin_in_parent: [u32; 3]) -> Mesh {
+    let ox = origin_in_parent[0] as f32;
+    let oy = origin_in_parent[1] as f32;
+    let oz = origin_in_parent[2] as f32;
+    let vertices = parent_mesh
+        .vertices
+        .iter()
+        .map(|&[vx, vy, vz]| {
+            [
+                2.0 * (vx - ox) + 0.5,
+                2.0 * (vy - oy) + 0.5,
+                2.0 * (vz - oz) + 0.5,
+            ]
+        })
+        .collect();
+    let mut out = Mesh {
+        name: parent_mesh.name.clone(),
+        vertices,
+        normals: parent_mesh.normals.clone(),
+        indices: parent_mesh.indices.clone(),
+        bounds_min: [0.0; 3],
+        bounds_max: [0.0; 3],
+    };
+    out.recompute_bounds();
+    out
+}
+
+/// Voxelizes a mesh that has already been transformed into `(0..nx, 0..ny, 0..nz)` lattice coordinates.
+#[must_use]
+pub fn voxelize_transformed_mesh(mesh: Mesh, nx: u32, ny: u32, nz: u32) -> VoxelGrid {
+    let nx = nx.max(4);
+    let ny = ny.max(4);
+    let nz = nz.max(4);
+    let tri_verts: Vec<[Vec3; 3]> = mesh
+        .indices
+        .iter()
+        .filter_map(|&[i0, i1, i2]| {
+            let a = Vec3::from_array(*mesh.vertices.get(i0 as usize)?);
+            let b = Vec3::from_array(*mesh.vertices.get(i1 as usize)?);
+            let c = Vec3::from_array(*mesh.vertices.get(i2 as usize)?);
+            Some([a, b, c])
+        })
+        .collect();
+
+    let bvh = Bvh::build(&tri_verts);
+    let n_total = (nx as usize) * (ny as usize) * (nz as usize);
+    let nyz = (ny * nz) as usize;
+    let nx_us = nx as usize;
+
+    // 1. Zero-allocation parallel +X parity raycasting via flat linear BVH.
+    let mut inside_mask = vec![0_u8; n_total];
+    let mut row_hit_flags = vec![0_u8; nyz]; // bit 0: any hit, bit 1: odd parity hit
+
+    let process_row = |row_idx: usize, inside_row: &mut [u8], hits: &mut Vec<f32>| -> (u8, usize) {
+        let y = (row_idx as u32) % ny;
+        let z = (row_idx as u32) / ny;
+        // Slight irrational sub-voxel offset prevents exact mesh vertex/edge grazes
+        let py = y as f32 + 1.3719e-4;
+        let pz = z as f32 + 2.7183e-4;
+
+        bvh.x_ray_intersections(py, pz, hits);
+        if hits.is_empty() {
+            return (0, 0);
+        }
+        hits.sort_by(|a, b| a.total_cmp(b));
+        let mut flag = 1_u8;
+        if !hits.len().is_multiple_of(2) {
+            flag |= 2_u8;
+        }
+        let mut filled = 0usize;
+        let max_x = (nx - 2) as f32;
+        for pair in hits.as_chunks::<2>().0 {
+            let ix0 = pair[0].ceil().max(1.0) as i32;
+            let ix1 = pair[1].floor().min(max_x) as i32;
+            if ix0 <= ix1 {
+                for slot in &mut inside_row[(ix0 as usize)..=(ix1 as usize)] {
+                    *slot = 1;
+                }
+                filled += (ix1 - ix0 + 1) as usize;
+            }
+        }
+        (flag, filled)
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let inside_solid_count: usize = inside_mask
+        .par_chunks_mut(nx_us)
+        .zip(row_hit_flags.par_iter_mut())
+        .enumerate()
+        .map_init(Vec::new, |hits, (row_idx, (inside_row, hit_flag))| {
+            let (flag, filled) = process_row(row_idx, inside_row, hits);
+            *hit_flag = flag;
+            filled
+        })
+        .sum();
+
+    #[cfg(target_arch = "wasm32")]
+    let inside_solid_count: usize = {
+        let mut hits = Vec::new();
+        let mut sum = 0usize;
+        for (row_idx, (inside_row, hit_flag)) in inside_mask
+            .chunks_mut(nx_us)
+            .zip(row_hit_flags.iter_mut())
+            .enumerate()
+        {
+            let (flag, filled) = process_row(row_idx, inside_row, &mut hits);
+            *hit_flag = flag;
+            sum += filled;
+        }
+        sum
+    };
+
+    let hit_rays = row_hit_flags.iter().filter(|&&f| (f & 1) != 0).count();
+    let open_rays = row_hit_flags.iter().filter(|&&f| (f & 2) != 0).count();
+    let open_shell_fallback =
+        (open_rays * 10 > hit_rays.max(1) && open_rays > 0) || inside_solid_count == 0;
+
+    // 2. Coarse 4x4x4 macro-cell BVH overlap pruning followed by exact narrow-band SDF evaluation.
+    let band = 2.6_f32;
+    let band_sq = band * band;
+    let mx = nx.div_ceil(4) as usize;
+    let my = ny.div_ceil(4) as usize;
+    let mz = nz.div_ceil(4) as usize;
+
+    let check_macro = |m_idx: usize| -> u8 {
+        let cx = m_idx % mx;
+        let cy = (m_idx / mx) % my;
+        let cz = m_idx / (mx * my);
+        let bmin = Vec3::new((cx * 4) as f32, (cy * 4) as f32, (cz * 4) as f32);
+        let bmax = Vec3::new(
+            ((cx * 4 + 3).min(nx as usize - 1)) as f32,
+            ((cy * 4 + 3).min(ny as usize - 1)) as f32,
+            ((cz * 4 + 3).min(nz as usize - 1)) as f32,
+        );
+        u8::from(bvh.overlaps_padded_box(bmin, bmax, band))
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let macro_active: Vec<u8> = (0..(mx * my * mz))
+        .into_par_iter()
+        .map(check_macro)
+        .collect();
+    #[cfg(target_arch = "wasm32")]
+    let macro_active: Vec<u8> = (0..(mx * my * mz)).map(check_macro).collect();
+
+    let mut dist2_buf = vec![9.0_f32; n_total];
+    let eval_sdf_row = |row_idx: usize, dist2_row: &mut [f32]| {
+        let y = (row_idx as u32) % ny;
+        let z = (row_idx as u32) / ny;
+        let cy = (y / 4) as usize;
+        let cz = (z / 4) as usize;
+        let m_row_base = (cy + my * cz) * mx;
+        for cx in 0..mx {
+            if macro_active[m_row_base + cx] == 0 {
+                continue;
+            }
+            let x0 = cx * 4;
+            let x1 = (x0 + 4).min(nx_us);
+            let yf = y as f32;
+            let zf = z as f32;
+            for (ix, slot) in dist2_row[x0..x1].iter_mut().enumerate() {
+                let p = Vec3::new((x0 + ix) as f32, yf, zf);
+                let d2 = bvh.closest_dist_sq(p, band_sq);
+                if d2 < *slot {
+                    *slot = d2;
+                }
+            }
+        }
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    dist2_buf
+        .par_chunks_mut(nx_us)
+        .enumerate()
+        .for_each(|(row_idx, dist2_row)| eval_sdf_row(row_idx, dist2_row));
+    #[cfg(target_arch = "wasm32")]
+    for (row_idx, dist2_row) in dist2_buf.chunks_mut(nx_us).enumerate() {
+        eval_sdf_row(row_idx, dist2_row);
+    }
+
+    // 3. Assemble signed distance field (`< 0` solid, `> 0` fluid) & projected areas cleanly.
+    let mut sdf = vec![3.0_f32; n_total];
+    let mut frontal_cols = vec![0_u8; nyz];
+    let mut planform_cols = vec![0_u8; (nx * nz) as usize];
+    let mut solid_count = 0usize;
+
+    for z in 0..nz {
+        for y in 0..ny {
+            let row_base = (nx * (y + ny * z)) as usize;
+            let f_col = (y + ny * z) as usize;
+            for x in 0..nx {
+                let idx = row_base + x as usize;
+                let on_outer_wall = x == 0 || x + 1 == nx || y == 0 || y + 1 == ny;
+                let d_raw = dist2_buf[idx].sqrt();
+                let dist = if d_raw.is_finite() {
+                    d_raw.clamp(1.0e-4, 3.0)
+                } else {
+                    3.0
+                };
+                let is_solid = if on_outer_wall {
+                    false
+                } else if inside_mask[idx] != 0 {
+                    true
+                } else {
+                    open_shell_fallback && dist <= 0.55
+                };
+
+                if is_solid {
+                    sdf[idx] = -dist;
+                    solid_count += 1;
+                    frontal_cols[f_col] = 1;
+                    planform_cols[(x + nx * z) as usize] = 1;
+                } else {
+                    sdf[idx] = dist;
+                }
+            }
+        }
+    }
+
+    let frontal_area_lb = frontal_cols.iter().filter(|&&v| v != 0).count() as f64;
+    let planform_area_lb = planform_cols.iter().filter(|&&v| v != 0).count() as f64;
+    let char_length_lb = (mesh.bounds_max[0] - mesh.bounds_min[0])
+        .max(mesh.bounds_max[1] - mesh.bounds_min[1])
+        .max(1.0) as f64;
+    let blockage_ratio = frontal_area_lb / (ny as f64 * nz as f64);
+    let blockage_warning = blockage_ratio > 0.08;
+
+    let mut warnings = Vec::new();
+    if blockage_ratio > 0.30 {
+        warnings.push(format!(
+            "Severe tunnel blockage ({:.1}% > 30%): strong wall interference expected",
+            blockage_ratio * 100.0
+        ));
+    } else if blockage_warning {
+        warnings.push(format!(
+            "Elevated tunnel blockage ({:.1}% > 8%)",
+            blockage_ratio * 100.0
+        ));
+    }
+    if mesh.bounds_min[0] < 1.0
+        || mesh.bounds_max[0] > (nx - 2) as f32
+        || mesh.bounds_min[1] < 1.0
+        || mesh.bounds_max[1] > (ny - 2) as f32
+    {
+        warnings.push("Mesh bounds touch or extend beyond domain walls (clamped cleanly)".into());
+    }
+    if open_shell_fallback {
+        warnings.push(
+            "Open shell or sub-voxel thin wall detected: thin-shell SDF fallback active".into(),
+        );
+    }
+
+    VoxelGrid {
+        nx,
+        ny,
+        nz,
+        sdf,
+        solid_count,
+        frontal_area_lb,
+        planform_area_lb,
+        char_length_lb,
+        blockage_ratio,
+        blockage_warning,
+        warnings,
+        transformed_mesh: mesh,
+    }
+}

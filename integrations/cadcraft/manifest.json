@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0.0",
+  "id": "galecfd-cadcraft",
+  "name": "GaleCFD Bridge for CADCraft",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "entry": "galecfd_cadcraft.py",
+  "capabilities": ["2d-dxf-export", "2d-real-time-cfd", "3d-extruded-cfd", "mcp-stdio"],
+  "workflows": [
+    {
+      "id": "2d_tunnel",
+      "label": "2D Real-Time Wind Tunnel",
+      "cli_flag": "--2d"
+    },
+    {
+      "id": "3d_extruded",
+      "label": "3D Extruded Tunnel",
+      "cli_flag": "--extrude"
+    }
+  ],
+  "mcp_tools": [
+    {
+      "name": "simulate_2d_wind_tunnel",
+      "description": "Export CADCraft 2D drawing or load .dxf/.svg into GaleCFD 2D real-time LBM tunnel",
+      "parameters": ["input_path", "aoa_deg", "reynolds", "steps", "live_gui", "screenshot_path"]
+    },
+    {
+      "name": "simulate_3d_extruded",
+      "description": "Extrude CADCraft .dxf/.svg contour to 3D manifold and run external or internal fan CFD",
+      "parameters": ["input_path", "extrude_m", "mode", "fan", "fan_pwm", "aoa_deg", "speed_ms", "grid", "steps", "live_gui", "csv_path", "screenshot_path"]
+    }
+  ]
+}

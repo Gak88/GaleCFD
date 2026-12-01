@@ -1,0 +1,150 @@
+name: GaleCFD Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Linux (.deb, .rpm, .AppImage, .tar.gz)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build & packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev rpm file libfuse2t64 wget
+      - name: Build release binary
+        run: cargo build --release --bin galecfd
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+      - name: Install cargo-generate-rpm
+        run: cargo binstall -y cargo-generate-rpm || cargo install cargo-generate-rpm --locked
+      - name: Build .deb, .rpm, .AppImage & .tar.gz
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [[ -z "${VER}" || "${VER}" == "main" ]]; then VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"; fi
+          export VERSION="${VER}"
+          mkdir -p release-artifacts
+          ./packaging/linux/build-deb.sh target/release/galecfd release-artifacts
+          cargo generate-rpm -p crates/aero-app -o "release-artifacts/galecfd-${VER}-1.x86_64.rpm"
+          wget -qO /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL=/tmp/appimagetool ARCH=x86_64 ./packaging/linux/build-appimage.sh target/release/galecfd release-artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: release-artifacts/*
+
+  build-windows:
+    name: Windows (.msi, .zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --bin galecfd
+      - name: Install WiX v4 & build MSI + ZIP
+        shell: pwsh
+        run: |
+          $ver = ($env:GITHUB_REF_NAME -replace '^v','')
+          if (-not $ver -or $ver -eq 'main') {
+            $ver = ((Get-Content Cargo.toml | Select-String '^version = "([^"]+)"').Matches[0].Groups[1].Value)
+          }
+          New-Item -ItemType Directory -Force release-artifacts | Out-Null
+          dotnet tool install --global wix --version 4.0.5
+          wix build -b . packaging/windows/galecfd.wxs -o "release-artifacts/GaleCFD-$ver-x86_64.msi"
+          $zipStage = New-Item -ItemType Directory -Force "zip-stage/GaleCFD-$ver-x86_64"
+          Copy-Item target/release/galecfd.exe $zipStage/
+          Copy-Item assets/icon-256.png $zipStage/
+          Copy-Item LICENSE-MIT, LICENSE-APACHE $zipStage/
+          Compress-Archive -Path "$zipStage/*" -DestinationPath "release-artifacts/galecfd-$ver-x86_64-windows.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: release-artifacts/*
+
+  build-macos:
+    name: macOS (${{ matrix.arch }} .dmg)
+    runs-on: macos-15
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+            tar_arch: aarch64
+          - target: x86_64-apple-darwin
+            arch: x86_64
+            tar_arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }} --bin galecfd
+      - name: Package .dmg and .tar.gz
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [[ -z "${VER}" || "${VER}" == "main" ]]; then VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"; fi
+          export VERSION="${VER}"
+          export ARCH="${{ matrix.arch }}"
+          BIN="target/${{ matrix.target }}/release/galecfd"
+          mkdir -p release-artifacts
+          ./packaging/macos/build-dmg.sh "${BIN}" release-artifacts
+          tar -C "$(dirname "${BIN}")" -czf "release-artifacts/galecfd-${VER}-${{ matrix.tar_arch }}-macos.tar.gz" galecfd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}-packages
+          path: release-artifacts/*
+
+  package-plugins:
+    name: CAD Plugins (.zip)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Archive FreeCAD, Blender & CADCraft plugins
+        run: |
+          mkdir -p release-artifacts
+          (cd integrations && zip -r ../release-artifacts/galecfd-freecad-plugin.zip freecad -x '*/__pycache__/*')
+          (cd integrations/blender && zip -r ../../release-artifacts/galecfd-blender-addon.zip . -x '*/__pycache__/*')
+          (cd integrations && zip -r ../release-artifacts/galecfd-cadcraft-addon.zip cadcraft -x '*/__pycache__/*')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-archives
+          path: release-artifacts/*
+
+  publish-release:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: [build-linux, build-windows, build-macos, package-plugins]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist-all
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist-all/*

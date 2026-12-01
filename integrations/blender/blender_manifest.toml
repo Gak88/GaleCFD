@@ -1,0 +1,25 @@
+schema_version = "1.0.0"
+
+id = "galecfd"
+version = "1.0.0"
+name = "GaleCFD Virtual Wind Tunnel"
+tagline = "Simulate selected Blender meshes live in GaleCFD GPU LBM or bake aerodynamic/fan telemetry"
+maintainer = "GaleCFD Contributors"
+type = "add-on"
+
+website = "https://github.com/Gak88/GaleCFD"
+tags = ["3D View", "Physics", "Pipeline", "Import-Export"]
+
+blender_version_min = "4.2.0"
+
+license = [
+  "SPDX:MIT",
+  "SPDX:Apache-2.0",
+]
+
+copyright = [
+  "2026 GaleCFD Contributors",
+]
+
+[permissions]
+files = "Export selected meshes to STL and read back GaleCFD CSV telemetry and PNG renders"

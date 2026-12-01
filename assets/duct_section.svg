@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="140mm" height="90mm" viewBox="0 0 140 90" xmlns="http://www.w3.org/2000/svg">
+  <!-- Convergent-divergent 2D cooling nozzle/duct section with mounting bolt holes -->
+  <g transform="translate(0, 0)">
+    <!-- Upper duct wall (solid shell) -->
+    <path d="M 8,6 L 132,6 L 132,20 C 110,20 92,31 68,31 C 46,31 28,22 8,22 Z" />
+    <!-- Upper flange mounting bolt holes (2x M5) -->
+    <circle cx="24" cy="14" r="3.2" />
+    <circle cx="116" cy="13" r="3.2" />
+
+    <!-- Lower duct wall (solid shell) -->
+    <path d="M 8,68 C 28,68 46,59 68,59 C 92,59 110,70 132,70 L 132,84 L 8,84 Z" />
+    <!-- Lower flange mounting bolt holes (2x M5) -->
+    <circle cx="24" cy="76" r="3.2" />
+    <circle cx="116" cy="77" r="3.2" />
+  </g>
+</svg>

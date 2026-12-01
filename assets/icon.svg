@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="55%" stop-color="#111d30"/>
+      <stop offset="100%" stop-color="#09111c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.46" cy="0.48" r="0.55">
+      <stop offset="0%" stop-color="#1f6feb" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#0b1220" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="stream_top" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="45%" stop-color="#22d3ee"/>
+      <stop offset="72%" stop-color="#facc15"/>
+      <stop offset="100%" stop-color="#f97316"/>
+    </linearGradient>
+    <linearGradient id="stream_mid" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2dd4bf"/>
+      <stop offset="50%" stop-color="#fde047"/>
+      <stop offset="80%" stop-color="#fb7185"/>
+      <stop offset="100%" stop-color="#f97316"/>
+    </linearGradient>
+    <linearGradient id="stream_bot" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="55%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="wing" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="55%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#64748b"/>
+    </linearGradient>
+    <linearGradient id="wing_cp" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ef4444" stop-opacity="0.9"/>
+      <stop offset="28%" stop-color="#38bdf8" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#64748b" stop-opacity="0.75"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App badge squircle -->
+  <rect x="20" y="20" width="472" height="472" rx="108" fill="url(#bg)" stroke="#263b59" stroke-width="6"/>
+  <rect x="20" y="20" width="472" height="472" rx="108" fill="url(#glow)"/>
+
+  <!-- Subtle CFD cartesian lattice grid -->
+  <g stroke="#1e2f47" stroke-width="1.5" opacity="0.55">
+    <line x1="64" y1="128" x2="448" y2="128"/>
+    <line x1="64" y1="192" x2="448" y2="192"/>
+    <line x1="64" y1="256" x2="448" y2="256"/>
+    <line x1="64" y1="320" x2="448" y2="320"/>
+    <line x1="64" y1="384" x2="448" y2="384"/>
+    <line x1="128" y1="64" x2="128" y2="448"/>
+    <line x1="192" y1="64" x2="192" y2="448"/>
+    <line x1="256" y1="64" x2="256" y2="448"/>
+    <line x1="320" y1="64" x2="320" y2="448"/>
+    <line x1="384" y1="64" x2="384" y2="448"/>
+  </g>
+
+  <!-- Upper accelerated streamlines + Kármán trailing vortex -->
+  <path d="M 52,190 C 110,188 140,126 225,134 C 310,142 355,212 448,196"
+        fill="none" stroke="url(#stream_top)" stroke-width="9" stroke-linecap="round" opacity="0.92"/>
+  <path d="M 52,228 C 102,226 135,156 226,164 C 308,172 345,248 408,224 C 446,209 450,256 416,268 C 392,276 382,250 404,242"
+        fill="none" stroke="url(#stream_mid)" stroke-width="10" stroke-linecap="round" opacity="0.95"/>
+
+  <!-- Lower boundary streamlines -->
+  <path d="M 52,318 C 120,318 165,356 260,342 C 342,330 390,336 448,314"
+        fill="none" stroke="url(#stream_bot)" stroke-width="9" stroke-linecap="round" opacity="0.88"/>
+  <path d="M 52,356 C 145,356 205,378 295,368 C 365,360 410,362 448,348"
+        fill="none" stroke="#38bdf8" stroke-width="6" stroke-linecap="round" opacity="0.55"/>
+
+  <!-- Cambered airfoil cross-section at positive angle of attack -->
+  <path d="M 102,248 C 106,202 182,192 268,236 C 314,259 354,288 378,308 C 330,308 265,302 204,292 C 148,283 99,276 102,248 Z"
+        fill="url(#wing)" stroke="#e2e8f0" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M 104,246 C 110,206 184,196 268,239 C 312,262 350,289 374,307"
+        fill="none" stroke="url(#wing_cp)" stroke-width="7" stroke-linecap="round"/>
+
+  <!-- Stagnation point highlight -->
+  <circle cx="105" cy="256" r="7" fill="#ef4444"/>
+  <circle cx="105" cy="256" r="3" fill="#fef08a"/>
+</svg>
