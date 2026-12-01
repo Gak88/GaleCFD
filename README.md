@@ -96,7 +96,7 @@
 | **FluidX3D** | Non-commercial / paid commercial | Automatic LBM | OpenCL | No | Batch LBM research |
 | **XFOIL / XFLR5** | Free (`GPL`) | 2D panels only | CPU | No | Clean low-Re 2D wing polars only |
 
-*Scope note:* GaleCFD solves subsonic airflow (`Ma < 0.3`, up to ~100 m/s / 360 km/h) using an isothermal Lattice Boltzmann solver. Transonic and supersonic shock regimes require a separate compressible solver (planned on the roadmap).
+*Scope note:* GaleCFD `v1.0` solves subsonic airflow (`Ma < 0.3`) using an isothermal Lattice Boltzmann solver. High-temperature thermodynamics (`-100..+1000 °C`), icing/anti-icing, pure subsonic compressibility (`Ma ≤ 0.65`), and high-altitude rarefied/orbital aerodynamics (`0–1500 km`) are structured sequentially across the `1.x` roadmap below.
 
 ---
 
@@ -195,10 +195,21 @@ Full benchmark tables, CSV traces, and methodology live in [docs/VALIDATION.md](
 
 ---
 
-## Roadmap
+## Roadmap (`1.x`)
 
-- **v1.1 — Heat Transfer, Propellers &amp; Scripting:** Coupled thermal LBM (`D3Q7` temperature &amp; buoyancy convection for electronics/heatsinks), rotating propeller/wheel actuator disks, automated polar sweeps, A/B diff view, and Python bindings.
-- **v2.0 — Multiphysics &amp; High-Speed Regimes:** 1-way FSI pressure-load export, aeroacoustics, free-surface water/air mode, and a separate compressible finite-volume solver for transonic &amp; supersonic flows (`Ma > 0.3`).
+Each `1.x` milestone delivers a major, self-contained engineering domain backed by automated `--validate` benchmarks:
+
+| Milestone | Theme | Key Capabilities |
+| :--- | :--- | :--- |
+| **`v1.0.2`** | **Global UX** | Top-25 UI languages (with compact CJK/Vietnamese subset fonts), auto-locale detection, and expanded WebGPU/Vulkan diagnostics |
+| **`v1.1`** | **Assemblies, Real Fluids &amp; Atmosphere (`0–1500 km`)** | Multi-body scenes + native `.3mf`, multi-fan $P\text{–}Q(\rho)$ scaling, isotropic/anisotropic porous media, `0–1500 km` atmosphere with Knudsen regime detection, water/coolants/gases, `Flux Plane` probes, and `.galecfd` project files |
+| **`v1.2`** | **Thermodynamics (`-100..+1000 °C`), Gravity &amp; CHT** | `D3Q7` thermal convection with arbitrary 3D gravity vector $\vec{g}$ (including upward $+g_y$ and `0g`), temperature-dependent fluid properties, Low-Mach variable-density hot gas ducts, solid conjugate heat transfer (`CHT`), thermal contact resistance, and surface radiation ($\varepsilon\sigma T^4$) |
+| **`v1.3`** | **R&amp;D Analytics &amp; Design Studio** | ASME V&amp;V plotting suite ($C_p$, $C_f$, $y^+$, $h$, $Nu$, $u^+(y^+)$, FFT/Strouhal, Richardson **GCI** error bands), ParaView VTK + publication SVG/PDF/LaTeX reports, A/B Design Diff, warm-start Polar/Sweep engine, 6-DoF per part, and native `.step`/`.iges` |
+| **`v1.4`** | **Multiphase Droplets, Wing Icing &amp; Anti-Icing** | GPU Lagrangian/Eulerian droplet &amp; dust tracking, droplet collection efficiency $\beta(s)$, Messinger glaze/rime icing with runback film, 3D ice-accretion geometry, and electro-thermal / bleed-air anti-icing power design |
+| **`v1.5`** | **Rotors, Turbomachinery &amp; Moving Bodies** | Propeller/ducted-fan Actuator Disk (`BEMT`) &amp; Actuator Line, rotating wheels (`Moving Belt`), `MRF` &amp; GPU `Sliding Mesh` for real 3D fan/impeller/pump blades, and dynamic moving solids |
+| **`v1.6`** | **Subsonic Compressibility (`Ma ≤ 0.65`), Acoustics &amp; Space (`70–1500 km`)** | Hybrid compressible HRR-CLBM up to `Ma = 0.65` (strictly shock-free subsonic) for high-speed UAVs &amp; hot engine ducts, $\gamma\text{–}Re_\theta$ laminar transition, FW-H aeroacoustics (`dB(A)` + beamforming), and seamless `70–1500 km` rarefied flight (Maxwell Slip + GPU `DSMC` + BVH `FMF` orbital drag &amp; heating) |
+| **`v1.7`** | **Supercomputing GPU Engine, 6-DoF, 1-Way FSI &amp; Urban/HVAC** | Sparse `8³` brick LBM (`2–4×` less VRAM), dynamic flow-tracking AMR, Multi-GPU (Vulkan), `1-Way FSI` load export (`CalculiX`/FreeCAD FEM/VTK), coupled `6-DoF` free-flight rigid bodies, and `ABL` urban wind / `PMV-PPD` HVAC |
+| **`v1.8`** | **Multi-Language SDKs, Shape Auto-Optimization &amp; Master Polish** | **Rust**, **Python** (`NumPy`/`PyTorch`/`Optuna`), **C/C++ ABI** (opening **MATLAB**, **C#/.NET**, **Julia**, **Fortran**), **JS/TS WebGPU** &amp; JSON-RPC SDKs; `FFD/CST + NSGA-II` shape optimization; `POD/DMD` &amp; ML surrogates; built-in STL repair/baffles, surface LIC, director camera, and 50+ validation suite |
 
 ---
 
