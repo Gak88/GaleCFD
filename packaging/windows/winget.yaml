@@ -18,7 +18,7 @@ Installers:
   - Architecture: x64
     InstallerType: wix
     InstallerUrl: https://github.com/Gak88/GaleCFD/releases/download/v1.0.0/GaleCFD-1.0.0-x86_64.msi
-    InstallerSha256: REPLACE_WITH_RELEASE_MSI_SHA256
+    InstallerSha256: 27FCF294B6F2ABC1B6BA0AF4755238CD373580AF848FBBA8803692E45BE2AC7
     Commands:
       - galecfd
 ManifestType: singleton

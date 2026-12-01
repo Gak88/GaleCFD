@@ -11,7 +11,7 @@ makedepends=('cargo' 'pkgconf')
 provides=('galecfd')
 conflicts=('galecfd-bin')
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/Gak88/GaleCFD/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('8506b0b8534679fd09521f111341ee393d6fe22b162e4669041304c3518b7c91')
 
 prepare() {
   cd "${srcdir}/${pkgname}-${pkgver}"

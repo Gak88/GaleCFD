@@ -10,7 +10,7 @@ depends=('vulkan-icd-loader' 'libxkbcommon' 'wayland' 'gtk3')
 provides=('galecfd')
 conflicts=('galecfd')
 source_x86_64=("https://github.com/Gak88/GaleCFD/releases/download/v${pkgver}/galecfd-${pkgver}-x86_64-linux.tar.gz")
-sha256sums_x86_64=('SKIP')
+sha256sums_x86_64=('8b4561597c079fa51c1f73e702ac193a10aad4d8f0e1780f3f73b91a9494999a')
 
 package() {
   install -Dm755 "${srcdir}/galecfd" "${pkgdir}/usr/bin/galecfd"
