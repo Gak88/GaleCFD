@@ -20,6 +20,10 @@
     &nbsp;&bull;&nbsp;
     <a href="#cad-plugins">CAD Plugins</a>
   </p>
+
+  <p>
+    <strong>English</strong> &nbsp;|&nbsp; <a href="README.ru.md">Русский</a>
+  </p>
 </div>
 
 <p align="center">
@@ -98,7 +102,7 @@
 ### 1. Install in 10 Seconds ([full instructions for all OS](docs/INSTALL.md))
 
 - **Browser (no install):** Open **[https://gak88.github.io/GaleCFD/](https://gak88.github.io/GaleCFD/)** in Chrome/Edge 113+ or Safari 17.4+.
-  - **Linux (Chrome / Chromium / Brave / Edge):** hardware WebGPU is disabled by default on Linux — copy and open `chrome://flags/#enable-unsafe-webgpu` in the address bar (`edge://flags/#enable-unsafe-webgpu` in Edge, `brave://flags/#enable-unsafe-webgpu` in Brave), set it to **Enabled**, click **Relaunch**, and reopen **[https://gak88.github.io/GaleCFD/](https://gak88.github.io/GaleCFD/)**.
+  - **Linux (Chrome / Chromium / Brave / Edge / YaBrowser):** hardware WebGPU &amp; Vulkan are disabled by default on Linux — copy and open `chrome://flags/#enable-unsafe-webgpu` and `chrome://flags/#enable-vulkan` (`edge://flags/`, `brave://flags/`, `browser://flags/` in YaBrowser; also check `#ignore-gpu-blocklist` if `webgpu found no adapters` appears), set them to **Enabled**, click **Relaunch**, and reopen **[https://gak88.github.io/GaleCFD/](https://gak88.github.io/GaleCFD/)**.
 - **Linux (one-line, rootless `~/.local`):**
   ```bash
   curl -fsSL https://raw.githubusercontent.com/Gak88/GaleCFD/main/packaging/install.sh | bash
