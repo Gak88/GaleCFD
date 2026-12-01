@@ -201,7 +201,6 @@ Each `1.x` milestone delivers a major, self-contained engineering domain backed 
 
 | Milestone | Theme | Key Capabilities |
 | :--- | :--- | :--- |
-| **`v1.0.2`** | **Global UX** | Top-25 UI languages (with compact CJK/Vietnamese subset fonts), auto-locale detection, and expanded WebGPU/Vulkan diagnostics |
 | **`v1.1`** | **Assemblies, Real Fluids &amp; Atmosphere (`0–1500 km`)** | Multi-body scenes + native `.3mf`, multi-fan $P\text{–}Q(\rho)$ scaling, isotropic/anisotropic porous media, `0–1500 km` atmosphere with Knudsen regime detection, water/coolants/gases, `Flux Plane` probes, and `.galecfd` project files |
 | **`v1.2`** | **Thermodynamics (`-100..+1000 °C`), Gravity &amp; CHT** | `D3Q7` thermal convection with arbitrary 3D gravity vector $\vec{g}$ (including upward $+g_y$ and `0g`), temperature-dependent fluid properties, Low-Mach variable-density hot gas ducts, solid conjugate heat transfer (`CHT`), thermal contact resistance, and surface radiation ($\varepsilon\sigma T^4$) |
 | **`v1.3`** | **R&amp;D Analytics &amp; Design Studio** | ASME V&amp;V plotting suite ($C_p$, $C_f$, $y^+$, $h$, $Nu$, $u^+(y^+)$, FFT/Strouhal, Richardson **GCI** error bands), ParaView VTK + publication SVG/PDF/LaTeX reports, A/B Design Diff, warm-start Polar/Sweep engine, 6-DoF per part, and native `.step`/`.iges` |
