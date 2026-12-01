@@ -17,7 +17,7 @@ body:
     id: version
     attributes:
       label: GaleCFD Version
-      placeholder: e.g. v1.0.1 or WebGPU demo
+      placeholder: e.g. v1.0.2 or WebGPU demo
     validations:
       required: true
 

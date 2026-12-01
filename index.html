@@ -34,7 +34,7 @@
       backdrop-filter: blur(8px);
       font-size: 13px;
     }
-    #toolbar button, #toolbar label, #toolbar select {
+    #toolbar button, #toolbar label, #toolbar select, #webgpu-lang-select {
       background: #1a2636;
       color: #dbe8f7;
       border: 1px solid #304764;
@@ -44,7 +44,7 @@
       font-weight: 500;
       font-size: 13px;
     }
-    #toolbar button:hover, #toolbar label:hover, #toolbar select:hover {
+    #toolbar button:hover, #toolbar label:hover, #toolbar select:hover, #webgpu-lang-select:hover {
       background: #24364d;
       border-color: #5ca2ff;
     }
@@ -72,9 +72,11 @@
       display: none;
       position: fixed;
       inset: 24px;
-      max-width: 620px;
+      max-width: 680px;
       margin: auto;
       height: fit-content;
+      max-height: calc(100vh - 48px);
+      overflow-y: auto;
       padding: 24px;
       border-radius: 14px;
       background: #151e29;
@@ -84,13 +86,20 @@
       line-height: 1.55;
       font-size: 14px;
     }
-    #webgpu-warning h3 { margin-top: 0; color: #ff8c6b; }
+    .warn-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+    #webgpu-warning h3 { margin: 0; color: #ff8c6b; }
     #webgpu-warning code {
       background: #0d131b;
       padding: 2px 6px;
       border-radius: 4px;
       color: #8cc4ff;
-      font-size: 13px;
+      font-size: 12.5px;
     }
     #webgpu-error-detail {
       background: #0b1017;
@@ -133,57 +142,601 @@
 </head>
 <body>
   <div id="toolbar">
-    <span>Presets:</span>
+    <span id="toolbar-presets-label">Presets:</span>
     <select id="preset-select" aria-label="Geometry preset">
       <option value="naca0012">NACA 0012 Wing</option>
-      <option value="naca2412">NACA 2412 Cambered</option>
-      <option value="naca4412">NACA 4412 Cambered</option>
+      <option value="naca2412">NACA 2412 Cambered Wing</option>
+      <option value="naca4412">NACA 4412 Cambered Wing</option>
       <option value="slotted-flap">Slotted Flap (High-Lift)</option>
-      <option value="supercritical-sc20714">NASA SC(2)-0714</option>
-      <option value="eppler-e387">Eppler E387</option>
-      <option value="ahmed25-stilts">Ahmed 25° ERCOFTAC</option>
-      <option value="ahmed35-stilts">Ahmed 35° ERCOFTAC</option>
-      <option value="fpv-wing">FPV Wing</option>
-      <option value="cooling-duct">Cooling Duct</option>
-      <option value="printer-duct-5015">5015 Printer Duct (Internal)</option>
-      <option value="server-chassis-2u">2U Server Chassis (Internal)</option>
-      <option value="cylinder">Cylinder</option>
+      <option value="supercritical-sc20714">NASA SC(2)-0714 Supercritical</option>
+      <option value="eppler-e387">Eppler E387 Low-Re Wing</option>
+      <option value="ahmed25-stilts">Ahmed Body (25° ERCOFTAC + Stilts)</option>
+      <option value="ahmed35-stilts">Ahmed Body (35° ERCOFTAC + Stilts)</option>
+      <option value="fpv-wing">FPV Swept Wing</option>
+      <option value="cooling-duct">Cooling Duct (Hollow)</option>
+      <option value="printer-duct-5015">5015 Part-Cooling Duct (Internal)</option>
+      <option value="server-chassis-2u">2U Server Chassis (3× 8038 Internal)</option>
+      <option value="cylinder">Circular Cylinder</option>
       <option value="sphere">Sphere</option>
-      <option value="cube">Cube</option>
+      <option value="cube">Cube (Sharp Edges)</option>
     </select>
-    <label for="stl-upload">Load STL/OBJ/DXF/SVG</label>
+    <label id="stl-upload-label" for="stl-upload">Load STL/OBJ/DXF/SVG</label>
     <input id="stl-upload" type="file" accept=".stl,.obj,.dxf,.svg,.STL,.OBJ,.DXF,.SVG" />
   </div>
 
   <div id="loading-overlay">
-    <strong>Loading GaleCFD WebGPU…</strong>
-    <span style="opacity: 0.78; font-size: 13px;">Initializing WebAssembly &amp; GPU wind tunnel</span>
+    <strong id="loading-title">Loading GaleCFD WebGPU…</strong>
+    <span id="loading-subtitle" style="opacity: 0.78; font-size: 13px;">Initializing WebAssembly &amp; GPU wind tunnel</span>
   </div>
 
   <div id="webgpu-warning">
-    <h3>WebGPU Adapter Unavailable</h3>
-    <p>GaleCFD could not acquire a hardware WebGPU GPU adapter in this browser.</p>
+    <div class="warn-header">
+      <h3 id="webgpu-title">WebGPU Adapter Unavailable</h3>
+      <select id="webgpu-lang-select" aria-label="Language"></select>
+    </div>
+    <p id="webgpu-desc">GaleCFD could not acquire a hardware WebGPU GPU adapter in this browser.</p>
     <pre id="webgpu-error-detail">navigator.gpu is unavailable or returned no GPU adapter.</pre>
     <ul style="padding-left: 20px; margin: 8px 0;">
-      <li><strong>Windows / macOS:</strong> Use Chrome/Edge 113+ or Safari 17.4+ with hardware acceleration enabled.</li>
-      <li><strong>Linux (Chrome / Chromium / Edge / Brave):</strong> Open <code>chrome://flags/#enable-unsafe-webgpu</code>, set it to <strong>Enabled</strong>, and click <strong>Relaunch</strong>.</li>
-      <li><strong>Or run natively at full speed:</strong> Download the desktop binary (Vulkan / Metal / DX12).</li>
+      <li id="webgpu-hint-winmac"><strong>Windows / macOS:</strong> Use Chrome/Edge 113+ or Safari 17.4+ with hardware acceleration enabled.</li>
+      <li id="webgpu-hint-linux"><strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Open <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code>, and <code>chrome://flags/#ignore-gpu-blocklist</code> (or <code>browser://flags/</code> in Yandex Browser), set them to <strong>Enabled</strong>, and click <strong>Relaunch</strong>.</li>
+      <li id="webgpu-hint-native"><strong>Or run natively at full speed:</strong> Download the desktop binary (Vulkan / Metal / DX12).</li>
     </ul>
     <div class="btn-row">
-      <a href="https://github.com/Gak88/GaleCFD/releases" target="_blank" rel="noopener">Download Native Desktop App</a>
+      <a id="btn-download-native" href="https://github.com/Gak88/GaleCFD/releases" target="_blank" rel="noopener">Download Native Desktop App</a>
       <button type="button" id="copy-diag-btn" class="secondary">Copy Diagnostics</button>
-      <a href="https://github.com/Gak88/GaleCFD/issues/new?template=bug_report.yml" target="_blank" rel="noopener" class="secondary">Report Bug on GitHub</a>
+      <a id="btn-report-bug" href="https://github.com/Gak88/GaleCFD/issues/new?template=bug_report.yml" target="_blank" rel="noopener" class="secondary">Report Bug on GitHub</a>
     </div>
   </div>
 
   <canvas id="galecfd-canvas"></canvas>
   <script type="module">
+    const LANGS = [
+      ['en', 'English'],
+      ['zh-CN', '简体中文'],
+      ['zh-TW', '繁體中文'],
+      ['es', 'Español'],
+      ['ru', 'Русский'],
+      ['fr', 'Français'],
+      ['de', 'Deutsch'],
+      ['pt', 'Português'],
+      ['ja', '日本語'],
+      ['ko', '한국어'],
+      ['it', 'Italiano'],
+      ['tr', 'Türkçe'],
+      ['pl', 'Polski'],
+      ['nl', 'Nederlands'],
+      ['id', 'Bahasa Indonesia'],
+      ['vi', 'Tiếng Việt'],
+      ['uk', 'Українська'],
+      ['cs', 'Čeština'],
+      ['sv', 'Svenska'],
+      ['ro', 'Română'],
+      ['el', 'Ελληνικά'],
+      ['hu', 'Magyar'],
+      ['fi', 'Suomi'],
+      ['nb', 'Norsk'],
+      ['da', 'Dansk'],
+    ];
+
+    const WEB_I18N = {
+      en: {
+        presets: 'Presets:',
+        loadCad: 'Load STL/OBJ/DXF/SVG',
+        loadingTitle: 'Loading GaleCFD WebGPU…',
+        loadingSub: 'Initializing WebAssembly & GPU wind tunnel',
+        title: 'WebGPU Adapter Unavailable',
+        desc: 'GaleCFD could not acquire a hardware WebGPU GPU adapter in this browser.',
+        noGpu: 'navigator.gpu is undefined in this browser context.',
+        winMac: '<strong>Windows / macOS:</strong> Use Chrome/Edge 113+ or Safari 17.4+ with hardware acceleration enabled.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Open <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code>, and <code>chrome://flags/#ignore-gpu-blocklist</code> (or <code>browser://flags/</code> in Yandex Browser), set them to <strong>Enabled</strong>, and click <strong>Relaunch</strong>.',
+        native: '<strong>Or run natively at full speed:</strong> Download the desktop binary (Vulkan / Metal / DX12).',
+        download: 'Download Native Desktop App',
+        copyDiag: 'Copy Diagnostics',
+        copied: 'Copied!',
+        copyFailed: 'Copy Failed (check console)',
+        reportBug: 'Report Bug on GitHub',
+      },
+      'zh-CN': {
+        presets: '预设模型:',
+        loadCad: '加载 STL/OBJ/DXF/SVG',
+        loadingTitle: '正在加载 GaleCFD WebGPU…',
+        loadingSub: '正在初始化 WebAssembly 与 GPU 虚拟风洞',
+        title: 'WebGPU 适配器不可用',
+        desc: 'GaleCFD 无法在此浏览器中获取硬件 WebGPU 显卡适配器。',
+        noGpu: '当前浏览器上下文中 navigator.gpu 不可用。',
+        winMac: '<strong>Windows / macOS：</strong>请使用 Chrome/Edge 113+ 或 Safari 17.4+，并启用硬件加速。',
+        linux: '<strong>Linux（Chrome / Chromium / Edge / Brave / Yandex）：</strong>打开 <code>chrome://flags/#enable-unsafe-webgpu</code>、<code>chrome://flags/#enable-vulkan</code> 和 <code>chrome://flags/#ignore-gpu-blocklist</code>（Yandex 浏览器请访问 <code>browser://flags/</code>），全部设为 <strong>Enabled</strong> 后重启浏览器。',
+        native: '<strong>或以原生全速运行：</strong>下载桌面客户端（Vulkan / Metal / DX12）。',
+        download: '下载桌面版应用',
+        copyDiag: '复制诊断信息',
+        copied: '已复制！',
+        copyFailed: '复制失败（请查看控制台）',
+        reportBug: '在 GitHub 反馈问题',
+      },
+      'zh-TW': {
+        presets: '預設模型:',
+        loadCad: '載入 STL/OBJ/DXF/SVG',
+        loadingTitle: '正在載入 GaleCFD WebGPU…',
+        loadingSub: '正在初始化 WebAssembly 與 GPU 虛擬風洞',
+        title: 'WebGPU 介面卡無法使用',
+        desc: 'GaleCFD 無法在此瀏覽器中取得硬體 WebGPU 顯示卡介面卡。',
+        noGpu: '目前瀏覽器環境中 navigator.gpu 無法使用。',
+        winMac: '<strong>Windows / macOS：</strong>請使用 Chrome/Edge 113+ 或 Safari 17.4+，並啟用硬體加速。',
+        linux: '<strong>Linux（Chrome / Chromium / Edge / Brave / Yandex）：</strong>開啟 <code>chrome://flags/#enable-unsafe-webgpu</code>、<code>chrome://flags/#enable-vulkan</code> 與 <code>chrome://flags/#ignore-gpu-blocklist</code>（Yandex 瀏覽器請使用 <code>browser://flags/</code>），將其設為 <strong>Enabled</strong> 後重新啟動瀏覽器。',
+        native: '<strong>或以原生全速執行：</strong>下載桌面版應用程式（Vulkan / Metal / DX12）。',
+        download: '下載桌面版應用程式',
+        copyDiag: '複製診斷資訊',
+        copied: '已複製！',
+        copyFailed: '複製失敗（請檢查主控台）',
+        reportBug: '在 GitHub 回報問題',
+      },
+      es: {
+        presets: 'Preajustes:',
+        loadCad: 'Cargar STL/OBJ/DXF/SVG',
+        loadingTitle: 'Cargando GaleCFD WebGPU…',
+        loadingSub: 'Inicializando WebAssembly y túnel de viento GPU',
+        title: 'Adaptador WebGPU no disponible',
+        desc: 'GaleCFD no pudo obtener un adaptador de hardware WebGPU en este navegador.',
+        noGpu: 'navigator.gpu no está disponible en este contexto del navegador.',
+        winMac: '<strong>Windows / macOS:</strong> Usa Chrome/Edge 113+ o Safari 17.4+ con la aceleración por hardware activada.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Abre <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> y <code>chrome://flags/#ignore-gpu-blocklist</code> (o <code>browser://flags/</code> en Yandex Browser), actívalos en <strong>Enabled</strong> y pulsa <strong>Relaunch</strong>.',
+        native: '<strong>O ejecuta de forma nativa a máxima velocidad:</strong> Descarga la versión de escritorio (Vulkan / Metal / DX12).',
+        download: 'Descargar aplicación de escritorio',
+        copyDiag: 'Copiar diagnóstico',
+        copied: '¡Copiado!',
+        copyFailed: 'Error al copiar (revisa la consola)',
+        reportBug: 'Reportar error en GitHub',
+      },
+      ru: {
+        presets: 'Пресеты:',
+        loadCad: 'Загрузить STL/OBJ/DXF/SVG',
+        loadingTitle: 'Загрузка GaleCFD WebGPU…',
+        loadingSub: 'Инициализация WebAssembly и GPU-аэротрубы',
+        title: 'Адаптер WebGPU недоступен',
+        desc: 'GaleCFD не удалось получить аппаратный GPU-адаптер WebGPU в этом браузере.',
+        noGpu: 'navigator.gpu не определён в данном контексте браузера.',
+        winMac: '<strong>Windows / macOS:</strong> Используйте Chrome/Edge 113+ или Safari 17.4+ с включённым аппаратным ускорением.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Яндекс Браузер):</strong> Откройте <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> и <code>chrome://flags/#ignore-gpu-blocklist</code> (в Яндекс Браузере — <code>browser://flags/</code>), выберите <strong>Enabled</strong> и нажмите <strong>Relaunch</strong>.',
+        native: '<strong>Или запустите нативно на полной скорости:</strong> Скачайте настольное приложение (Vulkan / Metal / DX12).',
+        download: 'Скачать десктопную версию',
+        copyDiag: 'Копировать диагностику',
+        copied: 'Скопировано!',
+        copyFailed: 'Ошибка копирования (см. консоль)',
+        reportBug: 'Сообщить об ошибке на GitHub',
+      },
+      fr: {
+        presets: 'Préréglages :',
+        loadCad: 'Charger STL/OBJ/DXF/SVG',
+        loadingTitle: 'Chargement de GaleCFD WebGPU…',
+        loadingSub: 'Initialisation de WebAssembly et de la soufflerie GPU',
+        title: 'Adaptateur WebGPU indisponible',
+        desc: 'GaleCFD n’a pas pu obtenir d’adaptateur GPU matériel WebGPU dans ce navigateur.',
+        noGpu: 'navigator.gpu n’est pas disponible dans ce contexte navigateur.',
+        winMac: '<strong>Windows / macOS :</strong> Utilisez Chrome/Edge 113+ ou Safari 17.4+ avec l’accélération matérielle activée.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex) :</strong> Ouvrez <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> et <code>chrome://flags/#ignore-gpu-blocklist</code> (ou <code>browser://flags/</code> dans Yandex Browser), réglez-les sur <strong>Enabled</strong> puis cliquez sur <strong>Relaunch</strong>.',
+        native: '<strong>Ou exécutez en natif à pleine vitesse :</strong> Téléchargez l’application bureau (Vulkan / Metal / DX12).',
+        download: 'Télécharger l’application bureau',
+        copyDiag: 'Copier le diagnostic',
+        copied: 'Copié !',
+        copyFailed: 'Échec de copie (voir console)',
+        reportBug: 'Signaler un bug sur GitHub',
+      },
+      de: {
+        presets: 'Vorlagen:',
+        loadCad: 'STL/OBJ/DXF/SVG laden',
+        loadingTitle: 'GaleCFD WebGPU wird geladen…',
+        loadingSub: 'WebAssembly & GPU-Windkanal werden initialisiert',
+        title: 'WebGPU-Adapter nicht verfügbar',
+        desc: 'GaleCFD konnte keinen Hardware-WebGPU-Grafikadapter in diesem Browser abrufen.',
+        noGpu: 'navigator.gpu ist in diesem Browserkontext nicht verfügbar.',
+        winMac: '<strong>Windows / macOS:</strong> Verwenden Sie Chrome/Edge 113+ oder Safari 17.4+ mit aktivierter Hardwarebeschleunigung.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Öffnen Sie <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> und <code>chrome://flags/#ignore-gpu-blocklist</code> (bzw. <code>browser://flags/</code> im Yandex Browser), setzen Sie diese auf <strong>Enabled</strong> und klicken Sie auf <strong>Relaunch</strong>.',
+        native: '<strong>Oder nativ mit voller Geschwindigkeit ausführen:</strong> Desktop-App herunterladen (Vulkan / Metal / DX12).',
+        download: 'Desktop-App herunterladen',
+        copyDiag: 'Diagnose kopieren',
+        copied: 'Kopiert!',
+        copyFailed: 'Kopieren fehlgeschlagen (Konsole prüfen)',
+        reportBug: 'Fehler auf GitHub melden',
+      },
+      pt: {
+        presets: 'Predefinições:',
+        loadCad: 'Carregar STL/OBJ/DXF/SVG',
+        loadingTitle: 'Carregando GaleCFD WebGPU…',
+        loadingSub: 'Inicializando WebAssembly e túnel de vento GPU',
+        title: 'Adaptador WebGPU indisponível',
+        desc: 'O GaleCFD não conseguiu obter um adaptador de hardware WebGPU neste navegador.',
+        noGpu: 'navigator.gpu está indisponível neste contexto do navegador.',
+        winMac: '<strong>Windows / macOS:</strong> Use Chrome/Edge 113+ ou Safari 17.4+ com aceleração por hardware ativada.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Abra <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> e <code>chrome://flags/#ignore-gpu-blocklist</code> (ou <code>browser://flags/</code> no Yandex Browser), defina como <strong>Enabled</strong> e clique em <strong>Relaunch</strong>.',
+        native: '<strong>Ou execute nativamente em velocidade total:</strong> Baixe o aplicativo desktop (Vulkan / Metal / DX12).',
+        download: 'Baixar aplicativo desktop',
+        copyDiag: 'Copiar diagnóstico',
+        copied: 'Copiado!',
+        copyFailed: 'Falha ao copiar (ver console)',
+        reportBug: 'Reportar bug no GitHub',
+      },
+      ja: {
+        presets: 'プリセット:',
+        loadCad: 'STL/OBJ/DXF/SVG 読込',
+        loadingTitle: 'GaleCFD WebGPU を読み込み中…',
+        loadingSub: 'WebAssembly と GPU 風洞を初期化しています',
+        title: 'WebGPU アダプターを利用できません',
+        desc: 'このブラウザーでハードウェア WebGPU GPU アダプターを取得できませんでした。',
+        noGpu: 'このブラウザー環境では navigator.gpu が利用できません。',
+        winMac: '<strong>Windows / macOS:</strong> ハードウェアアクセラレーションを有効にした Chrome/Edge 113+ または Safari 17.4+ をご使用ください。',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> <code>chrome://flags/#enable-unsafe-webgpu</code>、<code>chrome://flags/#enable-vulkan</code>、および <code>chrome://flags/#ignore-gpu-blocklist</code>（Yandex Browser の場合は <code>browser://flags/</code>）を開き、<strong>Enabled</strong> に設定して再起動してください。',
+        native: '<strong>またはネイティブ版で最高速実行:</strong> デスクトップバイナリ（Vulkan / Metal / DX12）をダウンロード。',
+        download: 'デスクトップ版をダウンロード',
+        copyDiag: '診断情報をコピー',
+        copied: 'コピーしました！',
+        copyFailed: 'コピー失敗（コンソールを確認）',
+        reportBug: 'GitHub でバグを報告',
+      },
+      ko: {
+        presets: '프리셋:',
+        loadCad: 'STL/OBJ/DXF/SVG 열기',
+        loadingTitle: 'GaleCFD WebGPU 로딩 중…',
+        loadingSub: 'WebAssembly 및 GPU 가상 풍동을 초기화하는 중입니다',
+        title: 'WebGPU 어댑터를 사용할 수 없음',
+        desc: '이 브라우저에서 하드웨어 WebGPU GPU 어댑터를 가져올 수 없습니다.',
+        noGpu: '현재 브라우저 컨텍스트에서 navigator.gpu 를 사용할 수 없습니다.',
+        winMac: '<strong>Windows / macOS:</strong> 하드웨어 가속이 활성화된 Chrome/Edge 113+ 또는 Safari 17.4+를 사용하세요.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code>, <code>chrome://flags/#ignore-gpu-blocklist</code>(Yandex 브라우저는 <code>browser://flags/</code>)를 열어 모두 <strong>Enabled</strong>로 설정하고 <strong>Relaunch</strong>를 누르세요.',
+        native: '<strong>또는 최고 속도의 네이티브 실행:</strong> 데스크톱 바이너리(Vulkan / Metal / DX12)를 다운로드하세요.',
+        download: '데스크톱 앱 다운로드',
+        copyDiag: '진단 정보 복사',
+        copied: '복사됨!',
+        copyFailed: '복사 실패 (콘솔 확인)',
+        reportBug: 'GitHub에 버그 신고',
+      },
+      it: {
+        presets: 'Preset:',
+        loadCad: 'Carica STL/OBJ/DXF/SVG',
+        loadingTitle: 'Caricamento di GaleCFD WebGPU…',
+        loadingSub: 'Inizializzazione WebAssembly e galleria del vento GPU',
+        title: 'Adattatore WebGPU non disponibile',
+        desc: 'GaleCFD non è riuscito ad acquisire un adattatore GPU WebGPU hardware in questo browser.',
+        noGpu: 'navigator.gpu non è disponibile in questo contesto del browser.',
+        winMac: '<strong>Windows / macOS:</strong> Usa Chrome/Edge 113+ o Safari 17.4+ con accelerazione hardware abilitata.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Apri <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> e <code>chrome://flags/#ignore-gpu-blocklist</code> (o <code>browser://flags/</code> in Yandex Browser), impostali su <strong>Enabled</strong> e clicca <strong>Relaunch</strong>.',
+        native: '<strong>Oppure esegui nativamente alla massima velocità:</strong> Scarica l’app desktop (Vulkan / Metal / DX12).',
+        download: 'Scarica app desktop',
+        copyDiag: 'Copia diagnostica',
+        copied: 'Copiato!',
+        copyFailed: 'Copia non riuscita (vedi console)',
+        reportBug: 'Segnala bug su GitHub',
+      },
+      tr: {
+        presets: 'Modeller:',
+        loadCad: 'STL/OBJ/DXF/SVG Yükle',
+        loadingTitle: 'GaleCFD WebGPU Yükleniyor…',
+        loadingSub: 'WebAssembly ve GPU rüzgar tüneli başlatılıyor',
+        title: 'WebGPU Bağdaştırıcısı Kullanılamıyor',
+        desc: 'GaleCFD bu tarayıcıda donanımsal bir WebGPU GPU bağdaştırıcısı alamadı.',
+        noGpu: 'Bu tarayıcı bağlamında navigator.gpu tanımsız.',
+        winMac: '<strong>Windows / macOS:</strong> Donanım hızlandırması etkin Chrome/Edge 113+ veya Safari 17.4+ kullanın.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> ve <code>chrome://flags/#ignore-gpu-blocklist</code> adreslerini (Yandex Browser için <code>browser://flags/</code>) açın, tümünü <strong>Enabled</strong> yapıp tarayıcıyı yeniden başlatın.',
+        native: '<strong>Veya tam hızda yerel olarak çalıştırın:</strong> Masaüstü uygulamasını indirin (Vulkan / Metal / DX12).',
+        download: 'Masaüstü Uygulamasını İndir',
+        copyDiag: 'Tanılamayı Kopyala',
+        copied: 'Kopyalandı!',
+        copyFailed: 'Kopyalama başarısız (konsola bakın)',
+        reportBug: 'GitHub’da Hata Bildir',
+      },
+      pl: {
+        presets: 'Presety:',
+        loadCad: 'Wczytaj STL/OBJ/DXF/SVG',
+        loadingTitle: 'Ładowanie GaleCFD WebGPU…',
+        loadingSub: 'Inicjalizacja WebAssembly i tunelu GPU',
+        title: 'Adapter WebGPU niedostępny',
+        desc: 'GaleCFD nie mógł uzyskać sprzętowego adaptera GPU WebGPU w tej przeglądarce.',
+        noGpu: 'navigator.gpu jest niedostępny w tym kontekście przeglądarki.',
+        winMac: '<strong>Windows / macOS:</strong> Użyj Chrome/Edge 113+ lub Safari 17.4+ z włączoną akceleracją sprzętową.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Otwórz <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> oraz <code>chrome://flags/#ignore-gpu-blocklist</code> (w Yandex Browser: <code>browser://flags/</code>), ustaw na <strong>Enabled</strong> i uruchom ponownie.',
+        native: '<strong>Lub uruchom natywnie z pełną prędkością:</strong> Pobierz aplikację desktopową (Vulkan / Metal / DX12).',
+        download: 'Pobierz aplikację desktopową',
+        copyDiag: 'Kopiuj diagnostykę',
+        copied: 'Skopiowano!',
+        copyFailed: 'Błąd kopiowania (sprawdź konsolę)',
+        reportBug: 'Zgłoś błąd na GitHubie',
+      },
+      nl: {
+        presets: 'Presets:',
+        loadCad: 'STL/OBJ/DXF/SVG laden',
+        loadingTitle: 'GaleCFD WebGPU wordt geladen…',
+        loadingSub: 'WebAssembly & GPU-windtunnel initialiseren',
+        title: 'WebGPU-adapter niet beschikbaar',
+        desc: 'GaleCFD kon in deze browser geen hardware-WebGPU-GPU-adapter verkrijgen.',
+        noGpu: 'navigator.gpu is niet beschikbaar in deze browsercontext.',
+        winMac: '<strong>Windows / macOS:</strong> Gebruik Chrome/Edge 113+ of Safari 17.4+ met hardwareversnelling ingeschakeld.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Open <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> en <code>chrome://flags/#ignore-gpu-blocklist</code> (of <code>browser://flags/</code> in Yandex Browser), zet ze op <strong>Enabled</strong> en klik op <strong>Relaunch</strong>.',
+        native: '<strong>Of draai native op volle snelheid:</strong> Download de desktop-app (Vulkan / Metal / DX12).',
+        download: 'Desktop-app downloaden',
+        copyDiag: 'Diagnostiek kopiëren',
+        copied: 'Gekopieerd!',
+        copyFailed: 'Kopiëren mislukt (bekijk console)',
+        reportBug: 'Bug melden op GitHub',
+      },
+      id: {
+        presets: 'Preset:',
+        loadCad: 'Muat STL/OBJ/DXF/SVG',
+        loadingTitle: 'Memuat GaleCFD WebGPU…',
+        loadingSub: 'Menginisialisasi WebAssembly & terowongan angin GPU',
+        title: 'Adaptor WebGPU Tidak Tersedia',
+        desc: 'GaleCFD tidak dapat memperoleh adaptor GPU perangkat keras WebGPU di peramban ini.',
+        noGpu: 'navigator.gpu tidak tersedia di konteks peramban ini.',
+        winMac: '<strong>Windows / macOS:</strong> Gunakan Chrome/Edge 113+ atau Safari 17.4+ dengan akselerasi perangkat keras aktif.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Buka <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code>, dan <code>chrome://flags/#ignore-gpu-blocklist</code> (atau <code>browser://flags/</code> di Yandex Browser), atur ke <strong>Enabled</strong>, lalu klik <strong>Relaunch</strong>.',
+        native: '<strong>Atau jalankan secara native dengan kecepatan penuh:</strong> Unduh aplikasi desktop (Vulkan / Metal / DX12).',
+        download: 'Unduh Aplikasi Desktop',
+        copyDiag: 'Salin Diagnostik',
+        copied: 'Tersalin!',
+        copyFailed: 'Gagal menyalin (cek konsol)',
+        reportBug: 'Laporkan Bug di GitHub',
+      },
+      vi: {
+        presets: 'Mẫu dựng sẵn:',
+        loadCad: 'Tải STL/OBJ/DXF/SVG',
+        loadingTitle: 'Đang tải GaleCFD WebGPU…',
+        loadingSub: 'Đang khởi tạo WebAssembly & hầm gió GPU',
+        title: 'Không có bộ điều hợp WebGPU',
+        desc: 'GaleCFD không thể truy cập GPU phần cứng qua WebGPU trong trình duyệt này.',
+        noGpu: 'navigator.gpu không khả dụng trong ngữ cảnh trình duyệt này.',
+        winMac: '<strong>Windows / macOS:</strong> Dùng Chrome/Edge 113+ hoặc Safari 17.4+ đã bật tăng tốc phần cứng.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Mở <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> và <code>chrome://flags/#ignore-gpu-blocklist</code> (hoặc <code>browser://flags/</code> trên Yandex Browser), chuyển sang <strong>Enabled</strong> rồi nhấn <strong>Relaunch</strong>.',
+        native: '<strong>Hoặc chạy bản native tốc độ tối đa:</strong> Tải ứng dụng desktop (Vulkan / Metal / DX12).',
+        download: 'Tải ứng dụng Desktop',
+        copyDiag: 'Sao chép chẩn đoán',
+        copied: 'Đã sao chép!',
+        copyFailed: 'Sao chép thất bại (xem console)',
+        reportBug: 'Báo lỗi trên GitHub',
+      },
+      uk: {
+        presets: 'Пресети:',
+        loadCad: 'Завантажити STL/OBJ/DXF/SVG',
+        loadingTitle: 'Завантаження GaleCFD WebGPU…',
+        loadingSub: 'Ініціалізація WebAssembly та GPU-аеротруби',
+        title: 'Адаптер WebGPU недоступний',
+        desc: 'GaleCFD не вдалося отримати апаратний GPU-адаптер WebGPU у цьому браузері.',
+        noGpu: 'navigator.gpu недоступний у поточному контексті браузера.',
+        winMac: '<strong>Windows / macOS:</strong> Використовуйте Chrome/Edge 113+ або Safari 17.4+ з увімкненим апаратним прискоренням.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Відкрийте <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> та <code>chrome://flags/#ignore-gpu-blocklist</code> (у Яндекс Браузері — <code>browser://flags/</code>), встановіть <strong>Enabled</strong> і натисніть <strong>Relaunch</strong>.',
+        native: '<strong>Або запустіть нативно на повній швидкості:</strong> Завантажте десктопну версію (Vulkan / Metal / DX12).',
+        download: 'Завантажити десктопний застосунок',
+        copyDiag: 'Копіювати діагностику',
+        copied: 'Скопійовано!',
+        copyFailed: 'Помилка копіювання (перевірте консоль)',
+        reportBug: 'Повідомити про помилку на GitHub',
+      },
+      cs: {
+        presets: 'Předvolby:',
+        loadCad: 'Načíst STL/OBJ/DXF/SVG',
+        loadingTitle: 'Načítání GaleCFD WebGPU…',
+        loadingSub: 'Inicializace WebAssembly a GPU aerotunelu',
+        title: 'Adaptér WebGPU není dostupný',
+        desc: 'GaleCFD se nepodařilo získat hardwarový WebGPU GPU adaptér v tomto prohlížeči.',
+        noGpu: 'navigator.gpu není v tomto kontextu prohlížeče k dispozici.',
+        winMac: '<strong>Windows / macOS:</strong> Použijte Chrome/Edge 113+ nebo Safari 17.4+ se zapnutou hardwarovou akcelerací.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Otevřete <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> a <code>chrome://flags/#ignore-gpu-blocklist</code> (v Yandex Browseru <code>browser://flags/</code>), přepněte na <strong>Enabled</strong> a klikněte na <strong>Relaunch</strong>.',
+        native: '<strong>Nebo spusťte nativně plnou rychlostí:</strong> Stáhněte desktopovou aplikaci (Vulkan / Metal / DX12).',
+        download: 'Stáhnout desktopovou aplikaci',
+        copyDiag: 'Kopírovat diagnostiku',
+        copied: 'Zkopírováno!',
+        copyFailed: 'Kopírování selhalo (viz konzole)',
+        reportBug: 'Nahlásit chybu na GitHubu',
+      },
+      sv: {
+        presets: 'Förval:',
+        loadCad: 'Ladda STL/OBJ/DXF/SVG',
+        loadingTitle: 'Läser in GaleCFD WebGPU…',
+        loadingSub: 'Initierar WebAssembly & GPU-vindtunnel',
+        title: 'WebGPU-adapter ej tillgänglig',
+        desc: 'GaleCFD kunde inte hämta en hårdvaruaccelererad WebGPU-GPU-adapter i denna webbläsare.',
+        noGpu: 'navigator.gpu är odefinierad i den här webbläsarkontexten.',
+        winMac: '<strong>Windows / macOS:</strong> Använd Chrome/Edge 113+ eller Safari 17.4+ med hårdvaruacceleration aktiverad.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Öppna <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> och <code>chrome://flags/#ignore-gpu-blocklist</code> (eller <code>browser://flags/</code> i Yandex Browser), ställ in till <strong>Enabled</strong> och klicka på <strong>Relaunch</strong>.',
+        native: '<strong>Eller kör nativt med full hastighet:</strong> Ladda ned skrivbordsappen (Vulkan / Metal / DX12).',
+        download: 'Ladda ned skrivbordsapp',
+        copyDiag: 'Kopiera diagnostik',
+        copied: 'Kopierad!',
+        copyFailed: 'Kopiering misslyckades (se konsolen)',
+        reportBug: 'Rapportera fel på GitHub',
+      },
+      ro: {
+        presets: 'Presetări:',
+        loadCad: 'Încarcă STL/OBJ/DXF/SVG',
+        loadingTitle: 'Se încarcă GaleCFD WebGPU…',
+        loadingSub: 'Inițializare WebAssembly și tunel aerodinamic GPU',
+        title: 'Adaptor WebGPU indisponibil',
+        desc: 'GaleCFD nu a putut obține un adaptor GPU hardware WebGPU în acest browser.',
+        noGpu: 'navigator.gpu este indisponibil în acest context al browserului.',
+        winMac: '<strong>Windows / macOS:</strong> Folosiți Chrome/Edge 113+ sau Safari 17.4+ cu accelerarea hardware activată.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Deschideți <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> și <code>chrome://flags/#ignore-gpu-blocklist</code> (sau <code>browser://flags/</code> în Yandex Browser), setați-le pe <strong>Enabled</strong> și apăsați <strong>Relaunch</strong>.',
+        native: '<strong>Sau rulați nativ la viteză maximă:</strong> Descărcați aplicația desktop (Vulkan / Metal / DX12).',
+        download: 'Descarcă aplicația desktop',
+        copyDiag: 'Copiază diagnosticul',
+        copied: 'Copiat!',
+        copyFailed: 'Copiere eșuată (verifică consola)',
+        reportBug: 'Raportează eroare pe GitHub',
+      },
+      el: {
+        presets: 'Προεπιλογές:',
+        loadCad: 'Φόρτωση STL/OBJ/DXF/SVG',
+        loadingTitle: 'Φόρτωση GaleCFD WebGPU…',
+        loadingSub: 'Αρχικοποίηση WebAssembly & αεροσήραγγας GPU',
+        title: 'Μη διαθέσιμος προσαρμογέας WebGPU',
+        desc: 'Το GaleCFD δεν μπόρεσε να αποκτήσει προσαρμογέα υλικού GPU WebGPU σε αυτό το πρόγραμμα περιήγησης.',
+        noGpu: 'Το navigator.gpu δεν είναι διαθέσιμο σε αυτό το περιβάλλον περιήγησης.',
+        winMac: '<strong>Windows / macOS:</strong> Χρησιμοποιήστε Chrome/Edge 113+ ή Safari 17.4+ με ενεργοποιημένη επιτάχυνση υλικού.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Ανοίξτε <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> και <code>chrome://flags/#ignore-gpu-blocklist</code> (ή <code>browser://flags/</code> στον Yandex Browser), ορίστε τα σε <strong>Enabled</strong> και πατήστε <strong>Relaunch</strong>.',
+        native: '<strong>Ή εκτελέστε εγγενώς σε πλήρη ταχύτητα:</strong> Κατεβάστε την εφαρμογή υπολογιστή (Vulkan / Metal / DX12).',
+        download: 'Λήψη εφαρμογής Desktop',
+        copyDiag: 'Αντιγραφή διαγνωστικών',
+        copied: 'Αντιγράφηκε!',
+        copyFailed: 'Αποτυχία αντιγραφής (δείτε την κονσόλα)',
+        reportBug: 'Αναφορά σφάλματος στο GitHub',
+      },
+      hu: {
+        presets: 'Előbeállítások:',
+        loadCad: 'STL/OBJ/DXF/SVG betöltése',
+        loadingTitle: 'GaleCFD WebGPU betöltése…',
+        loadingSub: 'WebAssembly és GPU-szélcsatorna inicializálása',
+        title: 'WebGPU adapter nem érhető el',
+        desc: 'A GaleCFD nem tudott hardveres WebGPU GPU-adaptert szerezni ebben a böngészőben.',
+        noGpu: 'A navigator.gpu nem érhető el ebben a böngészőkörnyezetben.',
+        winMac: '<strong>Windows / macOS:</strong> Használjon hardveres gyorsítással engedélyezett Chrome/Edge 113+ vagy Safari 17.4+ böngészőt.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Nyissa meg a <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> és <code>chrome://flags/#ignore-gpu-blocklist</code> oldalakat (Yandex Browserben: <code>browser://flags/</code>), állítsa őket <strong>Enabled</strong> értékre, majd indítsa újra a böngészőt.',
+        native: '<strong>Vagy futtassa natívan teljes sebességgel:</strong> Töltse le az asztali alkalmazást (Vulkan / Metal / DX12).',
+        download: 'Asztali alkalmazás letöltése',
+        copyDiag: 'Diagnosztika másolása',
+        copied: 'Másolva!',
+        copyFailed: 'Másolás sikertelen (lásd konzol)',
+        reportBug: 'Hiba jelentése GitHubon',
+      },
+      fi: {
+        presets: 'Esiasetukset:',
+        loadCad: 'Lataa STL/OBJ/DXF/SVG',
+        loadingTitle: 'Ladataan GaleCFD WebGPU…',
+        loadingSub: 'Alustetaan WebAssembly- ja GPU-tuulitunneli',
+        title: 'WebGPU-sovitinta ei ole saatavilla',
+        desc: 'GaleCFD ei voinut varata laitteistokiihdytettyä WebGPU-näytönohjainta tässä selaimessa.',
+        noGpu: 'navigator.gpu ei ole käytettävissä tässä selainympäristössä.',
+        winMac: '<strong>Windows / macOS:</strong> Käytä Chrome/Edge 113+ tai Safari 17.4+ -selainta laitteistokiihdytys päällä.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Avaa <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> ja <code>chrome://flags/#ignore-gpu-blocklist</code> (Yandex Browserissa <code>browser://flags/</code>), aseta ne tilaan <strong>Enabled</strong> ja klikkaa <strong>Relaunch</strong>.',
+        native: '<strong>Tai suorita natiivisti täydellä nopeudella:</strong> Lataa työpöytäsovellus (Vulkan / Metal / DX12).',
+        download: 'Lataa työpöytäsovellus',
+        copyDiag: 'Kopioi diagnostiikka',
+        copied: 'Kopioitu!',
+        copyFailed: 'Kopiointi epäonnistui (katso konsoli)',
+        reportBug: 'Ilmoita bugi GitHubissa',
+      },
+      nb: {
+        presets: 'Modeller:',
+        loadCad: 'Last STL/OBJ/DXF/SVG',
+        loadingTitle: 'Laster GaleCFD WebGPU…',
+        loadingSub: 'Initialiserer WebAssembly og GPU-vindtunnel',
+        title: 'WebGPU-adapter utilgjengelig',
+        desc: 'GaleCFD klarte ikke å hente en maskinvarebasert WebGPU GPU-adapter i denne nettleseren.',
+        noGpu: 'navigator.gpu er utilgjengelig i denne nettleserkonteksten.',
+        winMac: '<strong>Windows / macOS:</strong> Bruk Chrome/Edge 113+ eller Safari 17.4+ med maskinvareakselerasjon aktivert.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Åpne <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> og <code>chrome://flags/#ignore-gpu-blocklist</code> (eller <code>browser://flags/</code> i Yandex Browser), sett dem til <strong>Enabled</strong> og klikk <strong>Relaunch</strong>.',
+        native: '<strong>Eller kjør lokalt med full hastighet:</strong> Last ned skrivebordsprogrammet (Vulkan / Metal / DX12).',
+        download: 'Last ned skrivebordsapp',
+        copyDiag: 'Kopier diagnostikk',
+        copied: 'Kopiert!',
+        copyFailed: 'Kopiering feilet (se konsoll)',
+        reportBug: 'Rapporter feil på GitHub',
+      },
+      da: {
+        presets: 'Modeller:',
+        loadCad: 'Indlæs STL/OBJ/DXF/SVG',
+        loadingTitle: 'Indlæser GaleCFD WebGPU…',
+        loadingSub: 'Initialiserer WebAssembly og GPU-vindtunnel',
+        title: 'WebGPU-adapter ikke tilgængelig',
+        desc: 'GaleCFD kunne ikke hente en hardwarebaseret WebGPU GPU-adapter i denne browser.',
+        noGpu: 'navigator.gpu er ikke tilgængelig i denne browserkontekst.',
+        winMac: '<strong>Windows / macOS:</strong> Brug Chrome/Edge 113+ eller Safari 17.4+ med hardwareacceleration aktiveret.',
+        linux: '<strong>Linux (Chrome / Chromium / Edge / Brave / Yandex):</strong> Åbn <code>chrome://flags/#enable-unsafe-webgpu</code>, <code>chrome://flags/#enable-vulkan</code> og <code>chrome://flags/#ignore-gpu-blocklist</code> (eller <code>browser://flags/</code> i Yandex Browser), sæt dem til <strong>Enabled</strong> og klik på <strong>Relaunch</strong>.',
+        native: '<strong>Eller kør nativt med fuld hastighed:</strong> Hent desktop-appen (Vulkan / Metal / DX12).',
+        download: 'Hent desktop-app',
+        copyDiag: 'Kopiér diagnostik',
+        copied: 'Kopieret!',
+        copyFailed: 'Kopiering mislykkedes (tjek konsol)',
+        reportBug: 'Rapportér fejl på GitHub',
+      },
+    };
+
+    function normalizeWebLang(raw) {
+      if (!raw) return null;
+      const clean = String(raw).trim().split('.')[0].split('@')[0].replace(/_/g, '-').toLowerCase();
+      if (!clean || clean === 'c' || clean === 'posix') return null;
+      if (clean === 'zh' || clean.startsWith('zh-')) {
+        if (clean.includes('-tw') || clean.includes('-hk') || clean.includes('-mo') || clean.includes('-hant')) {
+          return 'zh-TW';
+        }
+        return 'zh-CN';
+      }
+      const primary = clean.split('-')[0];
+      if (primary === 'no' || primary === 'nn' || primary === 'nb') return 'nb';
+      if (primary === 'in' || primary === 'id') return 'id';
+      const found = LANGS.find(([code]) => code === primary);
+      return found ? found[0] : null;
+    }
+
+    function detectWebLang() {
+      try {
+        const saved = normalizeWebLang(localStorage.getItem('galecfd_lang'));
+        if (saved) return saved;
+      } catch (_) {}
+      const list = Array.isArray(navigator.languages) && navigator.languages.length
+        ? navigator.languages
+        : [navigator.language];
+      for (const item of list) {
+        const hit = normalizeWebLang(item);
+        if (hit) return hit;
+      }
+      return 'en';
+    }
+
+    let currentLang = detectWebLang();
+
+    const warnLangSel = document.getElementById('webgpu-lang-select');
+    if (warnLangSel) {
+      for (const [code, label] of LANGS) {
+        const opt = document.createElement('option');
+        opt.value = code;
+        opt.textContent = label;
+        warnLangSel.appendChild(opt);
+      }
+      warnLangSel.addEventListener('change', () => {
+        const code = normalizeWebLang(warnLangSel.value) || 'en';
+        try { localStorage.setItem('galecfd_lang', code); } catch (_) {}
+        window.applyGaleCfdWebLang(code);
+        if (window.wasmBindings && window.wasmBindings.set_lang_from_js) {
+          window.wasmBindings.set_lang_from_js(code);
+        }
+      });
+    }
+
+    window.applyGaleCfdWebLang = function applyGaleCfdWebLang(code) {
+      const resolved = normalizeWebLang(code) || 'en';
+      currentLang = resolved;
+      const t = WEB_I18N[resolved] || WEB_I18N.en;
+      document.documentElement.lang = resolved;
+      const setText = (id, txt) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = txt;
+      };
+      const setHtml = (id, html) => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = html;
+      };
+      setText('toolbar-presets-label', t.presets);
+      setText('stl-upload-label', t.loadCad);
+      setText('loading-title', t.loadingTitle);
+      setText('loading-subtitle', t.loadingSub);
+      setText('webgpu-title', t.title);
+      setText('webgpu-desc', t.desc);
+      setHtml('webgpu-hint-winmac', t.winMac);
+      setHtml('webgpu-hint-linux', t.linux);
+      setHtml('webgpu-hint-native', t.native);
+      setText('btn-download-native', t.download);
+      setText('copy-diag-btn', t.copyDiag);
+      setText('btn-report-bug', t.reportBug);
+      if (warnLangSel) warnLangSel.value = resolved;
+      if (!navigator.gpu) {
+        setText('webgpu-error-detail', t.noGpu);
+      }
+    };
+
+    window.applyGaleCfdWebLang(currentLang);
+
     const warn = document.getElementById('webgpu-warning');
     const detail = document.getElementById('webgpu-error-detail');
     const loading = document.getElementById('loading-overlay');
     if (!navigator.gpu) {
       if (loading) loading.style.display = 'none';
-      if (detail) detail.textContent = 'navigator.gpu is undefined in this browser context.';
+      if (detail) detail.textContent = (WEB_I18N[currentLang] || WEB_I18N.en).noGpu;
       if (warn) warn.style.display = 'block';
     }
     const sel = document.getElementById('preset-select');
@@ -197,15 +750,16 @@
     const copyBtn = document.getElementById('copy-diag-btn');
     if (copyBtn) {
       copyBtn.addEventListener('click', async () => {
+        const t = WEB_I18N[currentLang] || WEB_I18N.en;
         const wasmDiag = window.wasmBindings && window.wasmBindings.get_web_diagnostics
           ? window.wasmBindings.get_web_diagnostics()
-          : (detail ? detail.textContent : 'WebGPU unavailable');
+          : (detail ? detail.textContent : t.title);
         const info = wasmDiag + '\n\nUserAgent: ' + navigator.userAgent + '\nnavigator.gpu: ' + Boolean(navigator.gpu);
         try {
           await navigator.clipboard.writeText(info);
-          copyBtn.textContent = 'Copied!';
+          copyBtn.textContent = t.copied;
         } catch (_) {
-          copyBtn.textContent = 'Copy Failed (check console)';
+          copyBtn.textContent = t.copyFailed;
         }
       });
     }

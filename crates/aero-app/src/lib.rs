@@ -3,6 +3,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
 pub mod diagnostics;
+pub mod i18n;
 pub mod internal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod physics_audit;

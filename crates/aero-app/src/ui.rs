@@ -2,6 +2,10 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::cli::{write_telemetry_csv, CliArgs, PrecisionCli};
+use crate::i18n::{
+    detect_initial_lang, fmt1, fmt2, fmt3, fmt5, install_i18n_fonts, save_preferred_lang, Lang,
+    TextKey,
+};
 use aero_core::{
     fan_presets_in_category, find_fan_preset, AreaMode, FanCategory, FanShape, FanSpec, FlowAxis,
     ForceSample, GpuContext, GridPreset, GroundMode, InternalFlowTelemetry, Lbm2dConfig,
@@ -394,6 +398,7 @@ pub(crate) struct RenderState {
 
     error_banner: Option<String>,
     status_banner: Option<String>,
+    lang: Lang,
 
     // Live telemetry & recording
     telemetry_history: VecDeque<ForceSample>,
@@ -415,6 +420,1098 @@ pub(crate) struct RenderState {
     config: wgpu::SurfaceConfiguration,
     gpu: GpuContext,
     window: Arc<Window>,
+}
+
+#[derive(Default)]
+struct SidebarActions {
+    reset_2d: bool,
+    reset_2d_cylinder: bool,
+    reapply_2d_vector: bool,
+    reextrude_3d_vector: bool,
+    rebuild_3d: Option<bool>,
+    rebind_nested_view: bool,
+    selected_preset: Option<GeometryPreset>,
+    selected_grid: Option<GridPreset>,
+    open_file_clicked: bool,
+    export_csv_clicked: bool,
+    save_png_clicked: bool,
+    toggle_gif_clicked: bool,
+    save_log_clicked: bool,
+    new_lang: Option<Lang>,
+    paint_2d: Option<(f32, f32, bool)>,
+}
+
+struct SidebarModel<'a> {
+    lang: Lang,
+    app_mode: &'a mut AppMode,
+    error_banner: &'a mut Option<String>,
+    status_banner: &'a Option<String>,
+    paused: &'a mut bool,
+    steps_per_frame_3d: &'a mut u32,
+    steps_per_frame_2d: &'a mut u32,
+    preset: &'a mut GeometryPreset,
+    mesh_name: &'a str,
+    blockage_ratio: f64,
+    blockage_warning: bool,
+    vector2d_summary: Option<(&'a str, usize)>,
+    extrude_depth_m: &'a mut f32,
+    aoa_2d_deg: &'a mut f32,
+    sim_mode: &'a mut SimulationMode,
+    fan_category: &'a mut FanCategory,
+    selected_fan_id: &'a mut String,
+    current_fan: &'a FanSpec,
+    custom_is_blower: &'a mut bool,
+    custom_dim_a_mm: &'a mut f32,
+    custom_dim_b_mm: &'a mut f32,
+    custom_q_cfm: &'a mut f32,
+    custom_p_pa: &'a mut f32,
+    fan_pwm_pct: &'a mut f32,
+    fan_axis: &'a mut FlowAxis,
+    fan_center_norm: &'a mut [f32; 3],
+    fan_center_overridden: &'a mut bool,
+    aoa_deg: &'a mut f32,
+    u_phys: &'a mut f32,
+    grid_preset: &'a mut GridPreset,
+    supports_ultra_plus: bool,
+    nested_enabled: &'a mut bool,
+    has_nested_backend: bool,
+    nested_view_fine: &'a mut bool,
+    ground_mode: &'a mut GroundMode,
+    turbulence_mode: &'a mut TurbulenceModel,
+    precision: &'a mut StoragePrecision,
+    area_mode: &'a mut AreaMode,
+    scene_opts: &'a mut SceneOptions,
+    camera: &'a mut OrbitCamera,
+    cutaway_y_enabled: &'a mut bool,
+    cutaway_y_frac: &'a mut f32,
+    internal_history: &'a VecDeque<InternalFlowTelemetry>,
+    telemetry_history: &'a VecDeque<ForceSample>,
+    active_fan_ports: usize,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    gif_frames: Option<u32>,
+    step_count_3d: u64,
+    effective_re_3d: f64,
+    step_count_2d: u64,
+    fps_ema: f64,
+    mlups_ema: f64,
+    vram_mib: f64,
+    reynolds_2d: &'a mut f32,
+    u_lb_2d: &'a mut f32,
+    vis2d_mode: &'a mut Vis2dMode,
+    brush_radius: &'a mut f32,
+}
+
+fn labeled_combo(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    selected_text: &str,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        egui::ComboBox::from_id_salt(id)
+            .width(175.0)
+            .truncate()
+            .selected_text(selected_text)
+            .show_ui(ui, add_contents);
+    });
+}
+
+fn draw_controls_and_viewport(
+    ctx: &egui::Context,
+    m: &mut SidebarModel<'_>,
+) -> (egui::Rect, SidebarActions) {
+    let mut act = SidebarActions::default();
+    let mut viewport_rect = egui::Rect::NOTHING;
+    let lang = m.lang;
+
+    egui::SidePanel::left("controls")
+        .default_width(340.0)
+        .min_width(305.0)
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("GaleCFD");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut cur_lang = lang;
+                        let resp = egui::ComboBox::from_id_salt("lang-select-box")
+                            .width(142.0)
+                            .selected_text(format!("🌐 {}", lang.autonym()))
+                            .show_ui(ui, |ui| {
+                                for &cand in Lang::ALL {
+                                    if ui
+                                        .selectable_value(&mut cur_lang, cand, cand.autonym())
+                                        .changed()
+                                    {
+                                        act.new_lang = Some(cand);
+                                    }
+                                }
+                            });
+                        resp.response.on_hover_text(lang.tr(TextKey::LangTooltip));
+                    });
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(m.app_mode, AppMode::Tunnel3D, lang.tr(TextKey::Tab3d));
+                    ui.selectable_value(m.app_mode, AppMode::Karman2D, lang.tr(TextKey::Tab2d));
+                });
+                ui.separator();
+
+                if let Some(err) = m.error_banner {
+                    ui.colored_label(egui::Color32::from_rgb(255, 110, 90), err.as_str());
+                    if ui.small_button(lang.tr(TextKey::Dismiss)).clicked() {
+                        *m.error_banner = None;
+                    }
+                    ui.separator();
+                }
+                if let Some(msg) = m.status_banner {
+                    ui.colored_label(egui::Color32::from_rgb(110, 230, 150), msg.as_str());
+                }
+
+                match *m.app_mode {
+                    AppMode::Tunnel3D => {
+                        ui.horizontal_wrapped(|ui| {
+                            let play_lbl = if *m.paused {
+                                lang.tr(TextKey::Play)
+                            } else {
+                                lang.tr(TextKey::Pause)
+                            };
+                            if ui.button(play_lbl).clicked() {
+                                *m.paused = !*m.paused;
+                            }
+                            if ui.button(lang.tr(TextKey::ResetFlow)).clicked() {
+                                act.rebuild_3d = Some(false);
+                            }
+                            if ui.button(lang.tr(TextKey::ResetCam)).clicked() {
+                                m.camera.reset();
+                            }
+                        });
+                        ui.small(lang.tr(TextKey::ControlsHint3d));
+
+                        ui.add(
+                            egui::Slider::new(m.steps_per_frame_3d, 1..=24)
+                                .text(lang.tr(TextKey::StepsPerFrame)),
+                        );
+
+                        ui.separator();
+                        ui.label(lang.tr(TextKey::ModelGeometryHeader));
+                        ui.horizontal_wrapped(|ui| {
+                            egui::ComboBox::from_id_salt("preset-box")
+                                .width(205.0)
+                                .truncate()
+                                .selected_text(lang.geometry_preset(*m.preset))
+                                .show_ui(ui, |ui| {
+                                    for &p in GeometryPreset::ALL {
+                                        if ui
+                                            .selectable_value(m.preset, p, lang.geometry_preset(p))
+                                            .changed()
+                                        {
+                                            act.selected_preset = Some(p);
+                                        }
+                                    }
+                                });
+                            if ui.button(lang.tr(TextKey::OpenEllipsis)).clicked() {
+                                act.open_file_clicked = true;
+                            }
+                        });
+
+                        if m.vector2d_summary.is_some() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(
+                                    egui::Slider::new(m.extrude_depth_m, 0.005..=2.0)
+                                        .logarithmic(true)
+                                        .text(lang.tr(TextKey::ExtrudeDepthM)),
+                                );
+                                if ui.button(lang.tr(TextKey::ReExtrude)).clicked() {
+                                    act.reextrude_3d_vector = true;
+                                }
+                                if ui.button(lang.tr(TextKey::To2d)).clicked() {
+                                    act.reapply_2d_vector = true;
+                                }
+                            });
+                        }
+
+                        if m.blockage_warning {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(255, 185, 70),
+                                fmt1(
+                                    lang.tr(TextKey::BlockageWarningFmt),
+                                    &format!("{:.1}", m.blockage_ratio * 100.0),
+                                ),
+                            );
+                        } else {
+                            ui.label(fmt2(
+                                lang.tr(TextKey::MeshInfoFmt),
+                                m.mesh_name,
+                                &format!("{:.1}", m.blockage_ratio * 100.0),
+                            ));
+                        }
+
+                        ui.separator();
+                        ui.label(lang.tr(TextKey::SimModeHeader));
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .radio_value(
+                                    m.sim_mode,
+                                    SimulationMode::ExternalTunnel,
+                                    lang.tr(TextKey::SimExternalTunnel),
+                                )
+                                .changed()
+                            {
+                                m.scene_opts.particles.emitter = EmitterMode::FocusBox;
+                                act.rebuild_3d = Some(true);
+                            }
+                            if ui
+                                .radio_value(
+                                    m.sim_mode,
+                                    SimulationMode::InternalFlow,
+                                    lang.tr(TextKey::SimInternalFan),
+                                )
+                                .changed()
+                            {
+                                *m.nested_enabled = false;
+                                m.scene_opts.particles.emitter = EmitterMode::FanPorts;
+                                act.rebuild_3d = Some(true);
+                            }
+                        });
+
+                        ui.separator();
+                        if *m.sim_mode == SimulationMode::InternalFlow {
+                            ui.label(lang.tr(TextKey::FanPqHeader));
+                            labeled_combo(
+                                ui,
+                                "fan-category-box",
+                                lang.tr(TextKey::FanCategoryLabel),
+                                lang.fan_category(*m.fan_category),
+                                |ui| {
+                                    for &cat in FanCategory::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                m.fan_category,
+                                                cat,
+                                                lang.fan_category(cat),
+                                            )
+                                            .changed()
+                                        {
+                                            if cat == FanCategory::Custom {
+                                                *m.selected_fan_id = "custom".to_string();
+                                            } else if let Some(first) =
+                                                fan_presets_in_category(cat).into_iter().next()
+                                            {
+                                                *m.selected_fan_id = first.id;
+                                            }
+                                            act.rebuild_3d = Some(true);
+                                        }
+                                    }
+                                },
+                            );
+
+                            if *m.fan_category == FanCategory::Custom {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.radio_value(
+                                        m.custom_is_blower,
+                                        false,
+                                        lang.tr(TextKey::FanAxial),
+                                    );
+                                    ui.radio_value(
+                                        m.custom_is_blower,
+                                        true,
+                                        lang.tr(TextKey::FanBlower),
+                                    );
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(if *m.custom_is_blower {
+                                        lang.tr(TextKey::FanWhMm)
+                                    } else {
+                                        lang.tr(TextKey::FanDiaMm)
+                                    });
+                                    ui.add(
+                                        egui::DragValue::new(m.custom_dim_a_mm)
+                                            .range(5.0..=500.0)
+                                            .speed(1.0),
+                                    );
+                                    if *m.custom_is_blower {
+                                        ui.add(
+                                            egui::DragValue::new(m.custom_dim_b_mm)
+                                                .range(3.0..=500.0)
+                                                .speed(1.0),
+                                        );
+                                    }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Q_max [CFM]:");
+                                    ui.add(
+                                        egui::DragValue::new(m.custom_q_cfm)
+                                            .range(0.5..=2000.0)
+                                            .speed(0.5),
+                                    );
+                                    ui.label(format!(
+                                        "({:.1} m³/h)",
+                                        aero_core::cfm_to_m3h(f64::from(*m.custom_q_cfm))
+                                    ));
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("P_max [Pa]:");
+                                    ui.add(
+                                        egui::DragValue::new(m.custom_p_pa)
+                                            .range(5.0..=10000.0)
+                                            .speed(2.0),
+                                    );
+                                    ui.label(format!(
+                                        "({:.1} mmH₂O)",
+                                        aero_core::pa_to_mmh2o(f64::from(*m.custom_p_pa))
+                                    ));
+                                });
+                                if ui.button(lang.tr(TextKey::ApplyCustomFan)).clicked() {
+                                    act.rebuild_3d = Some(true);
+                                }
+                            } else {
+                                let cur_spec = m.current_fan;
+                                let cat_fans = fan_presets_in_category(*m.fan_category);
+                                let selected_txt = format!(
+                                    "{} ({:.1} CFM / {:.0} Pa)",
+                                    cur_spec.id, cur_spec.q_max_cfm, cur_spec.p_max_pa
+                                );
+                                labeled_combo(
+                                    ui,
+                                    "fan-model-box",
+                                    lang.tr(TextKey::FanModelLabel),
+                                    &selected_txt,
+                                    |ui| {
+                                        for f in cat_fans {
+                                            if ui
+                                                .selectable_value(
+                                                    m.selected_fan_id,
+                                                    f.id.clone(),
+                                                    format!(
+                                                        "{} ({:.1} CFM, {:.0} Pa)",
+                                                        f.name, f.q_max_cfm, f.p_max_pa
+                                                    ),
+                                                )
+                                                .changed()
+                                            {
+                                                act.rebuild_3d = Some(true);
+                                            }
+                                        }
+                                    },
+                                );
+                            }
+
+                            ui.add(
+                                egui::Slider::new(m.fan_pwm_pct, 20.0..=100.0)
+                                    .text(lang.tr(TextKey::FanPwmSlider)),
+                            );
+
+                            labeled_combo(
+                                ui,
+                                "fan-axis-box",
+                                lang.tr(TextKey::FanPortAxisLabel),
+                                m.fan_axis.label(),
+                                |ui| {
+                                    for &ax in FlowAxis::ALL {
+                                        if ui.selectable_value(m.fan_axis, ax, ax.label()).changed()
+                                        {
+                                            act.rebuild_3d = Some(true);
+                                        }
+                                    }
+                                },
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(lang.tr(TextKey::FanPosLabel));
+                                let ch_x = ui
+                                    .add(
+                                        egui::DragValue::new(&mut m.fan_center_norm[0])
+                                            .range(0.0..=1.0)
+                                            .speed(0.01)
+                                            .prefix("x "),
+                                    )
+                                    .changed();
+                                let ch_y = ui
+                                    .add(
+                                        egui::DragValue::new(&mut m.fan_center_norm[1])
+                                            .range(0.0..=1.0)
+                                            .speed(0.01)
+                                            .prefix("y "),
+                                    )
+                                    .changed();
+                                let ch_z = ui
+                                    .add(
+                                        egui::DragValue::new(&mut m.fan_center_norm[2])
+                                            .range(0.0..=1.0)
+                                            .speed(0.01)
+                                            .prefix("z "),
+                                    )
+                                    .changed();
+                                if ch_x || ch_y || ch_z {
+                                    *m.fan_center_overridden = true;
+                                }
+                                if ui.small_button(lang.tr(TextKey::Apply)).clicked() {
+                                    *m.fan_center_overridden = true;
+                                    act.rebuild_3d = Some(true);
+                                }
+                            });
+                        } else {
+                            ui.label(lang.tr(TextKey::TunnelParamsHeader));
+                            if ui
+                                .add(
+                                    egui::Slider::new(m.aoa_deg, -20.0..=25.0)
+                                        .text(lang.tr(TextKey::AoaDegSlider)),
+                                )
+                                .changed()
+                            {
+                                act.rebuild_3d = Some(false);
+                            }
+                            ui.add(
+                                egui::Slider::new(m.u_phys, 1.0..=60.0)
+                                    .text(lang.tr(TextKey::SpeedMsSlider)),
+                            );
+                        }
+
+                        labeled_combo(
+                            ui,
+                            "grid-preset-box",
+                            lang.tr(TextKey::GridLabel),
+                            lang.grid_preset(*m.grid_preset),
+                            |ui| {
+                                for g in [
+                                    GridPreset::Fast,
+                                    GridPreset::Default,
+                                    GridPreset::High,
+                                    GridPreset::Ultra,
+                                    GridPreset::UltraPlus,
+                                ] {
+                                    let enabled =
+                                        g != GridPreset::UltraPlus || m.supports_ultra_plus;
+                                    let resp = ui.add_enabled(
+                                        enabled,
+                                        egui::Button::selectable(
+                                            *m.grid_preset == g,
+                                            lang.grid_preset(g),
+                                        ),
+                                    );
+                                    if resp.clicked() {
+                                        act.selected_grid = Some(g);
+                                    }
+                                }
+                            },
+                        );
+
+                        ui.horizontal_wrapped(|ui| {
+                            let is_up = matches!(*m.grid_preset, GridPreset::UltraPlus);
+                            if ui
+                                .add_enabled(
+                                    !is_up,
+                                    egui::Checkbox::new(
+                                        m.nested_enabled,
+                                        lang.tr(TextKey::NestedRefinement),
+                                    ),
+                                )
+                                .changed()
+                            {
+                                act.rebuild_3d = Some(true);
+                            }
+                        });
+                        if *m.nested_enabled && m.has_nested_backend {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(lang.tr(TextKey::ViewLabel));
+                                if ui
+                                    .radio_value(
+                                        m.nested_view_fine,
+                                        true,
+                                        lang.tr(TextKey::ViewFine),
+                                    )
+                                    .changed()
+                                    || ui
+                                        .radio_value(
+                                            m.nested_view_fine,
+                                            false,
+                                            lang.tr(TextKey::ViewCoarse),
+                                        )
+                                        .changed()
+                                {
+                                    act.rebind_nested_view = true;
+                                }
+                            });
+                        }
+
+                        labeled_combo(
+                            ui,
+                            "ground-mode-box",
+                            lang.tr(TextKey::GroundModeLabel),
+                            lang.ground_mode(*m.ground_mode),
+                            |ui| {
+                                for gm in [
+                                    GroundMode::FreeSlip,
+                                    GroundMode::StationaryWall,
+                                    GroundMode::MovingBelt,
+                                ] {
+                                    if ui
+                                        .selectable_value(m.ground_mode, gm, lang.ground_mode(gm))
+                                        .changed()
+                                    {
+                                        act.rebuild_3d = Some(true);
+                                    }
+                                }
+                            },
+                        );
+
+                        labeled_combo(
+                            ui,
+                            "turbulence-box",
+                            lang.tr(TextKey::TurbulenceLabel),
+                            lang.turbulence_model(*m.turbulence_mode),
+                            |ui| {
+                                for tm in [
+                                    TurbulenceModel::Auto,
+                                    TurbulenceModel::None,
+                                    TurbulenceModel::Wale,
+                                    TurbulenceModel::WaleWallModeled,
+                                ] {
+                                    if ui
+                                        .selectable_value(
+                                            m.turbulence_mode,
+                                            tm,
+                                            lang.turbulence_model(tm),
+                                        )
+                                        .changed()
+                                    {
+                                        act.rebuild_3d = Some(true);
+                                    }
+                                }
+                            },
+                        );
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(lang.tr(TextKey::PrecisionLabel));
+                            let is_up = matches!(*m.grid_preset, GridPreset::UltraPlus);
+                            if ui
+                                .add_enabled(
+                                    !is_up,
+                                    egui::RadioButton::new(
+                                        *m.precision == StoragePrecision::F32,
+                                        "f32",
+                                    ),
+                                )
+                                .clicked()
+                                && *m.precision != StoragePrecision::F32
+                            {
+                                *m.precision = StoragePrecision::F32;
+                                act.rebuild_3d = Some(true);
+                            }
+                            if ui
+                                .radio_value(
+                                    m.precision,
+                                    StoragePrecision::F16,
+                                    lang.tr(TextKey::PrecisionF16),
+                                )
+                                .changed()
+                            {
+                                act.rebuild_3d = Some(true);
+                            }
+                        });
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(lang.tr(TextKey::RefAreaLabel));
+                            ui.radio_value(
+                                m.area_mode,
+                                AreaMode::Frontal,
+                                lang.tr(TextKey::AreaFrontal),
+                            );
+                            ui.radio_value(
+                                m.area_mode,
+                                AreaMode::Planform,
+                                lang.tr(TextKey::AreaPlanform),
+                            );
+                        });
+
+                        ui.separator();
+                        ui.label(lang.tr(TextKey::VisualizationHeader));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut m.scene_opts.show_mesh, lang.tr(TextKey::VisMesh));
+                            ui.checkbox(
+                                &mut m.scene_opts.show_wireframe,
+                                lang.tr(TextKey::VisTunnel),
+                            );
+                            ui.checkbox(
+                                &mut m.scene_opts.cutaway_at_z_slice,
+                                lang.tr(TextKey::VisCutZ),
+                            );
+                            ui.checkbox(m.cutaway_y_enabled, lang.tr(TextKey::VisCutY));
+                        });
+                        if *m.cutaway_y_enabled {
+                            ui.add(
+                                egui::Slider::new(m.cutaway_y_frac, 0.10..=0.95)
+                                    .text(lang.tr(TextKey::VisCutYHeight)),
+                            );
+                            m.scene_opts.cutaway_y_frac = Some(*m.cutaway_y_frac);
+                        } else {
+                            m.scene_opts.cutaway_y_frac = None;
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.radio_value(
+                                &mut m.scene_opts.surface_mode,
+                                MeshSurfaceMode::SurfaceCp,
+                                lang.tr(TextKey::SurfaceCp),
+                            );
+                            ui.radio_value(
+                                &mut m.scene_opts.surface_mode,
+                                MeshSurfaceMode::Shaded,
+                                lang.tr(TextKey::SurfaceMetallic),
+                            );
+                        });
+
+                        ui.checkbox(
+                            &mut m.scene_opts.particles.enabled,
+                            lang.tr(TextKey::StreamlinesGpu),
+                        );
+                        if m.scene_opts.particles.enabled {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.radio_value(
+                                    &mut m.scene_opts.particles.emitter,
+                                    EmitterMode::FocusBox,
+                                    lang.tr(TextKey::EmitterFocus),
+                                );
+                                ui.radio_value(
+                                    &mut m.scene_opts.particles.emitter,
+                                    EmitterMode::VerticalRake,
+                                    lang.tr(TextKey::EmitterRake),
+                                );
+                                ui.radio_value(
+                                    &mut m.scene_opts.particles.emitter,
+                                    EmitterMode::GridArray,
+                                    lang.tr(TextKey::EmitterGrid),
+                                );
+                                ui.radio_value(
+                                    &mut m.scene_opts.particles.emitter,
+                                    EmitterMode::FanPorts,
+                                    lang.tr(TextKey::EmitterFanPorts),
+                                );
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.radio_value(
+                                    &mut m.scene_opts.particles.color_mode,
+                                    ParticleColorMode::Velocity,
+                                    lang.tr(TextKey::ColorVelocity),
+                                );
+                                ui.radio_value(
+                                    &mut m.scene_opts.particles.color_mode,
+                                    ParticleColorMode::PressureCp,
+                                    lang.tr(TextKey::ColorCp),
+                                );
+                            });
+                            ui.add(
+                                egui::Slider::new(
+                                    &mut m.scene_opts.particles.trail_scale,
+                                    0.5..=5.0,
+                                )
+                                .text(lang.tr(TextKey::TrailSlider)),
+                            );
+                        }
+
+                        ui.checkbox(
+                            &mut m.scene_opts.q_criterion.enabled,
+                            lang.tr(TextKey::QCriterionVortices),
+                        );
+                        if m.scene_opts.q_criterion.enabled {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.radio_value(
+                                    &mut m.scene_opts.q_criterion.color_mode,
+                                    QCriterionColorMode::StreamwiseVorticity,
+                                    lang.tr(TextKey::SwirlOmegaX),
+                                );
+                                ui.radio_value(
+                                    &mut m.scene_opts.q_criterion.color_mode,
+                                    QCriterionColorMode::VelocityMagnitude,
+                                    lang.tr(TextKey::SpeedMagU),
+                                );
+                            });
+                            ui.add(
+                                egui::Slider::new(
+                                    &mut m.scene_opts.q_criterion.threshold,
+                                    0.2..=12.0,
+                                )
+                                .text(lang.tr(TextKey::QThresholdSlider)),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut m.scene_opts.q_criterion.opacity, 0.1..=1.0)
+                                    .text(lang.tr(TextKey::VortexOpacitySlider)),
+                            );
+                        }
+
+                        ui.collapsing(lang.tr(TextKey::CuttingPlanesHeader), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut m.scene_opts.slices.x_enabled, "X");
+                                ui.add_enabled(
+                                    m.scene_opts.slices.x_enabled,
+                                    egui::Slider::new(&mut m.scene_opts.slices.x_frac, 0.05..=0.95),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut m.scene_opts.slices.y_enabled, "Y");
+                                ui.add_enabled(
+                                    m.scene_opts.slices.y_enabled,
+                                    egui::Slider::new(&mut m.scene_opts.slices.y_frac, 0.05..=0.95),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut m.scene_opts.slices.z_enabled, "Z");
+                                ui.add_enabled(
+                                    m.scene_opts.slices.z_enabled,
+                                    egui::Slider::new(&mut m.scene_opts.slices.z_frac, 0.05..=0.95),
+                                );
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.radio_value(
+                                    &mut m.scene_opts.slices.scalar_mode,
+                                    SliceScalarMode::Velocity,
+                                    "|u|",
+                                );
+                                ui.radio_value(
+                                    &mut m.scene_opts.slices.scalar_mode,
+                                    SliceScalarMode::PressureCp,
+                                    "Cp",
+                                );
+                                ui.radio_value(
+                                    &mut m.scene_opts.slices.scalar_mode,
+                                    SliceScalarMode::Vorticity,
+                                    "|ω|",
+                                );
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.radio_value(
+                                    &mut m.scene_opts.slices.colormap,
+                                    Colormap::Turbo,
+                                    "Turbo",
+                                );
+                                ui.radio_value(
+                                    &mut m.scene_opts.slices.colormap,
+                                    Colormap::Viridis,
+                                    "Viridis",
+                                );
+                                ui.radio_value(
+                                    &mut m.scene_opts.slices.colormap,
+                                    Colormap::Coolwarm,
+                                    "Coolwarm",
+                                );
+                            });
+                        });
+
+                        ui.separator();
+                        if *m.sim_mode == SimulationMode::InternalFlow {
+                            ui.label(lang.tr(TextKey::InternalTelemetryHeader));
+                            let active_ports = m.active_fan_ports.max(1) as f64;
+                            if let Some(t) = m.internal_history.back() {
+                                ui.label(crate::i18n::fmt_args(
+                                    lang.tr(TextKey::InternalStatsLine1Fmt),
+                                    &[
+                                        &format!("{:.2}", t.flow_cfm),
+                                        &format!("{:.1}", t.flow_pct_qmax),
+                                        &format!("{:.1}", t.flow_m3h),
+                                        &format!("{:.1}", t.flow_lpm),
+                                    ],
+                                ));
+                                ui.label(fmt3(
+                                    lang.tr(TextKey::InternalStatsLine2Fmt),
+                                    &format!("{:.1}", t.delta_p_pa),
+                                    &format!("{:.2}", t.delta_p_mmh2o),
+                                    &format!("{:.2}", t.mean_exit_vel_ms),
+                                ));
+                                ui.label(fmt2(
+                                    lang.tr(TextKey::InternalStatsLine3Fmt),
+                                    &format!("{:.2}", t.peak_exit_vel_ms),
+                                    &format!("{:.0}", t.channel_re),
+                                ));
+                            } else {
+                                ui.label(lang.tr(TextKey::InternalStatsNodata));
+                            }
+
+                            let fan = m.current_fan;
+                            let curve_100: PlotPoints<'_> = fan
+                                .pq_curve_points(100.0, 48)
+                                .into_iter()
+                                .map(|[q, p]| [q * active_ports, p])
+                                .collect();
+                            let curve_pwm: PlotPoints<'_> = fan
+                                .pq_curve_points(*m.fan_pwm_pct, 48)
+                                .into_iter()
+                                .map(|[q, p]| [q * active_ports, p])
+                                .collect();
+
+                            Plot::new("fan_pq_plot")
+                                .height(150.0)
+                                .x_axis_label(lang.tr(TextKey::PlotFlowQ))
+                                .y_axis_label("ΔP [Pa]")
+                                .legend(Legend::default())
+                                .show(ui, |plot_ui| {
+                                    plot_ui.line(
+                                        Line::new("100% PWM", curve_100)
+                                            .color(egui::Color32::from_gray(150))
+                                            .style(LineStyle::dashed_dense()),
+                                    );
+                                    plot_ui.line(
+                                        Line::new(format!("{:.0}% PWM", *m.fan_pwm_pct), curve_pwm)
+                                            .color(egui::Color32::from_rgb(70, 205, 255))
+                                            .width(2.0_f32),
+                                    );
+                                    if let Some(t) = m.internal_history.back() {
+                                        if t.flow_cfm > 1.0e-3 && t.delta_p_pa >= 0.0 {
+                                            let k_sys = t.delta_p_pa / (t.flow_cfm * t.flow_cfm);
+                                            let q_hi =
+                                                (fan.q_max_cfm_at_pwm(100.0) * active_ports * 1.05)
+                                                    .max(t.flow_cfm * 1.2);
+                                            let sys_pts: PlotPoints<'_> = (0..36)
+                                                .map(|i| {
+                                                    let q = q_hi * (i as f64) / 35.0;
+                                                    [
+                                                        q,
+                                                        (k_sys * q * q)
+                                                            .min(fan.p_max_pa_at_pwm(100.0) * 1.25),
+                                                    ]
+                                                })
+                                                .collect();
+                                            plot_ui.line(
+                                                Line::new(lang.tr(TextKey::PlotSystemRq2), sys_pts)
+                                                    .color(egui::Color32::from_rgb(245, 175, 65)),
+                                            );
+                                        }
+                                        plot_ui.points(
+                                            Points::new(
+                                                lang.tr(TextKey::PlotOperatingPoint),
+                                                vec![[t.flow_cfm, t.delta_p_pa]],
+                                            )
+                                            .color(egui::Color32::from_rgb(255, 50, 50))
+                                            .radius(6.0_f32)
+                                            .shape(MarkerShape::Circle)
+                                            .filled(true),
+                                        );
+                                    }
+                                });
+                        } else {
+                            ui.label(lang.tr(TextKey::AeroTelemetryHeader));
+                            if let Some(s) = m.telemetry_history.back() {
+                                ui.label(format!(
+                                    "Cd: {:.3}  |  Cl: {:.3}  |  L/D: {:.2}",
+                                    s.cd, s.cl, s.l_over_d
+                                ));
+                                ui.label(fmt3(
+                                    lang.tr(TextKey::AeroForcesFmt),
+                                    &format!("{:.2}", s.drag_n),
+                                    &format!("{:.2}", s.lift_n),
+                                    &format!("{:.2}", s.side_n),
+                                ));
+                            } else {
+                                ui.label("Cd: --  |  Cl: --  |  L/D: --");
+                            }
+
+                            let cd_pts: PlotPoints<'_> = m
+                                .telemetry_history
+                                .iter()
+                                .map(|s| [s.step as f64, s.cd])
+                                .collect();
+                            let cl_pts: PlotPoints<'_> = m
+                                .telemetry_history
+                                .iter()
+                                .map(|s| [s.step as f64, s.cl])
+                                .collect();
+
+                            Plot::new("aero_forces_plot")
+                                .height(130.0)
+                                .legend(Legend::default())
+                                .show(ui, |plot_ui| {
+                                    plot_ui.line(
+                                        Line::new("Cd", cd_pts)
+                                            .color(egui::Color32::from_rgb(245, 130, 65)),
+                                    );
+                                    plot_ui.line(
+                                        Line::new("Cl", cl_pts)
+                                            .color(egui::Color32::from_rgb(70, 175, 255)),
+                                    );
+                                });
+                        }
+
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(lang.tr(TextKey::ExportCsv)).clicked() {
+                                act.export_csv_clicked = true;
+                            }
+                            if ui.button(lang.tr(TextKey::SnapshotPng)).clicked() {
+                                act.save_png_clicked = true;
+                            }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            {
+                                let rec_lbl = if let Some(frames) = m.gif_frames {
+                                    fmt1(lang.tr(TextKey::StopGifFmt), &frames.to_string())
+                                } else {
+                                    lang.tr(TextKey::RecordGif).to_string()
+                                };
+                                if ui.button(rec_lbl).clicked() {
+                                    act.toggle_gif_clicked = true;
+                                }
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(lang.tr(TextKey::SaveLog)).clicked() {
+                                act.save_log_clicked = true;
+                            }
+                            ui.hyperlink_to(
+                                lang.tr(TextKey::ReportBug),
+                                crate::diagnostics::BUG_REPORT_URL,
+                            );
+                        });
+
+                        ui.separator();
+                        ui.label(fmt5(
+                            lang.tr(TextKey::Stats3dFmt),
+                            &m.step_count_3d.to_string(),
+                            &format!("{:.0}", m.effective_re_3d),
+                            &format!("{:.1}", m.fps_ema),
+                            &format!("{:.1}", m.mlups_ema),
+                            &format!("{:.0}", m.vram_mib),
+                        ));
+                    }
+                    AppMode::Karman2D => {
+                        ui.horizontal_wrapped(|ui| {
+                            let play_lbl = if *m.paused {
+                                lang.tr(TextKey::Play)
+                            } else {
+                                lang.tr(TextKey::Pause)
+                            };
+                            if ui.button(play_lbl).clicked() {
+                                *m.paused = !*m.paused;
+                            }
+                            if ui.button(lang.tr(TextKey::Reset)).clicked() {
+                                act.reset_2d = true;
+                            }
+                            if ui.button(lang.tr(TextKey::OpenDxfSvg)).clicked() {
+                                act.open_file_clicked = true;
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(lang.tr(TextKey::DefaultCylinder)).clicked() {
+                                act.reset_2d_cylinder = true;
+                            }
+                            if m.vector2d_summary.is_some()
+                                && ui.button(lang.tr(TextKey::ExtrudeTo3d)).clicked()
+                            {
+                                act.reextrude_3d_vector = true;
+                            }
+                        });
+                        if let Some((v_name, v_loops)) = m.vector2d_summary {
+                            ui.label(fmt2(
+                                lang.tr(TextKey::Profile2dFmt),
+                                v_name,
+                                &v_loops.to_string(),
+                            ));
+                            if ui
+                                .add(
+                                    egui::Slider::new(m.aoa_2d_deg, -45.0..=45.0)
+                                        .text(lang.tr(TextKey::Aoa2dSlider)),
+                                )
+                                .changed()
+                            {
+                                act.reapply_2d_vector = true;
+                            }
+                            ui.add(
+                                egui::Slider::new(m.extrude_depth_m, 0.005..=2.0)
+                                    .logarithmic(true)
+                                    .text(lang.tr(TextKey::ExtrudeDepthM)),
+                            );
+                        }
+                        ui.add(
+                            egui::Slider::new(m.steps_per_frame_2d, 1..=64)
+                                .text(lang.tr(TextKey::StepsPerFrame)),
+                        );
+                        ui.add(
+                            egui::Slider::new(m.reynolds_2d, 20.0..=1000.0)
+                                .logarithmic(true)
+                                .text("Re"),
+                        );
+                        ui.add(egui::Slider::new(m.u_lb_2d, 0.02..=0.14).text("u_lb"));
+                        ui.radio_value(
+                            m.vis2d_mode,
+                            Vis2dMode::Vorticity,
+                            lang.tr(TextKey::Vis2dVorticity),
+                        );
+                        ui.radio_value(
+                            m.vis2d_mode,
+                            Vis2dMode::Velocity,
+                            lang.tr(TextKey::Vis2dVelocity),
+                        );
+                        ui.add(
+                            egui::Slider::new(m.brush_radius, 2.0..=24.0)
+                                .text(lang.tr(TextKey::BrushRadiusSlider)),
+                        );
+                        ui.label(lang.tr(TextKey::BrushHint2d));
+                        ui.separator();
+                        ui.label(fmt3(
+                            lang.tr(TextKey::Stats2dFmt),
+                            &m.step_count_2d.to_string(),
+                            &format!("{:.1}", m.fps_ema),
+                            &format!("{:.1}", m.mlups_ema),
+                        ));
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(lang.tr(TextKey::SaveLog)).clicked() {
+                                act.save_log_clicked = true;
+                            }
+                            ui.hyperlink_to(
+                                lang.tr(TextKey::ReportBug),
+                                crate::diagnostics::BUG_REPORT_URL,
+                            );
+                        });
+                    }
+                }
+            });
+        });
+
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE)
+        .show(ctx, |ui| {
+            viewport_rect = ui.available_rect_before_wrap();
+            let response = ui.allocate_rect(viewport_rect, egui::Sense::drag());
+            match *m.app_mode {
+                AppMode::Tunnel3D => {
+                    if response.dragged_by(egui::PointerButton::Primary) {
+                        let d = response.drag_delta();
+                        m.camera.orbit(-d.x * 0.008, d.y * 0.008);
+                    } else if response.dragged_by(egui::PointerButton::Secondary)
+                        || response.dragged_by(egui::PointerButton::Middle)
+                    {
+                        let d = response.drag_delta();
+                        m.camera.pan(d.x * 0.002, d.y * 0.002);
+                    }
+                    if response.hovered() {
+                        let (scroll_y, pinch) =
+                            ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+                        if scroll_y.abs() > 0.01 {
+                            m.camera.zoom((-scroll_y * 0.0028).exp().clamp(0.65, 1.55));
+                        }
+                        if (pinch - 1.0).abs() > 1.0e-4 {
+                            m.camera.zoom((1.0 / pinch).clamp(0.65, 1.55));
+                        }
+                    }
+                    if response.double_clicked() {
+                        m.camera.reset();
+                    }
+                }
+                AppMode::Karman2D => {
+                    if response.dragged_by(egui::PointerButton::Primary)
+                        || response.dragged_by(egui::PointerButton::Secondary)
+                    {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            let u = ((pos.x - viewport_rect.left()) / viewport_rect.width())
+                                .clamp(0.0, 1.0);
+                            let v = 1.0
+                                - ((pos.y - viewport_rect.top()) / viewport_rect.height())
+                                    .clamp(0.0, 1.0);
+                            let make_solid = response.dragged_by(egui::PointerButton::Primary);
+                            act.paint_2d = Some((u, v, make_solid));
+                        }
+                    }
+                }
+            }
+        });
+
+    (viewport_rect, act)
 }
 
 impl RenderState {
@@ -458,6 +1555,11 @@ impl RenderState {
         surface.configure(&gpu.device, &config);
 
         let egui_ctx = egui::Context::default();
+        install_i18n_fonts(&egui_ctx);
+        let lang = detect_initial_lang();
+        window.set_title(lang.tr(TextKey::WindowTitle));
+        #[cfg(target_arch = "wasm32")]
+        crate::wasm::sync_web_dom_language(lang);
         let egui_winit = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -578,6 +1680,7 @@ impl RenderState {
             custom_swirl: 0.12,
             error_banner: None,
             status_banner: None,
+            lang,
             telemetry_history: VecDeque::with_capacity(400),
             all_telemetry: Vec::new(),
             internal_history: VecDeque::with_capacity(400),
@@ -596,6 +1699,16 @@ impl RenderState {
             gpu,
             window,
         })
+    }
+
+    pub(crate) fn set_lang(&mut self, lang: Lang, persist: bool) {
+        self.lang = lang;
+        self.window.set_title(lang.tr(TextKey::WindowTitle));
+        if persist {
+            save_preferred_lang(lang);
+        }
+        #[cfg(target_arch = "wasm32")]
+        crate::wasm::sync_web_dom_language(lang);
     }
 
     fn current_fan_spec(&self) -> FanSpec {
@@ -716,7 +1829,10 @@ impl RenderState {
                     self.error_banner = None;
                 }
                 Err(e) => {
-                    self.error_banner = Some(format!("Internal solver allocation failed: {e}"));
+                    self.error_banner = Some(fmt1(
+                        self.lang.tr(TextKey::ErrInternalAlloc),
+                        &e.to_string(),
+                    ));
                 }
             }
             return;
@@ -762,7 +1878,8 @@ impl RenderState {
                 }
                 Err(e) => {
                     self.nested_enabled = false;
-                    self.error_banner = Some(format!("Nested grid failed (falling back): {e}"));
+                    self.error_banner =
+                        Some(fmt1(self.lang.tr(TextKey::ErrNestedFailed), &e.to_string()));
                 }
             }
         }
@@ -796,7 +1913,8 @@ impl RenderState {
                     self.error_banner = None;
                 }
                 Err(e) => {
-                    self.error_banner = Some(format!("Grid allocation failed: {e}"));
+                    self.error_banner =
+                        Some(fmt1(self.lang.tr(TextKey::ErrGridAlloc), &e.to_string()));
                 }
             }
         } else if let TunnelBackend::Single(solver) = &mut self.backend {
@@ -806,7 +1924,8 @@ impl RenderState {
                 voxel.frontal_area_lb,
                 voxel.planform_area_lb,
             ) {
-                self.error_banner = Some(format!("Solver reset failed: {e}"));
+                self.error_banner =
+                    Some(fmt1(self.lang.tr(TextKey::ErrSolverReset), &e.to_string()));
                 return;
             }
             self.voxel = voxel;
@@ -845,13 +1964,19 @@ impl RenderState {
             Ok(()) => {
                 self.app_mode = AppMode::Karman2D;
                 self.error_banner = None;
-                self.status_banner = Some(format!(
-                    "Loaded 2D profile {name} ({count} contour(s), AoA {:.1}°)",
-                    self.aoa_2d_deg
+                self.status_banner = Some(fmt3(
+                    self.lang.tr(TextKey::StatusLoaded2dProfile),
+                    &name,
+                    &count.to_string(),
+                    &format!("{:.1}", self.aoa_2d_deg),
                 ));
             }
             Err(e) => {
-                self.error_banner = Some(format!("Failed to rasterize {name}: {e}"));
+                self.error_banner = Some(fmt2(
+                    self.lang.tr(TextKey::ErrRasterize2d),
+                    &name,
+                    &e.to_string(),
+                ));
             }
         }
     }
@@ -870,14 +1995,19 @@ impl RenderState {
                 self.ground_mode = GroundMode::FreeSlip;
                 self.backend.set_area_mode(AreaMode::Frontal);
                 self.error_banner = None;
-                self.status_banner = Some(format!(
-                    "Extruded {name} ({:.3} m depth)",
-                    self.extrude_depth_m
+                self.status_banner = Some(fmt2(
+                    self.lang.tr(TextKey::StatusExtruded),
+                    &name,
+                    &format!("{:.3}", self.extrude_depth_m),
                 ));
                 self.rebuild_3d_geometry(true);
             }
             Err(e) => {
-                self.error_banner = Some(format!("Extrusion failed for {name}: {e}"));
+                self.error_banner = Some(fmt2(
+                    self.lang.tr(TextKey::ErrExtrudeFailed),
+                    &name,
+                    &e.to_string(),
+                ));
             }
         }
     }
@@ -894,7 +2024,11 @@ impl RenderState {
                     }
                 }
                 Err(e) => {
-                    self.error_banner = Some(format!("Failed to load {name}: {e}"));
+                    self.error_banner = Some(fmt2(
+                        self.lang.tr(TextKey::ErrLoadFile),
+                        name,
+                        &e.to_string(),
+                    ));
                 }
             }
             return;
@@ -909,11 +2043,15 @@ impl RenderState {
                 self.ground_mode = GroundMode::FreeSlip;
                 self.backend.set_area_mode(AreaMode::Frontal);
                 self.error_banner = None;
-                self.status_banner = Some(format!("Loaded {name}"));
+                self.status_banner = Some(fmt1(self.lang.tr(TextKey::StatusLoadedFile), name));
                 self.rebuild_3d_geometry(true);
             }
             Err(e) => {
-                self.error_banner = Some(format!("Failed to load {name}: {e}"));
+                self.error_banner = Some(fmt2(
+                    self.lang.tr(TextKey::ErrLoadFile),
+                    name,
+                    &e.to_string(),
+                ));
             }
         }
     }
@@ -997,7 +2135,10 @@ impl RenderState {
         }
         self.backend.set_area_mode(self.area_mode);
         self.error_banner = None;
-        self.status_banner = Some(format!("Loaded preset {}", p.label()));
+        self.status_banner = Some(fmt1(
+            self.lang.tr(TextKey::StatusLoadedPreset),
+            self.lang.geometry_preset(p),
+        ));
         self.rebuild_3d_geometry(true);
     }
 
@@ -1012,7 +2153,11 @@ impl RenderState {
                 self.load_mesh_from_bytes(name, &bytes);
             }
             Err(e) => {
-                self.error_banner = Some(format!("Failed to load {}: {e}", path.display()));
+                self.error_banner = Some(fmt2(
+                    self.lang.tr(TextKey::ErrLoadFile),
+                    &path.display().to_string(),
+                    &e.to_string(),
+                ));
             }
         }
     }
@@ -1042,8 +2187,18 @@ impl RenderState {
             );
             self.gpu.queue.submit(Some(encoder.finish()));
             match target.save_png_blocking(&self.gpu, path) {
-                Ok(()) => self.status_banner = Some(format!("Saved {}", path.display())),
-                Err(e) => self.error_banner = Some(format!("Snapshot failed: {e}")),
+                Ok(()) => {
+                    self.status_banner = Some(fmt1(
+                        self.lang.tr(TextKey::StatusSavedFile),
+                        &path.display().to_string(),
+                    ));
+                }
+                Err(e) => {
+                    self.error_banner = Some(fmt1(
+                        self.lang.tr(TextKey::ErrSnapshotFailed),
+                        &e.to_string(),
+                    ));
+                }
             }
         } else {
             let off_tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -1114,8 +2269,18 @@ impl RenderState {
                     self.config.format,
                 );
                 match aero_render::save_rgba_png(path, target.width, target.height, &rgba) {
-                    Ok(()) => self.status_banner = Some(format!("Saved {}", path.display())),
-                    Err(e) => self.error_banner = Some(format!("Snapshot failed: {e}")),
+                    Ok(()) => {
+                        self.status_banner = Some(fmt1(
+                            self.lang.tr(TextKey::StatusSavedFile),
+                            &path.display().to_string(),
+                        ));
+                    }
+                    Err(e) => {
+                        self.error_banner = Some(fmt1(
+                            self.lang.tr(TextKey::ErrSnapshotFailed),
+                            &e.to_string(),
+                        ));
+                    }
                 }
             }
         }
@@ -1133,7 +2298,10 @@ impl RenderState {
         let recorder = match GifRecorder::create(&path, width, height, 15) {
             Ok(rec) => rec,
             Err(e) => {
-                self.error_banner = Some(format!("GIF start failed: {e}"));
+                self.error_banner = Some(fmt1(
+                    self.lang.tr(TextKey::ErrGifStartFailed),
+                    &e.to_string(),
+                ));
                 return;
             }
         };
@@ -1160,7 +2328,10 @@ impl RenderState {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.status_banner = Some(format!("Recording GIF -> {}", path.display()));
+        self.status_banner = Some(fmt1(
+            self.lang.tr(TextKey::StatusRecordingGif),
+            &path.display().to_string(),
+        ));
         self.gif_capture = Some(GifCaptureSession {
             recorder,
             texture,
@@ -1178,11 +2349,17 @@ impl RenderState {
         if let Some(cap) = self.gif_capture.take() {
             match cap.recorder.finish() {
                 Ok((path, frames)) => {
-                    self.status_banner =
-                        Some(format!("Saved GIF ({frames} frames): {}", path.display()));
+                    self.status_banner = Some(fmt2(
+                        self.lang.tr(TextKey::StatusSavedGif),
+                        &frames.to_string(),
+                        &path.display().to_string(),
+                    ));
                 }
                 Err(e) => {
-                    self.error_banner = Some(format!("GIF save failed: {e}"));
+                    self.error_banner = Some(fmt1(
+                        self.lang.tr(TextKey::ErrGifSaveFailed),
+                        &e.to_string(),
+                    ));
                 }
             }
         }
@@ -1272,7 +2449,10 @@ impl RenderState {
             }
             Err(e) => {
                 let _ = cap.recorder.finish();
-                self.error_banner = Some(format!("GIF frame capture failed: {e}"));
+                self.error_banner = Some(fmt1(
+                    self.lang.tr(TextKey::ErrGifFrameFailed),
+                    &e.to_string(),
+                ));
             }
         }
     }
@@ -1326,6 +2506,9 @@ impl RenderState {
                     crate::wasm::WebCommand::SelectPreset(p) => {
                         self.select_preset(p);
                     }
+                    crate::wasm::WebCommand::SetLang(l) => {
+                        self.set_lang(l, false);
+                    }
                 }
             }
         }
@@ -1337,9 +2520,9 @@ impl RenderState {
 
         if let Some(sample) = self.backend.poll_force_sample() {
             if sample.bad_cells > 0 {
-                self.error_banner = Some(format!(
-                    "Numerical instability detected ({} bad cells)",
-                    sample.bad_cells
+                self.error_banner = Some(fmt1(
+                    self.lang.tr(TextKey::ErrInstability),
+                    &sample.bad_cells.to_string(),
                 ));
                 self.paused = true;
             } else {
@@ -1360,1064 +2543,141 @@ impl RenderState {
             }
         }
 
+        let prev_u_phys = self.u_phys;
+        let prev_area_mode = self.area_mode;
+        let prev_fan_pwm = self.fan_pwm_pct;
+        let prev_re_2d = self.reynolds_2d;
+        let prev_u_lb_2d = self.u_lb_2d;
+        let supports_ultra_plus = self.gpu.supports_ultra_plus();
+        let has_nested_backend = matches!(self.backend, TunnelBackend::Nested { .. });
+        let cur_fan = self.current_fan_spec();
+        let telem = self.backend.telemetry_solver();
+        let active_fan_ports = telem.config().internal_flow.ports.len();
+        let step_count_3d = telem.step_count();
+        let effective_re_3d = telem.config().effective_reynolds();
+        let step_count_2d = self.solver2d.step_count();
+        let vram_mib = self.backend.vram_bytes() as f64 / (1024.0 * 1024.0);
+        #[cfg(not(target_arch = "wasm32"))]
+        let gif_frames = self.gif_capture.as_ref().map(|c| c.recorder.frame_count());
+        #[cfg(target_arch = "wasm32")]
+        let gif_frames = None;
+        let vector2d_summary = self
+            .loaded_vector2d
+            .as_ref()
+            .map(|v| (v.name.as_str(), v.contours.len()));
+        let raw_mesh_name = self.raw_mesh.name.clone();
+        let blockage_ratio = self.voxel.blockage_ratio;
+        let blockage_warning = self.voxel.blockage_warning;
+
         let raw_input = self.egui_winit.take_egui_input(&self.window);
-        let mut reset_2d = false;
-        let mut reset_2d_cylinder = false;
-        let mut reapply_2d_vector = false;
-        let mut reextrude_3d_vector = false;
-        let mut rebuild_3d: Option<bool> = None;
-        let mut rebind_nested_view = false;
-        let mut selected_preset: Option<GeometryPreset> = None;
-        let mut selected_grid: Option<GridPreset> = None;
-        let mut open_file_clicked = false;
-        let mut export_csv_clicked = false;
-        let mut save_png_clicked = false;
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut, unused_variables))]
-        let mut toggle_gif_clicked = false;
-        let mut save_log_clicked = false;
         let mut viewport_rect = egui::Rect::NOTHING;
+        let mut act = SidebarActions::default();
 
         let egui_ctx = self.egui_ctx.clone();
         let full_output = egui_ctx.run(raw_input, |ctx| {
-            egui::SidePanel::left("controls")
-                .default_width(315.0)
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.heading("GaleCFD");
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(
-                                &mut self.app_mode,
-                                AppMode::Tunnel3D,
-                                "3D Wind Tunnel",
-                            );
-                            ui.selectable_value(
-                                &mut self.app_mode,
-                                AppMode::Karman2D,
-                                "2D Kármán Lab",
-                            );
-                        });
-                        ui.separator();
-
-                        if let Some(err) = &self.error_banner {
-                            ui.colored_label(egui::Color32::from_rgb(255, 110, 90), err);
-                            if ui.small_button("Dismiss").clicked() {
-                                self.error_banner = None;
-                            }
-                            ui.separator();
-                        }
-                        if let Some(msg) = &self.status_banner {
-                            ui.colored_label(egui::Color32::from_rgb(110, 230, 150), msg);
-                        }
-
-                        match self.app_mode {
-                            AppMode::Tunnel3D => {
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .button(if self.paused { "Play" } else { "Pause" })
-                                        .clicked()
-                                    {
-                                        self.paused = !self.paused;
-                                    }
-                                    if ui.button("Reset Flow").clicked() {
-                                        rebuild_3d = Some(false);
-                                    }
-                                    if ui.button("Reset Cam").clicked() {
-                                        self.camera.reset();
-                                    }
-                                });
-                                ui.small(
-                                    "Drag: orbit | Right/Mid-drag: pan | Wheel: zoom | Double-click: reset",
-                                );
-
-                                ui.add(
-                                    egui::Slider::new(&mut self.steps_per_frame_3d, 1..=24)
-                                        .text("Steps / frame"),
-                                );
-
-                                ui.separator();
-                                ui.label("Model Geometry (drag & drop .stl/.obj/.dxf/.svg)");
-                                ui.horizontal(|ui| {
-                                    egui::ComboBox::from_id_salt("preset-box")
-                                        .selected_text(self.preset.label())
-                                        .show_ui(ui, |ui| {
-                                            for &p in GeometryPreset::ALL {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut self.preset,
-                                                        p,
-                                                        p.label(),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    selected_preset = Some(p);
-                                                }
-                                            }
-                                        });
-                                    if ui.button("Open...").clicked() {
-                                        open_file_clicked = true;
-                                    }
-                                });
-
-                                if self.loaded_vector2d.is_some() {
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            egui::Slider::new(
-                                                &mut self.extrude_depth_m,
-                                                0.005..=2.0,
-                                            )
-                                            .logarithmic(true)
-                                            .text("Extrude [m]"),
-                                        );
-                                        if ui.button("Re-Extrude").clicked() {
-                                            reextrude_3d_vector = true;
-                                        }
-                                        if ui.button("→ 2D").clicked() {
-                                            reapply_2d_vector = true;
-                                        }
-                                    });
-                                }
-
-                                if self.voxel.blockage_warning {
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(255, 185, 70),
-                                        format!(
-                                            "Blockage: {:.1}% (> 8% wall interference)",
-                                            self.voxel.blockage_ratio * 100.0
-                                        ),
-                                    );
-                                } else {
-                                    ui.label(format!(
-                                        "Mesh: {} | Blockage: {:.1}%",
-                                        self.raw_mesh.name,
-                                        self.voxel.blockage_ratio * 100.0
-                                    ));
-                                }
-
-                                ui.separator();
-                                ui.label("Simulation Mode");
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .radio_value(
-                                            &mut self.sim_mode,
-                                            SimulationMode::ExternalTunnel,
-                                            "External Tunnel",
-                                        )
-                                        .changed()
-                                    {
-                                        self.scene_opts.particles.emitter = EmitterMode::FocusBox;
-                                        rebuild_3d = Some(true);
-                                    }
-                                    if ui
-                                        .radio_value(
-                                            &mut self.sim_mode,
-                                            SimulationMode::InternalFlow,
-                                            "Internal / Fan",
-                                        )
-                                        .changed()
-                                    {
-                                        self.nested_enabled = false;
-                                        self.scene_opts.particles.emitter = EmitterMode::FanPorts;
-                                        rebuild_3d = Some(true);
-                                    }
-                                });
-
-                                ui.separator();
-                                if self.sim_mode == SimulationMode::InternalFlow {
-                                    ui.label("Fan / Blower (P–Q Curve)");
-                                    egui::ComboBox::from_label("Category")
-                                        .selected_text(self.fan_category.label())
-                                        .show_ui(ui, |ui| {
-                                            for &cat in FanCategory::ALL {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut self.fan_category,
-                                                        cat,
-                                                        cat.label(),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    if cat == FanCategory::Custom {
-                                                        self.selected_fan_id = "custom".to_string();
-                                                    } else if let Some(first) =
-                                                        fan_presets_in_category(cat)
-                                                            .into_iter()
-                                                            .next()
-                                                    {
-                                                        self.selected_fan_id = first.id;
-                                                    }
-                                                    rebuild_3d = Some(true);
-                                                }
-                                            }
-                                        });
-
-                                    if self.fan_category == FanCategory::Custom {
-                                        ui.horizontal(|ui| {
-                                            ui.radio_value(
-                                                &mut self.custom_is_blower,
-                                                false,
-                                                "Axial",
-                                            );
-                                            ui.radio_value(
-                                                &mut self.custom_is_blower,
-                                                true,
-                                                "Blower",
-                                            );
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label(if self.custom_is_blower {
-                                                "W×H [mm]:"
-                                            } else {
-                                                "Dia [mm]:"
-                                            });
-                                            ui.add(
-                                                egui::DragValue::new(&mut self.custom_dim_a_mm)
-                                                    .range(5.0..=500.0)
-                                                    .speed(1.0),
-                                            );
-                                            if self.custom_is_blower {
-                                                ui.add(
-                                                    egui::DragValue::new(&mut self.custom_dim_b_mm)
-                                                        .range(3.0..=500.0)
-                                                        .speed(1.0),
-                                                );
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label("Q_max [CFM]:");
-                                            ui.add(
-                                                egui::DragValue::new(&mut self.custom_q_cfm)
-                                                    .range(0.5..=2000.0)
-                                                    .speed(0.5),
-                                            );
-                                            ui.label(format!(
-                                                "({:.1} m³/h)",
-                                                aero_core::cfm_to_m3h(f64::from(self.custom_q_cfm))
-                                            ));
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label("P_max [Pa]:");
-                                            ui.add(
-                                                egui::DragValue::new(&mut self.custom_p_pa)
-                                                    .range(5.0..=10000.0)
-                                                    .speed(2.0),
-                                            );
-                                            ui.label(format!(
-                                                "({:.1} mmH₂O)",
-                                                aero_core::pa_to_mmh2o(f64::from(self.custom_p_pa))
-                                            ));
-                                        });
-                                        if ui.button("Apply Custom Fan").clicked() {
-                                            rebuild_3d = Some(true);
-                                        }
-                                    } else {
-                                        let cur_spec = self.current_fan_spec();
-                                        let cat_fans = fan_presets_in_category(self.fan_category);
-                                        egui::ComboBox::from_label("Fan Model")
-                                            .selected_text(format!(
-                                                "{} ({:.1} CFM / {:.0} Pa)",
-                                                cur_spec.id, cur_spec.q_max_cfm, cur_spec.p_max_pa
-                                            ))
-                                            .show_ui(ui, |ui| {
-                                                for f in cat_fans {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut self.selected_fan_id,
-                                                            f.id.clone(),
-                                                            format!(
-                                                                "{} ({:.1} CFM, {:.0} Pa)",
-                                                                f.name, f.q_max_cfm, f.p_max_pa
-                                                            ),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        rebuild_3d = Some(true);
-                                                    }
-                                                }
-                                            });
-                                    }
-
-                                    if ui
-                                        .add(
-                                            egui::Slider::new(&mut self.fan_pwm_pct, 20.0..=100.0)
-                                                .text("PWM [%]"),
-                                        )
-                                        .changed()
-                                    {
-                                        self.backend.set_internal_fan_pwm(self.fan_pwm_pct);
-                                    }
-
-                                    let axis_lbl = match self.fan_axis {
-                                        FlowAxis::PosX => "+X",
-                                        FlowAxis::NegX => "-X",
-                                        FlowAxis::PosY => "+Y",
-                                        FlowAxis::NegY => "-Y",
-                                        FlowAxis::PosZ => "+Z",
-                                        FlowAxis::NegZ => "-Z",
-                                    };
-                                    egui::ComboBox::from_label("Port Axis")
-                                        .selected_text(axis_lbl)
-                                        .show_ui(ui, |ui| {
-                                            for (ax, lbl) in [
-                                                (FlowAxis::PosX, "+X"),
-                                                (FlowAxis::NegX, "-X"),
-                                                (FlowAxis::PosY, "+Y"),
-                                                (FlowAxis::NegY, "-Y"),
-                                                (FlowAxis::PosZ, "+Z"),
-                                                (FlowAxis::NegZ, "-Z"),
-                                            ] {
-                                                if ui
-                                                    .selectable_value(&mut self.fan_axis, ax, lbl)
-                                                    .changed()
-                                                {
-                                                    rebuild_3d = Some(true);
-                                                }
-                                            }
-                                        });
-                                    ui.horizontal(|ui| {
-                                        ui.label("Pos:");
-                                        let ch_x = ui
-                                            .add(
-                                                egui::DragValue::new(&mut self.fan_center_norm[0])
-                                                    .range(0.0..=1.0)
-                                                    .speed(0.01)
-                                                    .prefix("x "),
-                                            )
-                                            .changed();
-                                        let ch_y = ui
-                                            .add(
-                                                egui::DragValue::new(&mut self.fan_center_norm[1])
-                                                    .range(0.0..=1.0)
-                                                    .speed(0.01)
-                                                    .prefix("y "),
-                                            )
-                                            .changed();
-                                        let ch_z = ui
-                                            .add(
-                                                egui::DragValue::new(&mut self.fan_center_norm[2])
-                                                    .range(0.0..=1.0)
-                                                    .speed(0.01)
-                                                    .prefix("z "),
-                                            )
-                                            .changed();
-                                        if ch_x || ch_y || ch_z {
-                                            self.fan_center_overridden = true;
-                                        }
-                                        if ui.small_button("Apply").clicked() {
-                                            self.fan_center_overridden = true;
-                                            rebuild_3d = Some(true);
-                                        }
-                                    });
-                                } else {
-                                    ui.label("Tunnel Parameters");
-                                    if ui
-                                        .add(
-                                            egui::Slider::new(&mut self.aoa_deg, -20.0..=25.0)
-                                                .text("AoA [deg]"),
-                                        )
-                                        .changed()
-                                    {
-                                        rebuild_3d = Some(false);
-                                    }
-                                    if ui
-                                        .add(
-                                            egui::Slider::new(&mut self.u_phys, 1.0..=60.0)
-                                                .text("Speed [m/s]"),
-                                        )
-                                        .changed()
-                                    {
-                                        self.backend.set_u_phys(self.u_phys);
-                                    }
-                                }
-
-                                let supports_ultra_plus = self.gpu.supports_ultra_plus();
-                                egui::ComboBox::from_label("Grid")
-                                    .selected_text(self.grid_preset.label())
-                                    .show_ui(ui, |ui| {
-                                        for g in [
-                                            GridPreset::Fast,
-                                            GridPreset::Default,
-                                            GridPreset::High,
-                                            GridPreset::Ultra,
-                                            GridPreset::UltraPlus,
-                                        ] {
-                                            let enabled =
-                                                g != GridPreset::UltraPlus || supports_ultra_plus;
-                                            let resp = ui.add_enabled(
-                                                enabled,
-                                                egui::Button::selectable(
-                                                    self.grid_preset == g,
-                                                    g.label(),
-                                                ),
-                                            );
-                                            if resp.clicked() {
-                                                selected_grid = Some(g);
-                                            }
-                                        }
-                                    });
-
-                                ui.horizontal(|ui| {
-                                    let is_up = matches!(self.grid_preset, GridPreset::UltraPlus);
-                                    if ui
-                                        .add_enabled(
-                                            !is_up,
-                                            egui::Checkbox::new(
-                                                &mut self.nested_enabled,
-                                                "Nested 2:1 Refinement",
-                                            ),
-                                        )
-                                        .changed()
-                                    {
-                                        rebuild_3d = Some(true);
-                                    }
-                                });
-                                if self.nested_enabled
-                                    && matches!(self.backend, TunnelBackend::Nested { .. })
-                                {
-                                    ui.horizontal(|ui| {
-                                        ui.label("View:");
-                                        if ui
-                                            .radio_value(
-                                                &mut self.nested_view_fine,
-                                                true,
-                                                "Fine (2×)",
-                                            )
-                                            .changed()
-                                            || ui
-                                                .radio_value(
-                                                    &mut self.nested_view_fine,
-                                                    false,
-                                                    "Coarse",
-                                                )
-                                                .changed()
-                                        {
-                                            rebind_nested_view = true;
-                                        }
-                                    });
-                                }
-
-                                let ground_lbl = match self.ground_mode {
-                                    GroundMode::FreeSlip => "Free-Slip (Air)",
-                                    GroundMode::StationaryWall => "No-Slip (Floor)",
-                                    GroundMode::MovingBelt => "Moving Belt (Road / Car)",
-                                };
-                                egui::ComboBox::from_label("Ground Mode")
-                                    .selected_text(ground_lbl)
-                                    .show_ui(ui, |ui| {
-                                        for (gm, lbl) in [
-                                            (GroundMode::FreeSlip, "Free-Slip (Air)"),
-                                            (GroundMode::StationaryWall, "No-Slip (Floor)"),
-                                            (GroundMode::MovingBelt, "Moving Belt (Road / Car)"),
-                                        ] {
-                                            if ui
-                                                .selectable_value(&mut self.ground_mode, gm, lbl)
-                                                .changed()
-                                            {
-                                                rebuild_3d = Some(true);
-                                            }
-                                        }
-                                    });
-
-                                let turb_lbl = match self.turbulence_mode {
-                                    TurbulenceModel::Auto => "Auto",
-                                    TurbulenceModel::None => "Laminar (None)",
-                                    TurbulenceModel::Wale => "WALE LES",
-                                    TurbulenceModel::WaleWallModeled => "WALE + Slip WMLES",
-                                    TurbulenceModel::Smagorinsky => "Smagorinsky LES",
-                                };
-                                egui::ComboBox::from_label("Turbulence")
-                                    .selected_text(turb_lbl)
-                                    .show_ui(ui, |ui| {
-                                        for (tm, lbl) in [
-                                            (TurbulenceModel::Auto, "Auto"),
-                                            (TurbulenceModel::None, "Laminar (None)"),
-                                            (TurbulenceModel::Wale, "WALE LES"),
-                                            (TurbulenceModel::WaleWallModeled, "WALE + Slip WMLES"),
-                                        ] {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut self.turbulence_mode,
-                                                    tm,
-                                                    lbl,
-                                                )
-                                                .changed()
-                                            {
-                                                rebuild_3d = Some(true);
-                                            }
-                                        }
-                                    });
-
-                                ui.horizontal(|ui| {
-                                    ui.label("Precision:");
-                                    let is_up = matches!(self.grid_preset, GridPreset::UltraPlus);
-                                    if ui
-                                        .add_enabled(
-                                            !is_up,
-                                            egui::RadioButton::new(
-                                                self.precision == StoragePrecision::F32,
-                                                "f32",
-                                            ),
-                                        )
-                                        .clicked()
-                                        && self.precision != StoragePrecision::F32
-                                    {
-                                        self.precision = StoragePrecision::F32;
-                                        rebuild_3d = Some(true);
-                                    }
-                                    if ui
-                                        .radio_value(
-                                            &mut self.precision,
-                                            StoragePrecision::F16,
-                                            "f16 (2× RAM)",
-                                        )
-                                        .changed()
-                                    {
-                                        rebuild_3d = Some(true);
-                                    }
-                                });
-
-                                ui.horizontal(|ui| {
-                                    ui.label("Ref Area:");
-                                    if ui
-                                        .radio_value(
-                                            &mut self.area_mode,
-                                            AreaMode::Frontal,
-                                            "Frontal",
-                                        )
-                                        .changed()
-                                    {
-                                        self.backend.set_area_mode(AreaMode::Frontal);
-                                    }
-                                    if ui
-                                        .radio_value(
-                                            &mut self.area_mode,
-                                            AreaMode::Planform,
-                                            "Planform",
-                                        )
-                                        .changed()
-                                    {
-                                        self.backend.set_area_mode(AreaMode::Planform);
-                                    }
-                                });
-
-                                ui.separator();
-                                ui.label("Visualization");
-                                ui.horizontal(|ui| {
-                                    ui.checkbox(&mut self.scene_opts.show_mesh, "Mesh");
-                                    ui.checkbox(&mut self.scene_opts.show_wireframe, "Tunnel");
-                                    ui.checkbox(&mut self.scene_opts.cutaway_at_z_slice, "Cut Z");
-                                    ui.checkbox(&mut self.cutaway_y_enabled, "Cut Y");
-                                });
-                                if self.cutaway_y_enabled {
-                                    ui.add(
-                                        egui::Slider::new(&mut self.cutaway_y_frac, 0.10..=0.95)
-                                            .text("Cut Y height"),
-                                    );
-                                    self.scene_opts.cutaway_y_frac = Some(self.cutaway_y_frac);
-                                } else {
-                                    self.scene_opts.cutaway_y_frac = None;
-                                }
-                                ui.horizontal(|ui| {
-                                    ui.radio_value(
-                                        &mut self.scene_opts.surface_mode,
-                                        MeshSurfaceMode::SurfaceCp,
-                                        "Surface Cp",
-                                    );
-                                    ui.radio_value(
-                                        &mut self.scene_opts.surface_mode,
-                                        MeshSurfaceMode::Shaded,
-                                        "Metallic",
-                                    );
-                                });
-
-                                ui.checkbox(
-                                    &mut self.scene_opts.particles.enabled,
-                                    "Streamlines (GPU)",
-                                );
-                                if self.scene_opts.particles.enabled {
-                                    ui.horizontal(|ui| {
-                                        ui.radio_value(
-                                            &mut self.scene_opts.particles.emitter,
-                                            EmitterMode::FocusBox,
-                                            "Focus",
-                                        );
-                                        ui.radio_value(
-                                            &mut self.scene_opts.particles.emitter,
-                                            EmitterMode::VerticalRake,
-                                            "Rake",
-                                        );
-                                        ui.radio_value(
-                                            &mut self.scene_opts.particles.emitter,
-                                            EmitterMode::GridArray,
-                                            "Grid",
-                                        );
-                                        ui.radio_value(
-                                            &mut self.scene_opts.particles.emitter,
-                                            EmitterMode::FanPorts,
-                                            "Fan Ports",
-                                        );
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.radio_value(
-                                            &mut self.scene_opts.particles.color_mode,
-                                            ParticleColorMode::Velocity,
-                                            "Color |u|",
-                                        );
-                                        ui.radio_value(
-                                            &mut self.scene_opts.particles.color_mode,
-                                            ParticleColorMode::PressureCp,
-                                            "Color Cp",
-                                        );
-                                    });
-                                    ui.add(
-                                        egui::Slider::new(
-                                            &mut self.scene_opts.particles.trail_scale,
-                                            0.5..=5.0,
-                                        )
-                                        .text("Trail"),
-                                    );
-                                }
-
-                                ui.checkbox(
-                                    &mut self.scene_opts.q_criterion.enabled,
-                                    "Q-Criterion Vortices",
-                                );
-                                if self.scene_opts.q_criterion.enabled {
-                                    ui.horizontal(|ui| {
-                                        ui.radio_value(
-                                            &mut self.scene_opts.q_criterion.color_mode,
-                                            QCriterionColorMode::StreamwiseVorticity,
-                                            "Swirl ωx",
-                                        );
-                                        ui.radio_value(
-                                            &mut self.scene_opts.q_criterion.color_mode,
-                                            QCriterionColorMode::VelocityMagnitude,
-                                            "Speed |u|",
-                                        );
-                                    });
-                                    ui.add(
-                                        egui::Slider::new(
-                                            &mut self.scene_opts.q_criterion.threshold,
-                                            0.2..=12.0,
-                                        )
-                                        .text("Q threshold"),
-                                    );
-                                    ui.add(
-                                        egui::Slider::new(
-                                            &mut self.scene_opts.q_criterion.opacity,
-                                            0.1..=1.0,
-                                        )
-                                        .text("Vortex Opacity"),
-                                    );
-                                }
-
-                                ui.collapsing("Cutting Planes (X / Y / Z)", |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.checkbox(&mut self.scene_opts.slices.x_enabled, "X");
-                                        ui.add_enabled(
-                                            self.scene_opts.slices.x_enabled,
-                                            egui::Slider::new(
-                                                &mut self.scene_opts.slices.x_frac,
-                                                0.05..=0.95,
-                                            ),
-                                        );
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.checkbox(&mut self.scene_opts.slices.y_enabled, "Y");
-                                        ui.add_enabled(
-                                            self.scene_opts.slices.y_enabled,
-                                            egui::Slider::new(
-                                                &mut self.scene_opts.slices.y_frac,
-                                                0.05..=0.95,
-                                            ),
-                                        );
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.checkbox(&mut self.scene_opts.slices.z_enabled, "Z");
-                                        ui.add_enabled(
-                                            self.scene_opts.slices.z_enabled,
-                                            egui::Slider::new(
-                                                &mut self.scene_opts.slices.z_frac,
-                                                0.05..=0.95,
-                                            ),
-                                        );
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.radio_value(
-                                            &mut self.scene_opts.slices.scalar_mode,
-                                            SliceScalarMode::Velocity,
-                                            "|u|",
-                                        );
-                                        ui.radio_value(
-                                            &mut self.scene_opts.slices.scalar_mode,
-                                            SliceScalarMode::PressureCp,
-                                            "Cp",
-                                        );
-                                        ui.radio_value(
-                                            &mut self.scene_opts.slices.scalar_mode,
-                                            SliceScalarMode::Vorticity,
-                                            "|ω|",
-                                        );
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.radio_value(
-                                            &mut self.scene_opts.slices.colormap,
-                                            Colormap::Turbo,
-                                            "Turbo",
-                                        );
-                                        ui.radio_value(
-                                            &mut self.scene_opts.slices.colormap,
-                                            Colormap::Viridis,
-                                            "Viridis",
-                                        );
-                                        ui.radio_value(
-                                            &mut self.scene_opts.slices.colormap,
-                                            Colormap::Coolwarm,
-                                            "Coolwarm",
-                                        );
-                                    });
-                                });
-
-                                ui.separator();
-                                if self.sim_mode == SimulationMode::InternalFlow {
-                                    ui.label("Internal Flow & Fan P–Q Telemetry");
-                                    let active_ports =
-                                        self.backend
-                                            .telemetry_solver()
-                                            .config()
-                                            .internal_flow
-                                            .ports
-                                            .len()
-                                            .max(1) as f64;
-                                    if let Some(t) = self.internal_history.back() {
-                                        ui.label(format!(
-                                            "Q: {:.2} CFM ({:.1}%) | {:.1} m³/h | {:.1} L/min",
-                                            t.flow_cfm, t.flow_pct_qmax, t.flow_m3h, t.flow_lpm
-                                        ));
-                                        ui.label(format!(
-                                            "ΔP: {:.1} Pa ({:.2} mmH₂O) | v_exit: {:.2} m/s",
-                                            t.delta_p_pa, t.delta_p_mmh2o, t.mean_exit_vel_ms
-                                        ));
-                                        ui.label(format!(
-                                            "v_peak: {:.2} m/s | Re_ch: {:.0}",
-                                            t.peak_exit_vel_ms, t.channel_re
-                                        ));
-                                    } else {
-                                        ui.label("Q: -- CFM | ΔP: -- Pa | v_exit: -- m/s");
-                                    }
-
-                                    let fan = self.current_fan_spec();
-                                    let curve_100: PlotPoints<'_> = fan
-                                        .pq_curve_points(100.0, 48)
-                                        .into_iter()
-                                        .map(|[q, p]| [q * active_ports, p])
-                                        .collect();
-                                    let curve_pwm: PlotPoints<'_> = fan
-                                        .pq_curve_points(self.fan_pwm_pct, 48)
-                                        .into_iter()
-                                        .map(|[q, p]| [q * active_ports, p])
-                                        .collect();
-
-                                    Plot::new("fan_pq_plot")
-                                        .height(150.0)
-                                        .x_axis_label("Flow Q [CFM]")
-                                        .y_axis_label("ΔP [Pa]")
-                                        .legend(Legend::default())
-                                        .show(ui, |plot_ui| {
-                                            plot_ui.line(
-                                                Line::new("100% PWM", curve_100)
-                                                    .color(egui::Color32::from_gray(150))
-                                                    .style(LineStyle::dashed_dense()),
-                                            );
-                                            plot_ui.line(
-                                                Line::new(
-                                                    format!("{:.0}% PWM", self.fan_pwm_pct),
-                                                    curve_pwm,
-                                                )
-                                                .color(egui::Color32::from_rgb(70, 205, 255))
-                                                .width(2.0_f32),
-                                            );
-                                            if let Some(t) = self.internal_history.back() {
-                                                if t.flow_cfm > 1.0e-3 && t.delta_p_pa >= 0.0 {
-                                                    let k_sys =
-                                                        t.delta_p_pa / (t.flow_cfm * t.flow_cfm);
-                                                    let q_hi = (fan.q_max_cfm_at_pwm(100.0)
-                                                        * active_ports
-                                                        * 1.05)
-                                                        .max(t.flow_cfm * 1.2);
-                                                    let sys_pts: PlotPoints<'_> = (0..36)
-                                                        .map(|i| {
-                                                            let q = q_hi * (i as f64) / 35.0;
-                                                            [
-                                                                q,
-                                                                (k_sys * q * q).min(
-                                                                    fan.p_max_pa_at_pwm(100.0)
-                                                                        * 1.25,
-                                                                ),
-                                                            ]
-                                                        })
-                                                        .collect();
-                                                    plot_ui.line(
-                                                        Line::new("System R(Q²)", sys_pts).color(
-                                                            egui::Color32::from_rgb(245, 175, 65),
-                                                        ),
-                                                    );
-                                                }
-                                                plot_ui.points(
-                                                    Points::new(
-                                                        "Operating Point",
-                                                        vec![[t.flow_cfm, t.delta_p_pa]],
-                                                    )
-                                                    .color(egui::Color32::from_rgb(255, 50, 50))
-                                                    .radius(6.0_f32)
-                                                    .shape(MarkerShape::Circle)
-                                                    .filled(true),
-                                                );
-                                            }
-                                        });
-                                } else {
-                                    ui.label("Aerodynamic Telemetry");
-                                    if let Some(s) = self.telemetry_history.back() {
-                                        ui.label(format!(
-                                            "Cd: {:.3}  |  Cl: {:.3}  |  L/D: {:.2}",
-                                            s.cd, s.cl, s.l_over_d
-                                        ));
-                                        ui.label(format!(
-                                            "Drag: {:.2} N  |  Lift: {:.2} N  |  Side: {:.2} N",
-                                            s.drag_n, s.lift_n, s.side_n
-                                        ));
-                                    } else {
-                                        ui.label("Cd: --  |  Cl: --  |  L/D: --");
-                                    }
-
-                                    let cd_pts: PlotPoints<'_> = self
-                                        .telemetry_history
-                                        .iter()
-                                        .map(|s| [s.step as f64, s.cd])
-                                        .collect();
-                                    let cl_pts: PlotPoints<'_> = self
-                                        .telemetry_history
-                                        .iter()
-                                        .map(|s| [s.step as f64, s.cl])
-                                        .collect();
-
-                                    Plot::new("aero_forces_plot")
-                                        .height(130.0)
-                                        .legend(Legend::default())
-                                        .show(ui, |plot_ui| {
-                                            plot_ui.line(
-                                                Line::new("Cd", cd_pts)
-                                                    .color(egui::Color32::from_rgb(245, 130, 65)),
-                                            );
-                                            plot_ui.line(
-                                                Line::new("Cl", cl_pts)
-                                                    .color(egui::Color32::from_rgb(70, 175, 255)),
-                                            );
-                                        });
-                                }
-
-                                ui.horizontal(|ui| {
-                                    if ui.button("Export CSV").clicked() {
-                                        export_csv_clicked = true;
-                                    }
-                                    if ui.button("Snapshot PNG").clicked() {
-                                        save_png_clicked = true;
-                                    }
-                                    #[cfg(not(target_arch = "wasm32"))]
-                                    {
-                                        let rec_lbl = if let Some(cap) = &self.gif_capture {
-                                            format!("Stop GIF ({})", cap.recorder.frame_count())
-                                        } else {
-                                            "Record GIF".to_string()
-                                        };
-                                        if ui.button(rec_lbl).clicked() {
-                                            toggle_gif_clicked = true;
-                                        }
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    if ui.button("Save Log").clicked() {
-                                        save_log_clicked = true;
-                                    }
-                                    ui.hyperlink_to(
-                                        "Report Bug",
-                                        crate::diagnostics::BUG_REPORT_URL,
-                                    );
-                                });
-
-                                ui.separator();
-                                let telem = self.backend.telemetry_solver();
-                                let cfg = telem.config();
-                                ui.label(format!(
-                                    "Step {} | Re {:.0} | {:.1} FPS | {:.1} MLUPS/s | {:.0} MiB",
-                                    telem.step_count(),
-                                    cfg.effective_reynolds(),
-                                    self.fps_ema,
-                                    self.mlups_ema,
-                                    self.backend.vram_bytes() as f64 / (1024.0 * 1024.0)
-                                ));
-                            }
-                            AppMode::Karman2D => {
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .button(if self.paused { "Play" } else { "Pause" })
-                                        .clicked()
-                                    {
-                                        self.paused = !self.paused;
-                                    }
-                                    if ui.button("Reset").clicked() {
-                                        reset_2d = true;
-                                    }
-                                    if ui.button("Open DXF/SVG...").clicked() {
-                                        open_file_clicked = true;
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    if ui.button("Default Cylinder").clicked() {
-                                        reset_2d_cylinder = true;
-                                    }
-                                    if self.loaded_vector2d.is_some()
-                                        && ui.button("Extrude → 3D").clicked()
-                                    {
-                                        reextrude_3d_vector = true;
-                                    }
-                                });
-                                if let Some(v) = &self.loaded_vector2d {
-                                    ui.label(format!(
-                                        "2D Profile: {} ({} loops)",
-                                        v.name,
-                                        v.contours.len()
-                                    ));
-                                    if ui
-                                        .add(
-                                            egui::Slider::new(&mut self.aoa_2d_deg, -45.0..=45.0)
-                                                .text("2D AoA [deg]"),
-                                        )
-                                        .changed()
-                                    {
-                                        reapply_2d_vector = true;
-                                    }
-                                    ui.add(
-                                        egui::Slider::new(&mut self.extrude_depth_m, 0.005..=2.0)
-                                            .logarithmic(true)
-                                            .text("Extrude [m]"),
-                                    );
-                                }
-                                ui.add(
-                                    egui::Slider::new(&mut self.steps_per_frame_2d, 1..=64)
-                                        .text("Steps / frame"),
-                                );
-                                if ui
-                                    .add(
-                                        egui::Slider::new(&mut self.reynolds_2d, 20.0..=1000.0)
-                                            .logarithmic(true)
-                                            .text("Re"),
-                                    )
-                                    .changed()
-                                {
-                                    self.solver2d.set_reynolds(self.reynolds_2d);
-                                }
-                                if ui
-                                    .add(
-                                        egui::Slider::new(&mut self.u_lb_2d, 0.02..=0.14)
-                                            .text("u_lb"),
-                                    )
-                                    .changed()
-                                {
-                                    self.solver2d.set_u_lb(self.u_lb_2d);
-                                }
-                                ui.radio_value(
-                                    &mut self.vis2d_mode,
-                                    Vis2dMode::Vorticity,
-                                    "Vorticity (Coolwarm)",
-                                );
-                                ui.radio_value(
-                                    &mut self.vis2d_mode,
-                                    Vis2dMode::Velocity,
-                                    "Velocity |u| (Turbo)",
-                                );
-                                ui.add(
-                                    egui::Slider::new(&mut self.brush_radius, 2.0..=24.0)
-                                        .text("Brush Radius"),
-                                );
-                                ui.label("Left-drag: paint solid | Right-drag: erase");
-                                ui.separator();
-                                ui.label(format!(
-                                    "Step {} | {:.1} FPS | {:.1} MLUPS/s",
-                                    self.solver2d.step_count(),
-                                    self.fps_ema,
-                                    self.mlups_ema
-                                ));
-                                ui.horizontal(|ui| {
-                                    if ui.button("Save Log").clicked() {
-                                        save_log_clicked = true;
-                                    }
-                                    ui.hyperlink_to(
-                                        "Report Bug",
-                                        crate::diagnostics::BUG_REPORT_URL,
-                                    );
-                                });
-                            }
-                        }
-                    });
-                });
-
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ctx, |ui| {
-                    viewport_rect = ui.available_rect_before_wrap();
-                    let response = ui.allocate_rect(viewport_rect, egui::Sense::drag());
-                    match self.app_mode {
-                        AppMode::Tunnel3D => {
-                            if response.dragged_by(egui::PointerButton::Primary) {
-                                let d = response.drag_delta();
-                                self.camera.orbit(-d.x * 0.008, d.y * 0.008);
-                            } else if response.dragged_by(egui::PointerButton::Secondary)
-                                || response.dragged_by(egui::PointerButton::Middle)
-                            {
-                                let d = response.drag_delta();
-                                self.camera.pan(d.x * 0.002, d.y * 0.002);
-                            }
-                            if response.hovered() {
-                                let (scroll_y, pinch) =
-                                    ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-                                if scroll_y.abs() > 0.01 {
-                                    self.camera
-                                        .zoom((-scroll_y * 0.0028).exp().clamp(0.65, 1.55));
-                                }
-                                if (pinch - 1.0).abs() > 1.0e-4 {
-                                    self.camera.zoom((1.0 / pinch).clamp(0.65, 1.55));
-                                }
-                            }
-                            if response.double_clicked() {
-                                self.camera.reset();
-                            }
-                        }
-                        AppMode::Karman2D => {
-                            if response.dragged_by(egui::PointerButton::Primary)
-                                || response.dragged_by(egui::PointerButton::Secondary)
-                            {
-                                if let Some(pos) = response.interact_pointer_pos() {
-                                    let cfg = self.solver2d.config();
-                                    let u = ((pos.x - viewport_rect.left())
-                                        / viewport_rect.width())
-                                    .clamp(0.0, 1.0);
-                                    let v = 1.0
-                                        - ((pos.y - viewport_rect.top()) / viewport_rect.height())
-                                            .clamp(0.0, 1.0);
-                                    let make_solid =
-                                        response.dragged_by(egui::PointerButton::Primary);
-                                    self.solver2d.paint_solid_disk(
-                                        u * cfg.nx as f32,
-                                        v * cfg.ny as f32,
-                                        self.brush_radius,
-                                        make_solid,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                });
+            let mut model = SidebarModel {
+                lang: self.lang,
+                app_mode: &mut self.app_mode,
+                error_banner: &mut self.error_banner,
+                status_banner: &self.status_banner,
+                paused: &mut self.paused,
+                steps_per_frame_3d: &mut self.steps_per_frame_3d,
+                steps_per_frame_2d: &mut self.steps_per_frame_2d,
+                preset: &mut self.preset,
+                mesh_name: &raw_mesh_name,
+                blockage_ratio,
+                blockage_warning,
+                vector2d_summary,
+                extrude_depth_m: &mut self.extrude_depth_m,
+                aoa_2d_deg: &mut self.aoa_2d_deg,
+                sim_mode: &mut self.sim_mode,
+                fan_category: &mut self.fan_category,
+                selected_fan_id: &mut self.selected_fan_id,
+                current_fan: &cur_fan,
+                custom_is_blower: &mut self.custom_is_blower,
+                custom_dim_a_mm: &mut self.custom_dim_a_mm,
+                custom_dim_b_mm: &mut self.custom_dim_b_mm,
+                custom_q_cfm: &mut self.custom_q_cfm,
+                custom_p_pa: &mut self.custom_p_pa,
+                fan_pwm_pct: &mut self.fan_pwm_pct,
+                fan_axis: &mut self.fan_axis,
+                fan_center_norm: &mut self.fan_center_norm,
+                fan_center_overridden: &mut self.fan_center_overridden,
+                aoa_deg: &mut self.aoa_deg,
+                u_phys: &mut self.u_phys,
+                grid_preset: &mut self.grid_preset,
+                supports_ultra_plus,
+                nested_enabled: &mut self.nested_enabled,
+                has_nested_backend,
+                nested_view_fine: &mut self.nested_view_fine,
+                ground_mode: &mut self.ground_mode,
+                turbulence_mode: &mut self.turbulence_mode,
+                precision: &mut self.precision,
+                area_mode: &mut self.area_mode,
+                scene_opts: &mut self.scene_opts,
+                camera: &mut self.camera,
+                cutaway_y_enabled: &mut self.cutaway_y_enabled,
+                cutaway_y_frac: &mut self.cutaway_y_frac,
+                internal_history: &self.internal_history,
+                telemetry_history: &self.telemetry_history,
+                active_fan_ports,
+                gif_frames,
+                step_count_3d,
+                effective_re_3d,
+                step_count_2d,
+                fps_ema: self.fps_ema,
+                mlups_ema: self.mlups_ema,
+                vram_mib,
+                reynolds_2d: &mut self.reynolds_2d,
+                u_lb_2d: &mut self.u_lb_2d,
+                vis2d_mode: &mut self.vis2d_mode,
+                brush_radius: &mut self.brush_radius,
+            };
+            (viewport_rect, act) = draw_controls_and_viewport(ctx, &mut model);
         });
+
+        if (self.u_phys - prev_u_phys).abs() > f32::EPSILON {
+            self.backend.set_u_phys(self.u_phys);
+        }
+        if self.area_mode != prev_area_mode {
+            self.backend.set_area_mode(self.area_mode);
+        }
+        if (self.fan_pwm_pct - prev_fan_pwm).abs() > f32::EPSILON {
+            self.backend.set_internal_fan_pwm(self.fan_pwm_pct);
+        }
+        if (self.reynolds_2d - prev_re_2d).abs() > f32::EPSILON {
+            self.solver2d.set_reynolds(self.reynolds_2d);
+        }
+        if (self.u_lb_2d - prev_u_lb_2d).abs() > f32::EPSILON {
+            self.solver2d.set_u_lb(self.u_lb_2d);
+        }
+        if let Some((u, v, make_solid)) = act.paint_2d {
+            let cfg = self.solver2d.config();
+            self.solver2d.paint_solid_disk(
+                u * cfg.nx as f32,
+                v * cfg.ny as f32,
+                self.brush_radius,
+                make_solid,
+            );
+        }
+        if let Some(next_lang) = act.new_lang {
+            self.set_lang(next_lang, true);
+        }
+
+        let reset_2d = act.reset_2d;
+        let reset_2d_cylinder = act.reset_2d_cylinder;
+        let reapply_2d_vector = act.reapply_2d_vector;
+        let reextrude_3d_vector = act.reextrude_3d_vector;
+        let mut rebuild_3d = act.rebuild_3d;
+        let rebind_nested_view = act.rebind_nested_view;
+        let selected_preset = act.selected_preset;
+        let selected_grid = act.selected_grid;
+        let open_file_clicked = act.open_file_clicked;
+        let export_csv_clicked = act.export_csv_clicked;
+        let save_png_clicked = act.save_png_clicked;
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+        let toggle_gif_clicked = act.toggle_gif_clicked;
+        let save_log_clicked = act.save_log_clicked;
 
         let diag_report = if save_log_clicked {
             let gpu_summary = format!(
@@ -2443,7 +2703,7 @@ impl RenderState {
             if open_file_clicked {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter(
-                        "CAD Models (STL/OBJ/DXF/SVG)",
+                        self.lang.tr(TextKey::FilterCadModels),
                         &["stl", "obj", "dxf", "svg", "STL", "OBJ", "DXF", "SVG"],
                     )
                     .pick_file()
@@ -2466,8 +2726,18 @@ impl RenderState {
                         write_telemetry_csv(&path, &self.all_telemetry)
                     };
                     match res {
-                        Ok(()) => self.status_banner = Some(format!("Exported {}", path.display())),
-                        Err(e) => self.error_banner = Some(format!("CSV export failed: {e}")),
+                        Ok(()) => {
+                            self.status_banner = Some(fmt1(
+                                self.lang.tr(TextKey::StatusExportedFile),
+                                &path.display().to_string(),
+                            ));
+                        }
+                        Err(e) => {
+                            self.error_banner = Some(fmt1(
+                                self.lang.tr(TextKey::ErrCsvExportFailed),
+                                &e.to_string(),
+                            ));
+                        }
                     }
                 }
             }
@@ -2483,19 +2753,28 @@ impl RenderState {
             if let Some(report) = diag_report.as_deref() {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name("galecfd-diagnostics.txt")
-                    .add_filter("Log / Text", &["txt", "log", "md"])
+                    .add_filter(self.lang.tr(TextKey::FilterLogText), &["txt", "log", "md"])
                     .save_file()
                 {
                     match std::fs::write(&path, report) {
                         Ok(()) => {
-                            self.status_banner = Some(format!("Saved log: {}", path.display()));
+                            self.status_banner = Some(fmt1(
+                                self.lang.tr(TextKey::StatusSavedLog),
+                                &path.display().to_string(),
+                            ));
                         }
                         Err(e) => {
-                            self.error_banner = Some(format!("Log export failed: {e}"));
+                            self.error_banner = Some(fmt1(
+                                self.lang.tr(TextKey::ErrLogExportFailed),
+                                &e.to_string(),
+                            ));
                         }
                     }
                 } else if let Some(auto_path) = crate::diagnostics::log_file_path() {
-                    self.status_banner = Some(format!("Live log: {}", auto_path.display()));
+                    self.status_banner = Some(fmt1(
+                        self.lang.tr(TextKey::StatusLiveLog),
+                        &auto_path.display().to_string(),
+                    ));
                 }
             }
             if toggle_gif_clicked {
@@ -2503,7 +2782,7 @@ impl RenderState {
                     self.stop_gif_capture();
                 } else if let Some(path) = rfd::FileDialog::new()
                     .set_file_name("galecfd_flow.gif")
-                    .add_filter("Animated GIF", &["gif"])
+                    .add_filter(self.lang.tr(TextKey::FilterAnimatedGif), &["gif"])
                     .save_file()
                 {
                     self.start_gif_capture(path);
@@ -2527,7 +2806,7 @@ impl RenderState {
             }
             if save_png_clicked {
                 self.status_banner =
-                    Some("Right-click canvas -> Save Image for browser PNG snapshot".to_string());
+                    Some(self.lang.tr(TextKey::StatusWasmSnapshotHint).to_string());
             }
             if let Some(report) = diag_report.as_deref() {
                 crate::wasm::download_text_file(
@@ -2748,6 +3027,11 @@ impl RenderState {
 #[cfg(not(target_arch = "wasm32"))]
 impl RenderState {
     fn apply_cli_startup_args(&mut self, args: &CliArgs) {
+        if let Some(raw_lang) = &args.lang {
+            if let Some(l) = Lang::from_locale_str(raw_lang) {
+                self.set_lang(l, false);
+            }
+        }
         if !(args.gui || args.has_custom_geometry() || args.mode_2d || args.demo_2d) {
             return;
         }
@@ -2871,8 +3155,14 @@ impl ApplicationHandler for App {
         if self.state.is_some() {
             return;
         }
+        let initial_lang = self
+            .startup_args
+            .lang
+            .as_deref()
+            .and_then(Lang::from_locale_str)
+            .unwrap_or_else(detect_initial_lang);
         let attrs = Window::default_attributes()
-            .with_title("GaleCFD — 3D GPU Virtual Wind Tunnel")
+            .with_title(initial_lang.tr(TextKey::WindowTitle))
             .with_inner_size(LogicalSize::new(1440, 860));
         match event_loop.create_window(attrs) {
             Ok(window) => {
@@ -2927,4 +3217,225 @@ pub fn run_desktop_with_args(startup_args: CliArgs) -> Result<()> {
 pub fn run_desktop() -> Result<()> {
     use clap::Parser;
     run_desktop_with_args(CliArgs::parse_from(["galecfd"]))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_ui_renders_i18n_sidebars_without_panic() {
+        let gpu = GpuContext::new_headless_blocking().expect("headless GPU context");
+        let width = 520_u32;
+        let height = 1120_u32;
+        let target = OffscreenTarget::new(&gpu.device, width, height);
+        let mut renderer = egui_wgpu::Renderer::new(
+            &gpu.device,
+            target.color_format,
+            egui_wgpu::RendererOptions::default(),
+        );
+        let preview_dir = std::env::var_os("GALECFD_I18N_PREVIEW_DIR").map(PathBuf::from);
+        if let Some(dir) = &preview_dir {
+            std::fs::create_dir_all(dir).expect("create preview dir");
+        }
+
+        let ctx = egui::Context::default();
+        install_i18n_fonts(&ctx);
+
+        let cur_fan = aero_core::find_fan_preset("5015")
+            .unwrap_or_else(|| aero_core::FanPort::default_blower_5015().fan);
+        let mut history = VecDeque::new();
+        for step in [100_u64, 200, 300] {
+            history.push_back(ForceSample {
+                step,
+                time_s: step as f64 * 1e-4,
+                cd: 0.22,
+                cl: 0.91,
+                l_over_d: 4.14,
+                drag_n: 4.5,
+                lift_n: 18.6,
+                mass_drift_pct: 0.002,
+                ..Default::default()
+            });
+        }
+        let internal_history = VecDeque::new();
+
+        for lang in [Lang::Ru, Lang::ZhCn, Lang::De, Lang::Vi] {
+            let mut app_mode = AppMode::Tunnel3D;
+            let mut error_banner = None;
+            let status_banner = Some(fmt1(
+                lang.tr(TextKey::StatusLoadedPreset),
+                lang.geometry_preset(GeometryPreset::SlottedFlap),
+            ));
+            let mut paused = false;
+            let mut steps_3d = 4_u32;
+            let mut steps_2d = 12_u32;
+            let mut preset = GeometryPreset::SlottedFlap;
+            let mut extrude_depth = 0.1_f32;
+            let mut aoa_2d = 0.0_f32;
+            let mut sim_mode = SimulationMode::ExternalTunnel;
+            let mut fan_cat = FanCategory::Printers3d;
+            let mut fan_id = "5015".to_string();
+            let mut custom_blower = false;
+            let mut dim_a = 80.0_f32;
+            let mut dim_b = 25.0_f32;
+            let mut q_cfm = 45.0_f32;
+            let mut p_pa = 140.0_f32;
+            let mut pwm = 100.0_f32;
+            let mut axis = FlowAxis::PosX;
+            let mut center = [0.12_f32, 0.5, 0.5];
+            let mut center_ov = false;
+            let mut aoa = 8.0_f32;
+            let mut u_phys = 15.0_f32;
+            let mut grid_preset = GridPreset::High;
+            let mut nested_enabled = true;
+            let mut nested_view_fine = true;
+            let mut ground_mode = GroundMode::MovingBelt;
+            let mut turb_mode = TurbulenceModel::WaleWallModeled;
+            let mut precision = StoragePrecision::F32;
+            let mut area_mode = AreaMode::Planform;
+            let mut scene_opts = SceneOptions::default();
+            let mut camera = OrbitCamera::default();
+            let mut cut_y_en = false;
+            let mut cut_y_frac = 0.62_f32;
+            let mut re_2d = 100.0_f32;
+            let mut u_lb_2d = 0.08_f32;
+            let mut vis2d = Vis2dMode::Vorticity;
+            let mut brush = 8.0_f32;
+
+            let raw_input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width as f32, height as f32),
+                )),
+                ..Default::default()
+            };
+
+            let full_output = ctx.run(raw_input, |ctx| {
+                let mut model = SidebarModel {
+                    lang,
+                    app_mode: &mut app_mode,
+                    error_banner: &mut error_banner,
+                    status_banner: &status_banner,
+                    paused: &mut paused,
+                    steps_per_frame_3d: &mut steps_3d,
+                    steps_per_frame_2d: &mut steps_2d,
+                    preset: &mut preset,
+                    mesh_name: "slotted_flap",
+                    blockage_ratio: 0.054,
+                    blockage_warning: false,
+                    vector2d_summary: None,
+                    extrude_depth_m: &mut extrude_depth,
+                    aoa_2d_deg: &mut aoa_2d,
+                    sim_mode: &mut sim_mode,
+                    fan_category: &mut fan_cat,
+                    selected_fan_id: &mut fan_id,
+                    current_fan: &cur_fan,
+                    custom_is_blower: &mut custom_blower,
+                    custom_dim_a_mm: &mut dim_a,
+                    custom_dim_b_mm: &mut dim_b,
+                    custom_q_cfm: &mut q_cfm,
+                    custom_p_pa: &mut p_pa,
+                    fan_pwm_pct: &mut pwm,
+                    fan_axis: &mut axis,
+                    fan_center_norm: &mut center,
+                    fan_center_overridden: &mut center_ov,
+                    aoa_deg: &mut aoa,
+                    u_phys: &mut u_phys,
+                    grid_preset: &mut grid_preset,
+                    supports_ultra_plus: true,
+                    nested_enabled: &mut nested_enabled,
+                    has_nested_backend: true,
+                    nested_view_fine: &mut nested_view_fine,
+                    ground_mode: &mut ground_mode,
+                    turbulence_mode: &mut turb_mode,
+                    precision: &mut precision,
+                    area_mode: &mut area_mode,
+                    scene_opts: &mut scene_opts,
+                    camera: &mut camera,
+                    cutaway_y_enabled: &mut cut_y_en,
+                    cutaway_y_frac: &mut cut_y_frac,
+                    internal_history: &internal_history,
+                    telemetry_history: &history,
+                    active_fan_ports: 1,
+                    gif_frames: Some(42),
+                    step_count_3d: 3600,
+                    effective_re_3d: 100_000.0,
+                    step_count_2d: 0,
+                    fps_ema: 60.0,
+                    mlups_ema: 4512.0,
+                    vram_mib: 1062.0,
+                    reynolds_2d: &mut re_2d,
+                    u_lb_2d: &mut u_lb_2d,
+                    vis2d_mode: &mut vis2d,
+                    brush_radius: &mut brush,
+                };
+                let (_vp, _act) = draw_controls_and_viewport(ctx, &mut model);
+            });
+
+            let tris = ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
+            assert!(
+                !tris.is_empty(),
+                "{}: egui produced no triangles",
+                lang.code()
+            );
+
+            let screen_descriptor = egui_wgpu::ScreenDescriptor {
+                size_in_pixels: [width, height],
+                pixels_per_point: 1.0,
+            };
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("i18n-ui-preview"),
+                });
+            for (id, delta) in &full_output.textures_delta.set {
+                renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
+            }
+            let mut cmd_buffers = renderer.update_buffers(
+                &gpu.device,
+                &gpu.queue,
+                &mut encoder,
+                &tris,
+                &screen_descriptor,
+            );
+            {
+                let mut rpass = encoder
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("i18n-ui-preview-pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &target.color_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color {
+                                    r: 0.06,
+                                    g: 0.08,
+                                    b: 0.12,
+                                    a: 1.0,
+                                }),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    })
+                    .forget_lifetime();
+                renderer.render(&mut rpass, &tris, &screen_descriptor);
+            }
+            for id in &full_output.textures_delta.free {
+                renderer.free_texture(id);
+            }
+            cmd_buffers.push(encoder.finish());
+            gpu.queue.submit(cmd_buffers);
+
+            if let Some(dir) = &preview_dir {
+                let path = dir.join(format!("{}.png", lang.code()));
+                target
+                    .save_png_blocking(&gpu, &path)
+                    .expect("save i18n UI preview PNG");
+            }
+        }
+    }
 }

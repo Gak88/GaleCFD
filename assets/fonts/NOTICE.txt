@@ -1,0 +1,14 @@
+Third-Party Font Notice for GaleCFD
+
+`assets/fonts/galecfd_i18n_fallback.ttf` is a compact glyph subset derived from
+Google Noto Sans CJK SC Regular (`/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc`,
+face index 2), licensed under the SIL Open Font License, Version 1.1 (`assets/fonts/OFL.txt`).
+
+The subset contains only the unique Unicode codepoints required by GaleCFD's
+25-language localization (`crates/aero-app/locales/*.txt`) that are not already
+provided by egui's built-in `Ubuntu-Light.ttf`, `Hack-Regular.ttf`, and
+`NotoEmoji-Regular.ttf` fonts (CJK ideographs, Hiragana/Katakana, Hangul syllables,
+Vietnamese Latin Extended Additional characters, and directional arrows).
+
+Reproducing the subset:
+    python3 scripts/build_i18n_font_subset.py

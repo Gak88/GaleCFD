@@ -28,6 +28,15 @@
   <url type="bugtracker">https://github.com/Gak88/GaleCFD/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.0.2" date="2026-12-02">
+      <description>
+        <p>
+          Patch release v1.0.2 adding 25-language localization across the Desktop GUI, WebGPU landing page,
+          and --lang CLI option, backed by a compact 134.3 KiB OFL CJK fallback font subset, Russian README,
+          wider 340 px side panel layout, and automated CHANGELOG-driven release notes.
+        </p>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-12-01">
       <description>
         <p>

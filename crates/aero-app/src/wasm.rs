@@ -1,5 +1,6 @@
 //! Browser WebGPU/WASM entry point (`wasm32-unknown-unknown`) built with Trunk.
 
+use crate::i18n::{Lang, TextKey};
 use crate::ui::RenderState;
 use aero_core::GpuContext;
 use aero_geo::GeometryPreset;
@@ -15,6 +16,7 @@ use winit::window::{Window, WindowId};
 pub(crate) enum WebCommand {
     LoadMesh { name: String, bytes: Vec<u8> },
     SelectPreset(GeometryPreset),
+    SetLang(Lang),
 }
 
 static PENDING_EVENTS: Mutex<Vec<WebCommand>> = Mutex::new(Vec::new());
@@ -140,27 +142,78 @@ pub fn get_web_diagnostics() -> String {
     crate::diagnostics::build_diagnostics_report(gpu_line, "WebGPU WASM Session")
 }
 
+fn preset_from_web_value(name: &str) -> Option<GeometryPreset> {
+    match name {
+        "naca0012" => Some(GeometryPreset::Naca0012),
+        "naca2412" => Some(GeometryPreset::Naca2412),
+        "naca4412" => Some(GeometryPreset::Naca4412),
+        "slotted-flap" => Some(GeometryPreset::SlottedFlap),
+        "sc2-0714" | "supercritical-sc20714" => Some(GeometryPreset::SupercriticalSc20714),
+        "e387" | "eppler-e387" => Some(GeometryPreset::EpplerE387),
+        "fpv-wing" => Some(GeometryPreset::FpvWing),
+        "cooling-duct" => Some(GeometryPreset::CoolingDuct),
+        "printer-duct-5015" => Some(GeometryPreset::PrinterDuct5015),
+        "server-chassis-2u" => Some(GeometryPreset::ServerChassis2U),
+        "cylinder" => Some(GeometryPreset::Cylinder),
+        "ahmed25" => Some(GeometryPreset::Ahmed25),
+        "ahmed25-stilts" => Some(GeometryPreset::Ahmed25Stilts),
+        "ahmed35-stilts" => Some(GeometryPreset::Ahmed35Stilts),
+        "cube" => Some(GeometryPreset::Cube),
+        "flat-plate" | "flat-plate90" => Some(GeometryPreset::FlatPlate90),
+        "sphere" => Some(GeometryPreset::Sphere),
+        _ => None,
+    }
+}
+
+pub(crate) fn sync_web_dom_language(lang: Lang) {
+    crate::i18n::save_preferred_lang(lang);
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    let Some(doc) = win.document() else {
+        return;
+    };
+    if let Some(root) = doc.document_element() {
+        let _ = root.set_attribute("lang", lang.code());
+    }
+    doc.set_title(lang.tr(TextKey::WindowTitle));
+    if let Some(el) = doc.get_element_by_id("toolbar-presets-label") {
+        el.set_text_content(Some(lang.tr(TextKey::WebPresetsLabel)));
+    }
+    if let Some(el) = doc.get_element_by_id("stl-upload-label") {
+        el.set_text_content(Some(lang.tr(TextKey::WebLoadCadLabel)));
+    }
+    if let Some(el) = doc.get_element_by_id("preset-select") {
+        if let Ok(sel) = el.dyn_into::<web_sys::HtmlSelectElement>() {
+            for i in 0..sel.length() {
+                if let Some(item) = sel.item(i) {
+                    if let Ok(opt) = item.dyn_into::<web_sys::HtmlOptionElement>() {
+                        if let Some(preset) = preset_from_web_value(&opt.value()) {
+                            opt.set_text(lang.geometry_preset(preset));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(func_val) = js_sys::Reflect::get(&win, &JsValue::from_str("applyGaleCfdWebLang")) {
+        if let Ok(func) = func_val.dyn_into::<js_sys::Function>() {
+            let _ = func.call1(&win, &JsValue::from_str(lang.code()));
+        }
+    }
+}
+
+#[wasm_bindgen]
+pub fn set_lang_from_js(code: &str) {
+    if let Some(lang) = Lang::from_locale_str(code) {
+        crate::i18n::save_preferred_lang(lang);
+        push_event(WebCommand::SetLang(lang));
+    }
+}
+
 #[wasm_bindgen]
 pub fn load_preset_from_js(name: &str) {
-    let preset = match name {
-        "naca0012" => GeometryPreset::Naca0012,
-        "naca2412" => GeometryPreset::Naca2412,
-        "naca4412" => GeometryPreset::Naca4412,
-        "slotted-flap" => GeometryPreset::SlottedFlap,
-        "sc2-0714" | "supercritical-sc20714" => GeometryPreset::SupercriticalSc20714,
-        "e387" | "eppler-e387" => GeometryPreset::EpplerE387,
-        "fpv-wing" => GeometryPreset::FpvWing,
-        "cooling-duct" => GeometryPreset::CoolingDuct,
-        "printer-duct-5015" => GeometryPreset::PrinterDuct5015,
-        "server-chassis-2u" => GeometryPreset::ServerChassis2U,
-        "cylinder" => GeometryPreset::Cylinder,
-        "ahmed25" => GeometryPreset::Ahmed25,
-        "ahmed25-stilts" => GeometryPreset::Ahmed25Stilts,
-        "ahmed35-stilts" => GeometryPreset::Ahmed35Stilts,
-        "cube" => GeometryPreset::Cube,
-        "flat-plate" | "flat-plate90" => GeometryPreset::FlatPlate90,
-        _ => GeometryPreset::Sphere,
-    };
+    let preset = preset_from_web_value(name).unwrap_or(GeometryPreset::Sphere);
     push_event(WebCommand::SelectPreset(preset));
 }
 

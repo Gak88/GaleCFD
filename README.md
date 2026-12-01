@@ -5,7 +5,7 @@
   Free, open-source airflow &amp; cooling simulator — no manual meshing, no cloud queues, no CUDA lock-in.</p>
 
   <p>
-    <a href="https://github.com/Gak88/GaleCFD/releases"><img src="https://img.shields.io/badge/release-v1.0.1-2f81f7?style=flat-square" alt="Release v1.0.1" /></a>
+    <a href="https://github.com/Gak88/GaleCFD/releases"><img src="https://img.shields.io/badge/release-v1.0.2-2f81f7?style=flat-square" alt="Release v1.0.2" /></a>
     <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-3fb950?style=flat-square" alt="License MIT OR Apache-2.0" /></a>
     <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Windows%20%C2%B7%20macOS%20%C2%B7%20WebGPU-8957e5?style=flat-square" alt="Platforms" />
     <img src="https://img.shields.io/badge/stack-Rust%20%2B%20wgpu%20%2B%20WGSL-f0883e?style=flat-square" alt="Rust + wgpu" />
@@ -14,7 +14,7 @@
   <p>
     <strong><a href="https://gak88.github.io/GaleCFD/">Try Live in Browser (WebGPU)</a></strong>
     &nbsp;&bull;&nbsp;
-    <strong><a href="https://github.com/Gak88/GaleCFD/releases">Download v1.0.1</a></strong>
+    <strong><a href="https://github.com/Gak88/GaleCFD/releases">Download v1.0.2</a></strong>
     &nbsp;&bull;&nbsp;
     <a href="docs/INSTALL.md">Install Guide</a>
     &nbsp;&bull;&nbsp;
@@ -84,6 +84,7 @@
 - **Zero meshing headaches:** Automatic GPU/BVH signed-distance voxelization handles imperfect `.stl`, `.obj`, `.dxf`, and `.svg` geometry in milliseconds — no `snappyHexMesh` cleanup required.
 - **Runs on ANY modern GPU — even in your browser:** Built in pure Rust + `wgpu`, running natively on **NVIDIA, AMD, Intel, and Apple Silicon** via Vulkan, Metal, DirectX 12, or zero-install **WebGPU** in Chrome/Edge/Safari.
 - **Interactive 3D cockpit:** Adjust wind speed, angle of attack, fan PWM%, cross-section cutaway slices, streamlines, and 3D vortex cores live while watching drag, lift, or fan pressure converge.
+- **25-language interface (`🌐`):** Native Desktop GUI, WebGPU landing page, and `--lang <code>` CLI support across 25 languages with instant switching and compact CJK glyphs.
 - **Permissive open source (`MIT OR Apache-2.0`):** Use it freely at home, in universities, in open-source hardware projects, or inside commercial R&amp;D pipelines.
 
 | Simulator | License &amp; Cost | Setup / Meshing | GPU Support | Browser Mode | Best For |
@@ -109,11 +110,11 @@
   ```bash
   curl -fsSL https://raw.githubusercontent.com/Gak88/GaleCFD/main/packaging/install.sh | bash
   ```
-- **Ubuntu / Debian / Mint (`.deb`):** `sudo apt install ./galecfd_1.0.1_amd64.deb` ([Releases](https://github.com/Gak88/GaleCFD/releases))
-- **Fedora / openSUSE (`.rpm`):** `sudo dnf install ./galecfd-1.0.1-1.x86_64.rpm` ([Releases](https://github.com/Gak88/GaleCFD/releases))
+- **Ubuntu / Debian / Mint (`.deb`):** `sudo apt install ./galecfd_1.0.2_amd64.deb` ([Releases](https://github.com/Gak88/GaleCFD/releases))
+- **Fedora / openSUSE (`.rpm`):** `sudo dnf install ./galecfd-1.0.2-1.x86_64.rpm` ([Releases](https://github.com/Gak88/GaleCFD/releases))
 - **Arch / AppImage / Flatpak:** Manifests and portable bundles in [docs/INSTALL.md](docs/INSTALL.md).
-- **Windows 10/11:** Run `GaleCFD-1.0.1-x86_64.msi` or portable `.zip` from [Releases](https://github.com/Gak88/GaleCFD/releases).
-- **macOS (Apple Silicon &amp; Intel):** Open `GaleCFD-1.0.1-arm64.dmg` (or `x86_64.dmg`) and drag **GaleCFD.app** to Applications.
+- **Windows 10/11:** Run `GaleCFD-1.0.2-x86_64.msi` or portable `.zip` from [Releases](https://github.com/Gak88/GaleCFD/releases).
+- **macOS (Apple Silicon &amp; Intel):** Open `GaleCFD-1.0.2-arm64.dmg` (or `x86_64.dmg`) and drag **GaleCFD.app** to Applications.
 
 ### 2. Simulate Your Model in 3 Steps
 

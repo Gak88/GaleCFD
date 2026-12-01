@@ -5,7 +5,7 @@
   Бесплатный открытый симулятор обтекания и охлаждения — без ручного построения сеток, облачных очередей и привязки к CUDA.</p>
 
   <p>
-    <a href="https://github.com/Gak88/GaleCFD/releases"><img src="https://img.shields.io/badge/release-v1.0.1-2f81f7?style=flat-square" alt="Release v1.0.1" /></a>
+    <a href="https://github.com/Gak88/GaleCFD/releases"><img src="https://img.shields.io/badge/release-v1.0.2-2f81f7?style=flat-square" alt="Release v1.0.2" /></a>
     <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-3fb950?style=flat-square" alt="License MIT OR Apache-2.0" /></a>
     <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Windows%20%C2%B7%20macOS%20%C2%B7%20WebGPU-8957e5?style=flat-square" alt="Platforms" />
     <img src="https://img.shields.io/badge/stack-Rust%20%2B%20wgpu%20%2B%20WGSL-f0883e?style=flat-square" alt="Rust + wgpu" />
@@ -14,7 +14,7 @@
   <p>
     <strong><a href="https://gak88.github.io/GaleCFD/">Запустить в браузере (WebGPU)</a></strong>
     &nbsp;&bull;&nbsp;
-    <strong><a href="https://github.com/Gak88/GaleCFD/releases">Скачать v1.0.1</a></strong>
+    <strong><a href="https://github.com/Gak88/GaleCFD/releases">Скачать v1.0.2</a></strong>
     &nbsp;&bull;&nbsp;
     <a href="docs/INSTALL.md">Инструкция по установке</a>
     &nbsp;&bull;&nbsp;
@@ -84,6 +84,7 @@
 - **Никакой возни с сетками:** автоматическая GPU/BVH-вокселизация со знаковым расстоянием (SDF) за миллисекунды переваривает неидеальные `.stl`, `.obj`, `.dxf` и `.svg` — без настройки `snappyHexMesh`.
 - **Работает на ЛЮБОЙ современной видеокарте — и прямо в браузере:** написан на чистом Rust + `wgpu`, нативно работает на **NVIDIA, AMD, Intel и Apple Silicon** через Vulkan, Metal, DirectX 12 и без установки в браузере по **WebGPU**.
 - **Интерактивная панель управления в реальном времени:** меняйте скорость потока, угол атаки, обороты вентилятора (PWM %), секущие плоскости, линии тока и 3D-вихри прямо во время сходимости сил или давления.
+- **Интерфейс на 25 языках (`🌐`):** мгновенное переключение языка в десктопном GUI, браузере (WebGPU) и через CLI (`--lang <код>`), включая поддержку CJK-шрифтов.
 - **Открытая пермиссивная лицензия (`MIT OR Apache-2.0`):** используйте бесплатно дома, в вузах, в open-source железе и в коммерческих НИОКР.
 
 | Симулятор | Лицензия и цена | Подготовка / Сетка | Поддержка GPU | Режим в браузере | Для чего подходит лучше всего |
@@ -109,11 +110,11 @@
   ```bash
   curl -fsSL https://raw.githubusercontent.com/Gak88/GaleCFD/main/packaging/install.sh | bash
   ```
-- **Ubuntu / Debian / Mint (`.deb`):** `sudo apt install ./galecfd_1.0.1_amd64.deb` ([Релизы](https://github.com/Gak88/GaleCFD/releases))
-- **Fedora / openSUSE (`.rpm`):** `sudo dnf install ./galecfd-1.0.1-1.x86_64.rpm` ([Релизы](https://github.com/Gak88/GaleCFD/releases))
+- **Ubuntu / Debian / Mint (`.deb`):** `sudo apt install ./galecfd_1.0.2_amd64.deb` ([Релизы](https://github.com/Gak88/GaleCFD/releases))
+- **Fedora / openSUSE (`.rpm`):** `sudo dnf install ./galecfd-1.0.2-1.x86_64.rpm` ([Релизы](https://github.com/Gak88/GaleCFD/releases))
 - **Arch / AppImage / Flatpak:** пакеты и переносимые сборки описаны в [docs/INSTALL.md](docs/INSTALL.md).
-- **Windows 10/11:** запустите установщик `GaleCFD-1.0.1-x86_64.msi` или портативный `.zip` со страницы [Релизов](https://github.com/Gak88/GaleCFD/releases).
-- **macOS (Apple Silicon и Intel):** откройте `GaleCFD-1.0.1-arm64.dmg` (или `x86_64.dmg`) и перетащите **GaleCFD.app** в «Программы».
+- **Windows 10/11:** запустите установщик `GaleCFD-1.0.2-x86_64.msi` или портативный `.zip` со страницы [Релизов](https://github.com/Gak88/GaleCFD/releases).
+- **macOS (Apple Silicon и Intel):** откройте `GaleCFD-1.0.2-arm64.dmg` (или `x86_64.dmg`) и перетащите **GaleCFD.app** в «Программы».
 
 ### 2. Расчёт вашей модели в 3 шага
 

@@ -408,6 +408,10 @@ pub struct CliArgs {
     #[arg(long, value_enum, default_value_t = TurbulenceCli::Auto)]
     pub turbulence: TurbulenceCli,
 
+    /// GUI interface language override (e.g. en, ru, zh-CN, de, ja)
+    #[arg(long)]
+    pub lang: Option<String>,
+
     /// Directory to record an image sequence (`frame_XXXX.png`) during 3D simulation
     #[arg(long)]
     pub record_dir: Option<PathBuf>,
@@ -589,6 +593,15 @@ pub fn validate_cli_args(args: &CliArgs) -> Result<()> {
             "--frame-height must be within [90, 2160], got {}",
             args.frame_height
         );
+    }
+    if let Some(raw_lang) = &args.lang {
+        if crate::i18n::Lang::from_locale_str(raw_lang).is_none() {
+            let supported: Vec<&str> = crate::i18n::Lang::ALL.iter().map(|l| l.code()).collect();
+            bail!(
+                "Unsupported --lang `{raw_lang}`. Supported: {}",
+                supported.join(", ")
+            );
+        }
     }
     Ok(())
 }
@@ -1851,6 +1864,32 @@ mod tests {
 
         let rec_dir_only = CliArgs::parse_from(["galecfd", "--record-dir", "frames"]);
         assert!(rec_dir_only.is_headless());
+
+        for valid_lang in ["ru", "zh-CN", "zh-Hant-TW", "de", "nb-NO", "vi"] {
+            let args = CliArgs::parse_from(["galecfd", "--lang", valid_lang]);
+            assert!(
+                !args.is_headless(),
+                "--lang {valid_lang} must keep GUI mode"
+            );
+            assert!(
+                validate_cli_args(&args).is_ok(),
+                "--lang {valid_lang} must validate"
+            );
+        }
+        let bad_lang = CliArgs::parse_from(["galecfd", "--lang", "xx-INVALID"]);
+        assert!(validate_cli_args(&bad_lang).is_err());
+
+        // CSV headers must stay invariant and English regardless of UI locale.
+        let pid = std::process::id();
+        let csv_path = std::env::temp_dir().join(format!("galecfd_csv_i18n_{pid}.csv"));
+        write_telemetry_csv(&csv_path, &[ForceSample::default()]).expect("write csv");
+        let csv_text = std::fs::read_to_string(&csv_path).expect("read csv");
+        let _ = std::fs::remove_file(&csv_path);
+        assert!(csv_text.starts_with(
+            "step,time_s,cd,cl,cs_side,l_over_d,drag_n,lift_n,side_n,mass_drift_pct\n"
+        ));
+        assert!(crate::internal::format_internal_telemetry_csv(&[])
+            .starts_with("step,flow_cfm,flow_m3h,flow_lpm,flow_pct_qmax,delta_p_pa,delta_p_mmh2o"));
     }
 
     #[test]

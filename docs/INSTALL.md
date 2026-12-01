@@ -1,4 +1,4 @@
-# Installing GaleCFD v1.0.1
+# Installing GaleCFD v1.0.2
 
 GaleCFD runs on **Linux, Windows, macOS, and modern WebGPU browsers**, with native Vulkan, Metal, DirectX 12, and WebGPU GPU acceleration.
 
@@ -22,9 +22,9 @@ trunk serve --release
 
 ## 2. Ubuntu / Debian / Linux Mint / Pop!_OS (`.deb`)
 
-Download `galecfd_1.0.1_amd64.deb` from the [Releases](https://github.com/Gak88/GaleCFD/releases) page, then install:
+Download `galecfd_1.0.2_amd64.deb` from the [Releases](https://github.com/Gak88/GaleCFD/releases) page, then install:
 ```bash
-sudo apt install ./galecfd_1.0.1_amd64.deb
+sudo apt install ./galecfd_1.0.2_amd64.deb
 ```
 Launch from your application menu (**GaleCFD**) or terminal (`galecfd`).
 
@@ -32,13 +32,13 @@ Launch from your application menu (**GaleCFD**) or terminal (`galecfd`).
 
 ## 3. Fedora / openSUSE / RHEL (`.rpm`)
 
-Download `galecfd-1.0.1-1.x86_64.rpm` from [Releases](https://github.com/Gak88/GaleCFD/releases):
+Download `galecfd-1.0.2-1.x86_64.rpm` from [Releases](https://github.com/Gak88/GaleCFD/releases):
 ```bash
 # Fedora / RHEL
-sudo dnf install ./galecfd-1.0.1-1.x86_64.rpm
+sudo dnf install ./galecfd-1.0.2-1.x86_64.rpm
 
 # openSUSE
-sudo zypper install ./galecfd-1.0.1-1.x86_64.rpm
+sudo zypper install ./galecfd-1.0.2-1.x86_64.rpm
 ```
 
 ---
@@ -66,13 +66,13 @@ curl -fsSL https://raw.githubusercontent.com/Gak88/GaleCFD/main/packaging/instal
 ```
 Or install from a local release tarball:
 ```bash
-./packaging/install.sh galecfd-1.0.1-x86_64-linux.tar.gz
+./packaging/install.sh galecfd-1.0.2-x86_64-linux.tar.gz
 ```
 
 ### Universal Portable `.AppImage`
 ```bash
-chmod +x GaleCFD-1.0.1-x86_64.AppImage
-./GaleCFD-1.0.1-x86_64.AppImage
+chmod +x GaleCFD-1.0.2-x86_64.AppImage
+./GaleCFD-1.0.2-x86_64.AppImage
 ```
 
 ### Flatpak Manifest
@@ -91,15 +91,15 @@ flatpak run org.galecfd.GaleCFD
 
 ## 6. Windows 10 / 11 (`.msi`, Winget, `.zip`)
 
-- **Installer (`.msi`):** Download `GaleCFD-1.0.1-x86_64.msi` from [Releases](https://github.com/Gak88/GaleCFD/releases) and double-click to install to `Program Files\GaleCFD` with Start Menu shortcut & `PATH` registration.
+- **Installer (`.msi`):** Download `GaleCFD-1.0.2-x86_64.msi` from [Releases](https://github.com/Gak88/GaleCFD/releases) and double-click to install to `Program Files\GaleCFD` with Start Menu shortcut & `PATH` registration.
 - **Winget manifest:** [`packaging/windows/winget.yaml`](../packaging/windows/winget.yaml) (`winget install GaleCFD.GaleCFD`).
-- **Portable `.zip`:** Extract `galecfd-1.0.1-x86_64-windows.zip` anywhere and run `galecfd.exe`. Requires an up-to-date Vulkan or DirectX 12 GPU driver.
+- **Portable `.zip`:** Extract `galecfd-1.0.2-x86_64-windows.zip` anywhere and run `galecfd.exe`. Requires an up-to-date Vulkan or DirectX 12 GPU driver.
 
 ---
 
 ## 7. macOS (Apple Silicon & Intel `.dmg`, Homebrew)
 
-- **Disk Image (`.dmg`):** Download `GaleCFD-1.0.1-arm64.dmg` (Apple Silicon) or `GaleCFD-1.0.1-x86_64.dmg` (Intel), open it, and drag **GaleCFD.app** into **Applications** (Metal GPU backend enabled automatically).
+- **Disk Image (`.dmg`):** Download `GaleCFD-1.0.2-arm64.dmg` (Apple Silicon) or `GaleCFD-1.0.2-x86_64.dmg` (Intel), open it, and drag **GaleCFD.app** into **Applications** (Metal GPU backend enabled automatically).
 - **Homebrew Cask:** [`packaging/homebrew/galecfd.rb`](../packaging/homebrew/galecfd.rb):
   ```bash
   brew install --cask packaging/homebrew/galecfd.rb
