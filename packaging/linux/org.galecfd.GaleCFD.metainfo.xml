@@ -28,6 +28,16 @@
   <url type="bugtracker">https://github.com/Gak88/GaleCFD/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.0.1" date="2026-12-01">
+      <description>
+        <p>
+          Patch release v1.0.1 adding automatic diagnostic logs (Save Log, galecfd.log, crash-*.log),
+          built-in streaming GIF export and headless CLI recording (--record-gif / --record-dir),
+          mouse-wheel and trackpad pinch zoom, clean Wayland shutdown handling, and WebGPU browser
+          initialization improvements.
+        </p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-01">
       <description>
         <p>

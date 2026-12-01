@@ -12,6 +12,8 @@ pub mod wireframe;
 
 pub use camera::OrbitCamera;
 pub use mesh_vis::{MeshDrawConfig, MeshRenderer, MeshSurfaceMode};
+#[cfg(not(target_arch = "wasm32"))]
+pub use offscreen::GifRecorder;
 pub use offscreen::{save_rgba_png, OffscreenTarget, RenderError};
 pub use particles::{EmitterMode, ParticleColorMode, ParticleRenderer, ParticleSettings};
 pub use q_criterion::{QCriterionColorMode, QCriterionRenderer, QCriterionSettings};

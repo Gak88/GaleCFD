@@ -5,7 +5,7 @@
   Free, open-source airflow &amp; cooling simulator — no manual meshing, no cloud queues, no CUDA lock-in.</p>
 
   <p>
-    <a href="https://github.com/Gak88/GaleCFD/releases"><img src="https://img.shields.io/badge/release-v1.0.0-2f81f7?style=flat-square" alt="Release v1.0.0" /></a>
+    <a href="https://github.com/Gak88/GaleCFD/releases"><img src="https://img.shields.io/badge/release-v1.0.1-2f81f7?style=flat-square" alt="Release v1.0.1" /></a>
     <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-3fb950?style=flat-square" alt="License MIT OR Apache-2.0" /></a>
     <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Windows%20%C2%B7%20macOS%20%C2%B7%20WebGPU-8957e5?style=flat-square" alt="Platforms" />
     <img src="https://img.shields.io/badge/stack-Rust%20%2B%20wgpu%20%2B%20WGSL-f0883e?style=flat-square" alt="Rust + wgpu" />
@@ -14,7 +14,7 @@
   <p>
     <strong><a href="https://gak88.github.io/GaleCFD/">Try Live in Browser (WebGPU)</a></strong>
     &nbsp;&bull;&nbsp;
-    <strong><a href="https://github.com/Gak88/GaleCFD/releases">Download v1.0.0</a></strong>
+    <strong><a href="https://github.com/Gak88/GaleCFD/releases">Download v1.0.1</a></strong>
     &nbsp;&bull;&nbsp;
     <a href="docs/INSTALL.md">Install Guide</a>
     &nbsp;&bull;&nbsp;
@@ -23,9 +23,9 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/hero_naca0012_showcase.png" alt="GaleCFD wing surface pressure, streamlines, and 3D wingtip vortices" width="100%" />
+  <img src="docs/images/slotted_flap_high.gif" alt="GaleCFD live 9.83M-cell GPU airflow over a multi-element slotted flap with streamlines and vortex cores" width="100%" />
   <br />
-  <em>Live 3D GPU airflow: surface pressure map (red = high pressure, blue = suction), airflow streamlines, and 3D vortex cores.</em>
+  <em>Live 9.83M-cell GPU airflow over a multi-element slotted flap: real-time streamlines, 3D Q-criterion vortex cores, and live Cl / Cd / L/D telemetry.</em>
 </p>
 
 ---
@@ -47,7 +47,7 @@
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="docs/images/audit_slotted_flap.png" alt="Multi-element high-lift airfoil simulation" width="100%" /><br />
+      <img src="docs/images/hero_naca0012_showcase.png" alt="NACA 0012 wing surface pressure, streamlines, and 3D wingtip vortices" width="100%" /><br />
       <strong>Wings, Drones &amp; High-Lift Aero</strong><br />
       Inspect lift, drag, L/D ratio, stall behavior, and wingtip vortices across angles of attack — from FPV flying wings to slotted flaps.
     </td>
@@ -98,15 +98,16 @@
 ### 1. Install in 10 Seconds ([full instructions for all OS](docs/INSTALL.md))
 
 - **Browser (no install):** Open **[https://gak88.github.io/GaleCFD/](https://gak88.github.io/GaleCFD/)** in Chrome/Edge 113+ or Safari 17.4+.
+  - **Linux (Chrome / Chromium / Brave / Edge):** hardware WebGPU is disabled by default on Linux — copy and open `chrome://flags/#enable-unsafe-webgpu` in the address bar (`edge://flags/#enable-unsafe-webgpu` in Edge, `brave://flags/#enable-unsafe-webgpu` in Brave), set it to **Enabled**, click **Relaunch**, and reopen **[https://gak88.github.io/GaleCFD/](https://gak88.github.io/GaleCFD/)**.
 - **Linux (one-line, rootless `~/.local`):**
   ```bash
   curl -fsSL https://raw.githubusercontent.com/Gak88/GaleCFD/main/packaging/install.sh | bash
   ```
-- **Ubuntu / Debian / Mint (`.deb`):** `sudo apt install ./galecfd_1.0.0_amd64.deb` ([Releases](https://github.com/Gak88/GaleCFD/releases))
-- **Fedora / openSUSE (`.rpm`):** `sudo dnf install ./galecfd-1.0.0-1.x86_64.rpm` ([Releases](https://github.com/Gak88/GaleCFD/releases))
+- **Ubuntu / Debian / Mint (`.deb`):** `sudo apt install ./galecfd_1.0.1_amd64.deb` ([Releases](https://github.com/Gak88/GaleCFD/releases))
+- **Fedora / openSUSE (`.rpm`):** `sudo dnf install ./galecfd-1.0.1-1.x86_64.rpm` ([Releases](https://github.com/Gak88/GaleCFD/releases))
 - **Arch / AppImage / Flatpak:** Manifests and portable bundles in [docs/INSTALL.md](docs/INSTALL.md).
-- **Windows 10/11:** Run `GaleCFD-1.0.0-x86_64.msi` or portable `.zip` from [Releases](https://github.com/Gak88/GaleCFD/releases).
-- **macOS (Apple Silicon &amp; Intel):** Open `GaleCFD-1.0.0-arm64.dmg` (or `x86_64.dmg`) and drag **GaleCFD.app** to Applications.
+- **Windows 10/11:** Run `GaleCFD-1.0.1-x86_64.msi` or portable `.zip` from [Releases](https://github.com/Gak88/GaleCFD/releases).
+- **macOS (Apple Silicon &amp; Intel):** Open `GaleCFD-1.0.1-arm64.dmg` (or `x86_64.dmg`) and drag **GaleCFD.app** to Applications.
 
 ### 2. Simulate Your Model in 3 Steps
 
@@ -114,7 +115,7 @@
 2. **Pick your airflow setup:**
    - **External Tunnel:** Adjust **Angle of Attack**, **Wind Speed**, **`Moving Belt`** ground for cars, **`Nested 2:1 Refinement`**, and turbulence (`WALE` / `Slip WMLES`).
    - **Internal / Fan:** Switch to **`Internal / Fan`**, select your cooler (`5015`, `WS7040`, `120×25`, `80×38`, NAS, or **`Custom`** `CFM` / `Pa`), set `PWM %`, and watch the live **$P\text{–}Q$ curve** settle onto the real duct resistance.
-3. **Inspect &amp; export:** Toggle surface pressure $C_p$, 200k animated streamlines, X/Y/Z cutaway slices, and 3D Q-criterion vortex cores, then click **`Export CSV`** or **`Snapshot PNG`**.
+3. **Inspect &amp; export:** Toggle surface pressure $C_p$, 200k animated streamlines, X/Y/Z cutaway slices, and 3D Q-criterion vortex cores, then click **`Export CSV`**, **`Snapshot PNG`**, or **`Record GIF`**.
 
 ### Controls
 
@@ -140,6 +141,9 @@ galecfd --svg assets/duct_section.svg --extrude 0.08 --steps 2000 --screenshot d
 
 # Internal 5015 printer duct cooling fan simulation
 galecfd --preset printer-duct-5015 --mode internal --fan 5015 --fan-pwm 100 --steps 4500 --screenshot fan5015.png
+
+# Record an animated GIF or PNG frame sequence during headless 3D simulation
+galecfd --preset slotted-flap --aoa 4 --steps 3600 --frame-every 36 --record-gif wake.gif --record-dir frames
 
 # Built-in scientific validation, extended physics audit & GPU bandwidth benchmarks
 galecfd --validate

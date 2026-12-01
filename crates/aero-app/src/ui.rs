@@ -12,12 +12,12 @@ use aero_geo::{
     load_mesh_bytes, load_vector2d_bytes, map_mesh_to_nested_level, voxelize_mesh,
     voxelize_transformed_mesh, GeometryPreset, Mesh, TransformConfig, Vector2D, VoxelGrid,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use aero_render::OffscreenTarget;
 use aero_render::{
     Colormap, EmitterMode, MeshSurfaceMode, OrbitCamera, ParticleColorMode, QCriterionColorMode,
     RenderTarget, SceneOptions, SceneRenderer, SliceScalarMode, Vis2dMode, Vis2dRenderer,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use aero_render::{GifRecorder, OffscreenTarget};
 use anyhow::Result;
 use egui_plot::{Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points};
 use glam::Vec3;
@@ -25,6 +25,8 @@ use std::collections::VecDeque;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use web_time::Duration;
 use web_time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use winit::application::ApplicationHandler;
@@ -295,6 +297,46 @@ pub(crate) fn build_auto_nested_patch(
     (spec, fine_voxel)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+struct GifCaptureSession {
+    recorder: GifRecorder,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    readback: wgpu::Buffer,
+    width: u32,
+    height: u32,
+    padded_row: u32,
+    last_capture: Option<Instant>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn unpack_surface_rgba(
+    padded: &[u8],
+    width: u32,
+    height: u32,
+    padded_row: u32,
+    format: wgpu::TextureFormat,
+) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    let is_bgra = matches!(
+        format,
+        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+    );
+    let row_bytes = (width * 4) as usize;
+    let stride = padded_row as usize;
+    for y in 0..height as usize {
+        let row = &padded[y * stride..y * stride + row_bytes];
+        if is_bgra {
+            for px in row.as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+        } else {
+            rgba.extend_from_slice(row);
+        }
+    }
+    rgba
+}
+
 pub(crate) struct RenderState {
     // Drop `egui_winit` (smithay-clipboard) and render/solver resources before `surface`, `gpu`, and `window`.
     egui_winit: egui_winit::State,
@@ -358,9 +400,8 @@ pub(crate) struct RenderState {
     all_telemetry: Vec<ForceSample>,
     internal_history: VecDeque<InternalFlowTelemetry>,
     all_internal_telemetry: Vec<InternalFlowTelemetry>,
-    recording_frames: bool,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    recorded_frame_idx: u32,
+    #[cfg(not(target_arch = "wasm32"))]
+    gif_capture: Option<GifCaptureSession>,
     frame_counter: u64,
 
     paused: bool,
@@ -541,8 +582,8 @@ impl RenderState {
             all_telemetry: Vec::new(),
             internal_history: VecDeque::with_capacity(400),
             all_internal_telemetry: Vec::new(),
-            recording_frames: false,
-            recorded_frame_idx: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            gif_capture: None,
             frame_counter: 0,
             paused: false,
             steps_per_frame_3d: 4,
@@ -979,14 +1020,6 @@ impl RenderState {
     #[cfg(not(target_arch = "wasm32"))]
     fn save_clean_snapshot(&mut self, path: &std::path::Path) {
         let target = OffscreenTarget::new(&self.gpu.device, 1600, 900);
-        let mut scene_copy = SceneRenderer::new(
-            &self.gpu.device,
-            target.color_format,
-            target.width,
-            target.height,
-            0,
-        );
-        // Render straight through our live scene renderer by temporarily swapping depth? Wait: SceneRenderer creates depth matched to width/height:
         self.scene
             .ensure_size(&self.gpu.device, target.width, target.height);
         let mut encoder = self
@@ -995,8 +1028,6 @@ impl RenderState {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("clean-snapshot"),
             });
-        // Note: OffscreenTarget has Rgba8Unorm, whereas interactive SceneRenderer pipeline was created for surface format;
-        // if target format matches self.config.format, render directly; else copy surface frame or use matching format!
         if self.config.format == target.color_format {
             self.scene.render(
                 &self.gpu.queue,
@@ -1075,31 +1106,175 @@ impl RenderState {
                 .gpu
                 .read_buffer_blocking::<u8>(&readback, (padded_row * target.height) as usize)
             {
-                let mut rgba = Vec::with_capacity((target.width * target.height * 4) as usize);
-                let is_bgra = matches!(
+                let rgba = unpack_surface_rgba(
+                    &padded,
+                    target.width,
+                    target.height,
+                    padded_row,
                     self.config.format,
-                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
                 );
-                for y in 0..target.height as usize {
-                    let row = &padded[y * padded_row as usize
-                        ..y * padded_row as usize + target.width as usize * 4];
-                    if is_bgra {
-                        for px in row.as_chunks::<4>().0 {
-                            rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
-                        }
-                    } else {
-                        rgba.extend_from_slice(row);
-                    }
-                }
                 match aero_render::save_rgba_png(path, target.width, target.height, &rgba) {
                     Ok(()) => self.status_banner = Some(format!("Saved {}", path.display())),
                     Err(e) => self.error_banner = Some(format!("Snapshot failed: {e}")),
                 }
             }
         }
-        let _ = &mut scene_copy;
         self.scene
             .ensure_size(&self.gpu.device, self.config.width, self.config.height);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_gif_capture(&mut self, mut path: PathBuf) {
+        if path.extension().is_none() {
+            path.set_extension("gif");
+        }
+        let width = 800u32;
+        let height = 450u32;
+        let recorder = match GifRecorder::create(&path, width, height, 15) {
+            Ok(rec) => rec,
+            Err(e) => {
+                self.error_banner = Some(format!("GIF start failed: {e}"));
+                return;
+            }
+        };
+        let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("gif-capture-tex"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_row = (width * 4).div_ceil(align) * align;
+        let readback = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gif-capture-readback"),
+            size: u64::from(padded_row) * u64::from(height),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.status_banner = Some(format!("Recording GIF -> {}", path.display()));
+        self.gif_capture = Some(GifCaptureSession {
+            recorder,
+            texture,
+            view,
+            readback,
+            width,
+            height,
+            padded_row,
+            last_capture: None,
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn stop_gif_capture(&mut self) {
+        if let Some(cap) = self.gif_capture.take() {
+            match cap.recorder.finish() {
+                Ok((path, frames)) => {
+                    self.status_banner =
+                        Some(format!("Saved GIF ({frames} frames): {}", path.display()));
+                }
+                Err(e) => {
+                    self.error_banner = Some(format!("GIF save failed: {e}"));
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn capture_gif_frame_if_due(&mut self) {
+        let Some(cap) = &self.gif_capture else {
+            return;
+        };
+        if cap
+            .last_capture
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(66))
+        {
+            return;
+        }
+        let Some(mut cap) = self.gif_capture.take() else {
+            return;
+        };
+
+        self.scene
+            .ensure_size(&self.gpu.device, cap.width, cap.height);
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("gif-capture"),
+            });
+        self.scene.render(
+            &self.gpu.queue,
+            &mut encoder,
+            RenderTarget {
+                view: &cap.view,
+                viewport: None,
+            },
+            self.backend.active_solver(self.nested_view_fine),
+            &self.camera,
+            &self.scene_opts,
+        );
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &cap.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &cap.readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(cap.padded_row),
+                    rows_per_image: Some(cap.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: cap.width,
+                height: cap.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.gpu.queue.submit(Some(encoder.finish()));
+
+        let readback_res = self
+            .gpu
+            .read_buffer_blocking::<u8>(&cap.readback, (cap.padded_row * cap.height) as usize);
+        self.scene
+            .ensure_size(&self.gpu.device, self.config.width, self.config.height);
+
+        let capture_res = match readback_res {
+            Ok(padded) => {
+                let mut rgba = unpack_surface_rgba(
+                    &padded,
+                    cap.width,
+                    cap.height,
+                    cap.padded_row,
+                    self.config.format,
+                );
+                cap.recorder.push_rgba_frame(&mut rgba)
+            }
+            Err(e) => Err(aero_render::RenderError::Gpu(e)),
+        };
+
+        match capture_res {
+            Ok(()) => {
+                cap.last_capture = Some(Instant::now());
+                self.gif_capture = Some(cap);
+            }
+            Err(e) => {
+                let _ = cap.recorder.finish();
+                self.error_banner = Some(format!("GIF frame capture failed: {e}"));
+            }
+        }
     }
 
     pub(crate) fn resize_pub(&mut self, width: u32, height: u32) {
@@ -1197,6 +1372,8 @@ impl RenderState {
         let mut open_file_clicked = false;
         let mut export_csv_clicked = false;
         let mut save_png_clicked = false;
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut, unused_variables))]
+        let mut toggle_gif_clicked = false;
         let mut save_log_clicked = false;
         let mut viewport_rect = egui::Rect::NOTHING;
 
@@ -2045,13 +2222,16 @@ impl RenderState {
                                     if ui.button("Snapshot PNG").clicked() {
                                         save_png_clicked = true;
                                     }
-                                    let rec_lbl = if self.recording_frames {
-                                        "Stop Rec"
-                                    } else {
-                                        "Record"
-                                    };
-                                    if ui.button(rec_lbl).clicked() {
-                                        self.recording_frames = !self.recording_frames;
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    {
+                                        let rec_lbl = if let Some(cap) = &self.gif_capture {
+                                            format!("Stop GIF ({})", cap.recorder.frame_count())
+                                        } else {
+                                            "Record GIF".to_string()
+                                        };
+                                        if ui.button(rec_lbl).clicked() {
+                                            toggle_gif_clicked = true;
+                                        }
                                     }
                                 });
                                 ui.horizontal(|ui| {
@@ -2318,11 +2498,23 @@ impl RenderState {
                     self.status_banner = Some(format!("Live log: {}", auto_path.display()));
                 }
             }
-            if self.recording_frames && self.app_mode == AppMode::Tunnel3D {
-                self.recorded_frame_idx += 1;
-                let frame_path =
-                    PathBuf::from(format!("frames/frame_{:06}.png", self.recorded_frame_idx));
-                self.save_clean_snapshot(&frame_path);
+            if toggle_gif_clicked {
+                if self.gif_capture.is_some() {
+                    self.stop_gif_capture();
+                } else if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("galecfd_flow.gif")
+                    .add_filter("Animated GIF", &["gif"])
+                    .save_file()
+                {
+                    self.start_gif_capture(path);
+                }
+            }
+            if self.gif_capture.is_some() {
+                if self.app_mode == AppMode::Tunnel3D {
+                    self.capture_gif_frame_if_due();
+                } else {
+                    self.stop_gif_capture();
+                }
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -2344,7 +2536,6 @@ impl RenderState {
                     report,
                 );
             }
-            let _ = self.recording_frames;
         }
 
         if let Some(p) = selected_preset {

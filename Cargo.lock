@@ -26,7 +26,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aero-app"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aero-core",
  "aero-geo",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "aero-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytemuck",
  "log",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "aero-geo"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytemuck",
  "glam",
@@ -78,11 +78,12 @@ dependencies = [
 
 [[package]]
 name = "aero-render"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aero-core",
  "aero-geo",
  "bytemuck",
+ "gif",
  "glam",
  "png 0.17.16",
  "thiserror 2.0.21",
@@ -664,6 +665,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1235,6 +1242,16 @@ dependencies = [
  "libc",
  "r-efi 6.0.0",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
 ]
 
 [[package]]

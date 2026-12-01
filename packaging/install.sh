@@ -50,7 +50,7 @@ else
     VERSION="${RESOLVED_URL##*/}"
     VERSION="${VERSION#v}"
     if [[ -z "${VERSION}" || "${VERSION}" == "latest" ]]; then
-      VERSION="1.0.0"
+      VERSION="1.0.1"
     fi
   fi
   CLEAN_VER="${VERSION#v}"

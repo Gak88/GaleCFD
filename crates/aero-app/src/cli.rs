@@ -9,9 +9,10 @@ use aero_geo::{
     load_mesh_file, load_vector2d_file, voxelize_mesh, GeometryPreset, Mesh, TransformConfig,
 };
 use aero_render::{
-    Colormap, EmitterMode, MeshSurfaceMode, OffscreenTarget, OrbitCamera, ParticleColorMode,
-    ParticleSettings, QCriterionColorMode, QCriterionSettings, RenderTarget, SceneOptions,
-    SceneRenderer, SliceScalarMode, SliceSettings, Vis2dMode, Vis2dRenderer,
+    save_rgba_png, Colormap, EmitterMode, GifRecorder, MeshSurfaceMode, OffscreenTarget,
+    OrbitCamera, ParticleColorMode, ParticleSettings, QCriterionColorMode, QCriterionSettings,
+    RenderTarget, SceneOptions, SceneRenderer, SliceScalarMode, SliceSettings, Vis2dMode,
+    Vis2dRenderer,
 };
 use anyhow::{bail, Result};
 use clap::{Parser, ValueEnum};
@@ -406,6 +407,30 @@ pub struct CliArgs {
     /// Turbulence model override
     #[arg(long, value_enum, default_value_t = TurbulenceCli::Auto)]
     pub turbulence: TurbulenceCli,
+
+    /// Directory to record an image sequence (`frame_XXXX.png`) during 3D simulation
+    #[arg(long)]
+    pub record_dir: Option<PathBuf>,
+
+    /// Output animated GIF path recorded during 3D simulation
+    #[arg(long)]
+    pub record_gif: Option<PathBuf>,
+
+    /// Simulation steps between recorded frames (with `--record-dir` / `--record-gif`)
+    #[arg(long, default_value_t = 36)]
+    pub frame_every: u32,
+
+    /// Playback FPS for `--record-gif` (`1..=50`)
+    #[arg(long, default_value_t = 15)]
+    pub frame_fps: u32,
+
+    /// Recorded frame width in pixels (with `--record-dir` / `--record-gif`)
+    #[arg(long, default_value_t = 960)]
+    pub frame_width: u32,
+
+    /// Recorded frame height in pixels (with `--record-dir` / `--record-gif`)
+    #[arg(long, default_value_t = 540)]
+    pub frame_height: u32,
 }
 
 impl CliArgs {
@@ -426,6 +451,8 @@ impl CliArgs {
             || self.demo_2d
             || self.export_assets
             || self.screenshot.is_some()
+            || self.record_dir.is_some()
+            || self.record_gif.is_some()
             || self.csv.is_some()
             || self.has_custom_geometry()
             || self.mode_2d
@@ -545,6 +572,24 @@ pub fn validate_cli_args(args: &CliArgs) -> Result<()> {
     if args.mode_2d && (args.stl.is_some() || args.obj.is_some()) {
         bail!("--2d mode supports the default cylinder or --dxf / --svg, not --stl / --obj");
     }
+    if args.frame_every == 0 {
+        bail!("--frame-every must be >= 1, got {}", args.frame_every);
+    }
+    if !(1..=50).contains(&args.frame_fps) {
+        bail!("--frame-fps must be within [1, 50], got {}", args.frame_fps);
+    }
+    if !(160..=3840).contains(&args.frame_width) {
+        bail!(
+            "--frame-width must be within [160, 3840], got {}",
+            args.frame_width
+        );
+    }
+    if !(90..=2160).contains(&args.frame_height) {
+        bail!(
+            "--frame-height must be within [90, 2160], got {}",
+            args.frame_height
+        );
+    }
     Ok(())
 }
 
@@ -571,7 +616,12 @@ pub fn run_cli(args: CliArgs) -> Result<()> {
         let dir = PathBuf::from("assets");
         export_sample_assets(&dir)?;
         println!("Exported sample STL assets to {}", dir.display());
-        if !args.demo_2d && args.screenshot.is_none() && args.csv.is_none() {
+        if !args.demo_2d
+            && args.screenshot.is_none()
+            && args.record_dir.is_none()
+            && args.record_gif.is_none()
+            && args.csv.is_none()
+        {
             return Ok(());
         }
     }
@@ -717,33 +767,13 @@ struct ScreenshotInternalHints {
     default_y_slice: Option<f32>,
 }
 
-fn render_headless_screenshot(
+fn build_headless_scene_setup(
     args: &CliArgs,
-    gpu: &GpuContext,
     solver: &Lbm3dSolver,
-    mesh: &Mesh,
     is_ground_vehicle: bool,
     hints: ScreenshotInternalHints,
-    path: &Path,
-) -> Result<()> {
+) -> (OrbitCamera, SceneOptions) {
     let cfg = solver.config();
-    let width = 1600;
-    let height = 900;
-    let target = OffscreenTarget::new(&gpu.device, width, height);
-    let particle_count = if (cfg.nx * cfg.ny * cfg.nz) <= 600_000 {
-        64_000
-    } else {
-        200_000
-    };
-    let mut scene = SceneRenderer::new(
-        &gpu.device,
-        target.color_format,
-        width,
-        height,
-        particle_count,
-    );
-    scene.bind_scene(&gpu.device, &gpu.queue, solver, mesh);
-
     let camera = match args.camera {
         CameraCli::Iso if matches!(hints.preset, Some(GeometryPreset::PrinterDuct5015)) => {
             OrbitCamera {
@@ -855,37 +885,205 @@ fn render_headless_screenshot(
             color_mode: QCriterionColorMode::StreamwiseVorticity,
         },
     };
+    (camera, options)
+}
 
-    if args.streamlines {
-        let mut adv_enc = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("advect-streamlines"),
-            });
-        scene.advect_particles(&gpu.queue, &mut adv_enc, solver, &options, 200);
-        gpu.queue.submit(Some(adv_enc.finish()));
+struct HeadlessRecorder {
+    dir: Option<PathBuf>,
+    gif: Option<GifRecorder>,
+    target: OffscreenTarget,
+    scene: SceneRenderer,
+    camera: OrbitCamera,
+    options: SceneOptions,
+    frame_idx: u32,
+}
+
+impl HeadlessRecorder {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        args: &CliArgs,
+        gpu: &GpuContext,
+        solver: &Lbm3dSolver,
+        mesh: &Mesh,
+        is_ground_vehicle: bool,
+        hints: ScreenshotInternalHints,
+        width: u32,
+        height: u32,
+        dir: Option<&Path>,
+        gif_path: Option<&Path>,
+        gif_fps: u32,
+    ) -> Result<Self> {
+        if let Some(d) = dir {
+            std::fs::create_dir_all(d)?;
+        }
+        let gif = match gif_path {
+            Some(path) => Some(GifRecorder::create(path, width, height, gif_fps)?),
+            None => None,
+        };
+        let cfg = solver.config();
+        let target = OffscreenTarget::new(&gpu.device, width, height);
+        let particle_count = if (cfg.nx * cfg.ny * cfg.nz) <= 600_000 {
+            64_000
+        } else {
+            200_000
+        };
+        let mut scene = SceneRenderer::new(
+            &gpu.device,
+            target.color_format,
+            width,
+            height,
+            particle_count,
+        );
+        scene.bind_scene(&gpu.device, &gpu.queue, solver, mesh);
+        let (camera, options) = build_headless_scene_setup(args, solver, is_ground_vehicle, hints);
+        Ok(Self {
+            dir: dir.map(Path::to_path_buf),
+            gif,
+            target,
+            scene,
+            camera,
+            options,
+            frame_idx: 0,
+        })
     }
 
-    let mut encoder = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("screenshot-3d"),
-        });
-    scene.render(
-        &gpu.queue,
-        &mut encoder,
-        RenderTarget {
-            view: &target.color_view,
-            viewport: None,
-        },
+    fn render_rgba(
+        &mut self,
+        gpu: &GpuContext,
+        solver: &Lbm3dSolver,
+        particle_substeps: u32,
+    ) -> Result<Vec<u8>> {
+        if self.options.particles.enabled && particle_substeps > 0 {
+            let mut adv_enc = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("advect-streamlines"),
+                });
+            self.scene.advect_particles(
+                &gpu.queue,
+                &mut adv_enc,
+                solver,
+                &self.options,
+                particle_substeps,
+            );
+            gpu.queue.submit(Some(adv_enc.finish()));
+        }
+
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("screenshot-3d"),
+            });
+        self.scene.render(
+            &gpu.queue,
+            &mut encoder,
+            RenderTarget {
+                view: &self.target.color_view,
+                viewport: None,
+            },
+            solver,
+            &self.camera,
+            &self.options,
+        );
+        gpu.queue.submit(Some(encoder.finish()));
+        Ok(self.target.read_rgba_blocking(gpu)?)
+    }
+
+    fn render_to_path(
+        &mut self,
+        gpu: &GpuContext,
+        solver: &Lbm3dSolver,
+        particle_substeps: u32,
+        path: &Path,
+    ) -> Result<()> {
+        let rgba = self.render_rgba(gpu, solver, particle_substeps)?;
+        save_rgba_png(path, self.target.width, self.target.height, &rgba)?;
+        Ok(())
+    }
+
+    fn capture_frame(
+        &mut self,
+        gpu: &GpuContext,
+        solver: &Lbm3dSolver,
+        particle_substeps: u32,
+    ) -> Result<()> {
+        let mut rgba = self.render_rgba(gpu, solver, particle_substeps)?;
+        if let Some(dir) = &self.dir {
+            let path = dir.join(format!("frame_{:04}.png", self.frame_idx));
+            save_rgba_png(&path, self.target.width, self.target.height, &rgba)?;
+            self.frame_idx += 1;
+        }
+        if let Some(gif) = self.gif.as_mut() {
+            gif.push_rgba_frame(&mut rgba)?;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<()> {
+        if let Some(dir) = &self.dir {
+            println!("Recorded {} frames to {}", self.frame_idx, dir.display());
+        }
+        if let Some(gif) = self.gif {
+            let (path, frames) = gif.finish()?;
+            println!("Recorded GIF ({frames} frames) to {}", path.display());
+        }
+        Ok(())
+    }
+}
+
+fn render_headless_screenshot(
+    args: &CliArgs,
+    gpu: &GpuContext,
+    solver: &Lbm3dSolver,
+    mesh: &Mesh,
+    is_ground_vehicle: bool,
+    hints: ScreenshotInternalHints,
+    path: &Path,
+) -> Result<()> {
+    let mut session = HeadlessRecorder::new(
+        args,
+        gpu,
         solver,
-        &camera,
-        &options,
-    );
-    gpu.queue.submit(Some(encoder.finish()));
-    target.save_png_blocking(gpu, path)?;
+        mesh,
+        is_ground_vehicle,
+        hints,
+        1600,
+        900,
+        None,
+        None,
+        15,
+    )?;
+    session.render_to_path(gpu, solver, 200, path)?;
     println!("Saved 3D screenshot to {}", path.display());
     Ok(())
+}
+
+fn maybe_init_recorder(
+    args: &CliArgs,
+    gpu: &GpuContext,
+    solver: &Lbm3dSolver,
+    mesh: &Mesh,
+    is_ground_vehicle: bool,
+    hints: ScreenshotInternalHints,
+) -> Result<Option<HeadlessRecorder>> {
+    if args.record_dir.is_none() && args.record_gif.is_none() {
+        return Ok(None);
+    }
+    let mut rec = HeadlessRecorder::new(
+        args,
+        gpu,
+        solver,
+        mesh,
+        is_ground_vehicle,
+        hints,
+        args.frame_width,
+        args.frame_height,
+        args.record_dir.as_deref(),
+        args.record_gif.as_deref(),
+        args.frame_fps,
+    )?;
+    rec.capture_frame(gpu, solver, 40)?;
+    Ok(Some(rec))
 }
 
 fn run_3d_headless(args: &CliArgs) -> Result<()> {
@@ -1019,12 +1217,25 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             ..Default::default()
         };
         let mut solver = Lbm3dSolver::new(gpu.clone(), sim_cfg, &voxel.sdf)?;
+        let hints = ScreenshotInternalHints {
+            preset: preset_opt,
+            default_cutaway_z: setup.default_cutaway_z,
+            default_cutaway_y: setup.default_cutaway_y,
+            default_y_slice: setup.default_y_slice,
+        };
+        let mut recorder =
+            maybe_init_recorder(args, &gpu, &solver, &voxel.transformed_mesh, false, hints)?;
         let mut internal_samples: Vec<InternalFlowTelemetry> = Vec::new();
         let mut last_sample = ForceSample::default();
         let t0 = Instant::now();
+        let chunk_size = if recorder.is_some() {
+            args.frame_every.max(1)
+        } else {
+            15
+        };
         let mut remaining = args.steps;
         while remaining > 0 {
-            let chunk = remaining.min(15);
+            let chunk = remaining.min(chunk_size);
             let (s, telem) = solver.step_and_update_internal_flow(chunk)?;
             if s.bad_cells > 0 {
                 bail!(
@@ -1035,7 +1246,13 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             }
             last_sample = s;
             internal_samples.push(telem);
+            if let Some(rec) = recorder.as_mut() {
+                rec.capture_frame(&gpu, &solver, 10)?;
+            }
             remaining -= chunk;
+        }
+        if let Some(rec) = recorder {
+            rec.finish()?;
         }
         let elapsed = t0.elapsed().as_secs_f64();
         let mlups = if args.steps > 0 && elapsed > 1.0e-9 {
@@ -1109,14 +1326,27 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             ..Default::default()
         };
         let mut nested = NestedGridSolver::new(gpu.clone(), sim_cfg, &voxel.sdf, &[spec])?;
+        let mut recorder = maybe_init_recorder(
+            args,
+            &gpu,
+            nested.finest(),
+            &fine_voxel.transformed_mesh,
+            is_ground_vehicle,
+            ScreenshotInternalHints::default(),
+        )?;
         let coarse_total = if args.steps == 0 {
             0
         } else {
             args.steps.div_ceil(2)
         };
+        let chunk_size = if recorder.is_some() {
+            args.frame_every.div_ceil(2).max(1)
+        } else {
+            25
+        };
         let mut remaining = coarse_total;
         while remaining > 0 {
-            let chunk = remaining.min(25);
+            let chunk = remaining.min(chunk_size);
             let sample = nested.step_and_sample_force(chunk)?;
             if sample.bad_cells > 0 {
                 bail!(
@@ -1126,7 +1356,13 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
                 );
             }
             samples.push(sample);
+            if let Some(rec) = recorder.as_mut() {
+                rec.capture_frame(&gpu, nested.finest(), 10)?;
+            }
             remaining -= chunk;
+        }
+        if let Some(rec) = recorder {
+            rec.finish()?;
         }
         let elapsed = t0.elapsed().as_secs_f64();
         let f_cfg = nested.finest().config();
@@ -1168,7 +1404,19 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             ..Default::default()
         };
         let mut solver = Lbm3dSolver::new(gpu.clone(), sim_cfg, &voxel.sdf)?;
-        let sample_interval = 50u32;
+        let mut recorder = maybe_init_recorder(
+            args,
+            &gpu,
+            &solver,
+            &voxel.transformed_mesh,
+            is_ground_vehicle,
+            ScreenshotInternalHints::default(),
+        )?;
+        let sample_interval = if recorder.is_some() {
+            args.frame_every.max(1)
+        } else {
+            50u32
+        };
         let mut remaining = args.steps;
         while remaining > 0 {
             let chunk = remaining.min(sample_interval);
@@ -1181,7 +1429,13 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
                 );
             }
             samples.push(sample);
+            if let Some(rec) = recorder.as_mut() {
+                rec.capture_frame(&gpu, &solver, 10)?;
+            }
             remaining -= chunk;
+        }
+        if let Some(rec) = recorder {
+            rec.finish()?;
         }
         let elapsed = t0.elapsed().as_secs_f64();
         let mlups = if args.steps > 0 && elapsed > 1.0e-9 {
@@ -1573,5 +1827,71 @@ mod tests {
 
         let gui_override = CliArgs::parse_from(["galecfd", "--gui", "--dxf", "a.dxf", "--2d"]);
         assert!(!gui_override.is_headless());
+    }
+
+    #[test]
+    fn test_cli_parsing_and_validation() {
+        let bad_frame_every = CliArgs::parse_from(["galecfd", "--frame-every", "0"]);
+        assert!(validate_cli_args(&bad_frame_every).is_err());
+
+        let bad_frame_fps_zero = CliArgs::parse_from(["galecfd", "--frame-fps", "0"]);
+        assert!(validate_cli_args(&bad_frame_fps_zero).is_err());
+
+        let bad_frame_fps_hi = CliArgs::parse_from(["galecfd", "--frame-fps", "60"]);
+        assert!(validate_cli_args(&bad_frame_fps_hi).is_err());
+
+        let bad_frame_width = CliArgs::parse_from(["galecfd", "--frame-width", "10"]);
+        assert!(validate_cli_args(&bad_frame_width).is_err());
+
+        let bad_frame_height = CliArgs::parse_from(["galecfd", "--frame-height", "50"]);
+        assert!(validate_cli_args(&bad_frame_height).is_err());
+
+        let rec_gif_only = CliArgs::parse_from(["galecfd", "--record-gif", "out.gif"]);
+        assert!(rec_gif_only.is_headless());
+
+        let rec_dir_only = CliArgs::parse_from(["galecfd", "--record-dir", "frames"]);
+        assert!(rec_dir_only.is_headless());
+    }
+
+    #[test]
+    fn gpu_cli_record_dir_and_gif() {
+        let pid = std::process::id();
+        let rec_dir = std::env::temp_dir().join(format!("galecfd_cli_rec_test_{pid}"));
+        let gif_path = std::env::temp_dir().join(format!("galecfd_cli_rec_test_{pid}.gif"));
+        let _ = std::fs::remove_dir_all(&rec_dir);
+        let _ = std::fs::remove_file(&gif_path);
+
+        let rec_run = CliArgs::parse_from([
+            "galecfd",
+            "--preset",
+            "slotted-flap",
+            "--grid",
+            "fast",
+            "--steps",
+            "2",
+            "--frame-every",
+            "2",
+            "--frame-fps",
+            "15",
+            "--frame-width",
+            "320",
+            "--frame-height",
+            "180",
+            "--record-dir",
+            rec_dir.to_str().unwrap_or("/tmp/galecfd_cli_rec_test"),
+            "--record-gif",
+            gif_path.to_str().unwrap_or("/tmp/galecfd_cli_rec_test.gif"),
+        ]);
+        assert!(rec_run.is_headless());
+        run_cli(rec_run).expect("headless frame & GIF recording test must succeed");
+        assert!(rec_dir.join("frame_0000.png").is_file());
+        assert!(rec_dir.join("frame_0001.png").is_file());
+
+        let gif_bytes = std::fs::read(&gif_path).expect("read CLI recorded GIF");
+        assert!(gif_bytes.len() > 64, "recorded GIF unexpectedly small");
+        assert!(gif_bytes.starts_with(b"GIF89a"), "missing GIF89a header");
+
+        let _ = std::fs::remove_dir_all(&rec_dir);
+        let _ = std::fs::remove_file(&gif_path);
     }
 }

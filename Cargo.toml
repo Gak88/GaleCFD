@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["Gak88", "GaleCFD Contributors"]
@@ -37,6 +37,7 @@ log = "0.4"
 web-time = "1.1"
 
 # Native-only dependencies
+gif = "0.14"
 rayon = "1.12"
 pollster = "0.4"
 clap = { version = "4.6", features = ["derive"] }
