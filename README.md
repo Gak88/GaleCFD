@@ -19,6 +19,8 @@
     <a href="docs/INSTALL.md">Install Guide</a>
     &nbsp;&bull;&nbsp;
     <a href="#cad-plugins">CAD Plugins</a>
+    &nbsp;&bull;&nbsp;
+    <a href="#support-galecfd">Support</a>
   </p>
 
   <p>
@@ -196,6 +198,15 @@ Full benchmark tables, CSV traces, and methodology live in [docs/VALIDATION.md](
 
 - **v1.1 — Heat Transfer, Propellers &amp; Scripting:** Coupled thermal LBM (`D3Q7` temperature &amp; buoyancy convection for electronics/heatsinks), rotating propeller/wheel actuator disks, automated polar sweeps, A/B diff view, and Python bindings.
 - **v2.0 — Multiphysics &amp; High-Speed Regimes:** 1-way FSI pressure-load export, aeroacoustics, free-surface water/air mode, and a separate compressible finite-volume solver for transonic &amp; supersonic flows (`Ma > 0.3`).
+
+---
+
+<h2 id="support-galecfd">Support GaleCFD</h2>
+
+GaleCFD is 100% free and open source (`MIT OR Apache-2.0`) — **no paywalls, no exclusive builds, and no donor perks**. If the project saves you time or filament and you would like to say thanks, voluntary support helps fund continued development:
+
+- **[Boosty](https://boosty.to/galecfd)** — one-time tips &amp; voluntary monthly thank-you tiers
+- **[Lava.top](https://app.lava.top/galecfd)** — international Visa / Mastercard, Apple Pay, PayPal &amp; RU cards
 
 ---
 
