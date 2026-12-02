@@ -280,6 +280,8 @@ impl FanSpec {
     }
 
     /// Inverse density-scaled P–Q curve: airflow `Q [CFM]` vs backpressure `ΔP [Pa]`.
+    /// For non-monotonic axial fan P–Q curves containing a stall saddle/dip, selects the rightmost
+    /// stable operating branch.
     #[must_use]
     pub fn flow_at_pressure_cfm_density(
         &self,
@@ -293,18 +295,36 @@ impl FanSpec {
             return 0.0;
         }
         if self.custom_pq_points.len() >= 2 {
-            let mut lo = 0.0_f64;
-            let mut hi = q_max;
-            for _ in 0..40 {
-                let mid = 0.5 * (lo + hi);
-                let p_mid = self.pressure_at_flow_pa_density(mid, pwm_pct, rho_kg_m3);
-                if p_mid >= delta_p_pa {
-                    lo = mid;
-                } else {
-                    hi = mid;
+            let n = Self::pwm_fraction(pwm_pct);
+            let rho_ratio = if rho_kg_m3.is_finite() && rho_kg_m3 > 0.0 {
+                rho_kg_m3 / AIR_DENSITY_KG_M3
+            } else {
+                1.0
+            };
+            let p_scale = n * n * rho_ratio;
+            let pts = &self.custom_pq_points;
+            let last = pts.len() - 1;
+            let q_last = pts[last][0] * n;
+            let p_last = (pts[last][1] * p_scale).max(0.0);
+            if delta_p_pa <= p_last {
+                return q_last;
+            }
+            for i in (0..last).rev() {
+                let q0 = pts[i][0] * n;
+                let p0 = (pts[i][1] * p_scale).max(0.0);
+                let q1 = pts[i + 1][0] * n;
+                let p1 = (pts[i + 1][1] * p_scale).max(0.0);
+                let lo = p0.min(p1);
+                let hi = p0.max(p1);
+                if delta_p_pa >= lo && delta_p_pa <= hi {
+                    if (p1 - p0).abs() <= 1.0e-12 {
+                        return q1;
+                    }
+                    let t = ((delta_p_pa - p0) / (p1 - p0)).clamp(0.0, 1.0);
+                    return q0 + t * (q1 - q0);
                 }
             }
-            return 0.5 * (lo + hi);
+            return 0.0;
         }
         let ratio = (delta_p_pa / p_max).clamp(0.0, 1.0);
         q_max * (1.0 - ratio).powf(1.0 / PQ_CURVE_EXPONENT)
@@ -354,8 +374,8 @@ impl FanSpec {
             .collect()
     }
 
-    /// Replaces `custom_pq_points` with sanitized, monotonically sorted datasheet `[Q_cfm, ΔP_pa]` pairs
-    /// and syncs `q_max_cfm` and `p_max_pa` cleanly.
+    /// Replaces `custom_pq_points` with sanitized, flow-sorted datasheet `[Q_cfm, ΔP_pa]` pairs
+    /// (preserving non-monotonic axial stall dips) and syncs `q_max_cfm` and `p_max_pa`.
     pub fn set_custom_pq_points(&mut self, pts: Vec<[f64; 2]>) {
         let mut clean: Vec<[f64; 2]> = pts
             .into_iter()
@@ -366,13 +386,8 @@ impl FanSpec {
             return;
         }
         clean.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        // Enforce monotone non-increasing pressure vs flow so P–Q inversion stays unique
-        for i in (0..clean.len() - 1).rev() {
-            if clean[i][1] < clean[i + 1][1] {
-                clean[i][1] = clean[i + 1][1];
-            }
-        }
-        self.p_max_pa = sanitize_pos_f32(clean[0][1] as f32, self.p_max_pa, 0.5, 50_000.0);
+        let max_p = clean.iter().map(|p| p[1]).fold(0.0_f64, f64::max);
+        self.p_max_pa = sanitize_pos_f32(max_p as f32, self.p_max_pa, 0.5, 50_000.0);
         self.q_max_cfm = sanitize_pos_f32(
             clean[clean.len() - 1][0] as f32,
             self.q_max_cfm,
@@ -1285,5 +1300,30 @@ mod tests {
         assert!(bad.q_max_cfm.is_finite() && bad.q_max_cfm > 0.0);
         assert!(bad.p_max_pa.is_finite() && bad.p_max_pa > 0.0);
         assert!(bad.open_air_velocity_ms(f32::NAN).is_finite());
+    }
+
+    #[test]
+    fn custom_pq_preserves_axial_stall_dip_and_inverts_right_branch() {
+        let mut axial = find_fan_preset("8038").expect("8038");
+        axial.set_custom_pq_points(vec![
+            [0.0, 200.0],
+            [15.0, 120.0],
+            [25.0, 150.0],
+            [50.0, 75.0],
+            [80.0, 0.0],
+        ]);
+        assert!((f64::from(axial.p_max_pa) - 200.0).abs() < 1e-4);
+        assert!(
+            (axial.pressure_at_flow_pa(15.0, 100.0) - 120.0).abs() < 1e-6,
+            "Axial stall dip at Q=15 CFM must not be flattened"
+        );
+        assert!((axial.pressure_at_flow_pa(25.0, 100.0) - 150.0).abs() < 1e-6);
+
+        // ΔP = 135 Pa occurs on [0,15], [15,25], and [25,50]; inversion must select [25,50] -> Q = 30 CFM
+        let q_right = axial.flow_at_pressure_cfm(135.0, 100.0);
+        assert!(
+            (q_right - 30.0).abs() < 1e-6,
+            "Expected rightmost stable branch Q=30.0 CFM at dP=135 Pa, got {q_right}"
+        );
     }
 }

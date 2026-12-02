@@ -4,10 +4,10 @@ use crate::project::ProjectFile;
 use crate::scene_tree::{SceneTree, SceneZoneBounds};
 use aero_core::{
     find_fan_preset, AreaMode, DuctBoundaryConfig, DuctInletMode, FanShape, FanSpec, FlowAxis,
-    FluidPreset, FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset, GroundMode,
-    InternalFlowTelemetry, Lbm2dConfig, Lbm2dSolver, Lbm3dConfig, Lbm3dSolver, NestedGridSolver,
-    PassiveScalarConfig, PorousZone, ProbeEvalRequest, ProbeEvaluator, SimulationMode,
-    SolarActivity, StoragePrecision, TurbulenceModel,
+    FlowRegime, FluidPreset, FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset,
+    GroundMode, InternalFlowTelemetry, Lbm2dConfig, Lbm2dSolver, Lbm3dConfig, Lbm3dSolver,
+    NestedGridSolver, PassiveScalarConfig, PorousZone, ProbeEvalRequest, ProbeEvaluator,
+    SimulationMode, SolarActivity, StoragePrecision, TurbulenceModel,
 };
 use aero_geo::{
     load_3mf_file, load_mesh_file, load_vector2d_file, voxelize_mesh, GeometryPreset, Mesh,
@@ -966,6 +966,71 @@ fn resolve_cli_fluid(args: &CliArgs) -> Result<FluidSpec> {
     Ok(fluid)
 }
 
+fn format_rho_value(rho: f64) -> String {
+    if !rho.is_finite() || rho == 0.0 || rho.abs() >= 0.01 {
+        format!("{rho:.5}")
+    } else {
+        format!("{rho:.4e}")
+    }
+}
+
+fn collect_physics_warnings(
+    cfg: &Lbm3dConfig,
+    ma_eff: f64,
+    external_blockage_pct: Option<f64>,
+    external_avg_cd: Option<f64>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let l_ref = f64::from(cfg.l_phys.max(1.0e-5));
+    let kn = cfg.fluid.knudsen_number(l_ref);
+    let regime = cfg.fluid.flow_regime(l_ref);
+    let tau_0 = cfg.tau_0();
+
+    if ma_eff > 0.30 {
+        warnings.push(format!(
+            "High Mach number Ma={ma_eff:.4} > 0.30 exceeds the isothermal weakly-compressible LBM regime (a={:.2} m/s); compressibility and shock/thermal effects are not modeled.",
+            cfg.fluid.speed_of_sound_ms
+        ));
+    }
+    if !matches!(regime, FlowRegime::Continuum) || tau_0 >= 4.99 {
+        warnings.push(format!(
+            "Continuum Navier-Stokes/LBM validity limit exceeded: regime=\"{}\" (Kn={kn:.3e}), tau_0={tau_0:.3}; rarefied DSMC/free-molecular physics is not modeled.",
+            regime.label()
+        ));
+    }
+    if let Some(bp) = external_blockage_pct {
+        if bp > 7.5 {
+            warnings.push(format!(
+                "Tunnel blockage {bp:.2}% > 7.5% exceeds unconfined freestream limits; domain walls accelerate bypass flow and bias Cd/Cl."
+            ));
+        }
+    }
+    if cfg.precision == StoragePrecision::F16 {
+        if let Some(cd) = external_avg_cd {
+            if cd.abs() < 0.05 {
+                warnings.push(format!(
+                    "IEEE-754 F16 storage with low drag magnitude |Cd|={:.4} < 0.05 is susceptible to tangential wall-force quantization noise; prefer --precision f32.",
+                    cd.abs()
+                ));
+            }
+        }
+    }
+    warnings
+}
+
+fn emit_physics_warnings(
+    cfg: &Lbm3dConfig,
+    last_sample: &ForceSample,
+    external_blockage_pct: Option<f64>,
+    external_avg_cd: Option<f64>,
+) {
+    let ma = f64::from(cfg.u_phys) / cfg.fluid.speed_of_sound_ms.max(1.0e-6);
+    let ma_eff = ma.max(last_sample.mach);
+    for w in collect_physics_warnings(cfg, ma_eff, external_blockage_pct, external_avg_cd) {
+        eprintln!("PHYSICS_WARNING: {w}");
+    }
+}
+
 fn report_cli_fluid_and_probes(
     gpu: &GpuContext,
     solver: &Lbm3dSolver,
@@ -978,9 +1043,9 @@ fn report_cli_fluid_and_probes(
     let regime = cfg.fluid.flow_regime(l_ref);
     let ma = f64::from(cfg.u_phys) / cfg.fluid.speed_of_sound_ms.max(1.0e-6);
     println!(
-        "FLUID name=\"{}\" rho={:.5} mu={:.3e} a={:.2} Kn={:.3e} regime=\"{}\" Ma={:.4} L_phys={:.4} Re={:.0}",
+        "FLUID name=\"{}\" rho={} mu={:.3e} a={:.2} Kn={:.3e} regime=\"{}\" Ma={:.4} L_phys={:.4} Re={:.0}",
         cfg.fluid.name,
-        cfg.fluid.density_kg_m3,
+        format_rho_value(cfg.fluid.density_kg_m3),
         cfg.fluid.dynamic_viscosity_pa_s,
         cfg.fluid.speed_of_sound_ms,
         kn,
@@ -1689,6 +1754,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             println!("Saved internal telemetry CSV to {}", csv_path.display());
         }
         report_cli_fluid_and_probes(&gpu, &solver, &last_sample, &flux_planes)?;
+        emit_physics_warnings(solver.config(), &last_sample, None, None);
         if let Some(path) = &args.screenshot {
             render_headless_screenshot(
                 args,
@@ -1715,7 +1781,13 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
     };
     let mut samples = Vec::new();
     let t0 = Instant::now();
-    let (vram_bytes, mlups, render_data): (u64, f64, Result<()>) = if use_nested {
+    let (vram_bytes, mlups, render_data, final_sample, final_cfg): (
+        u64,
+        f64,
+        Result<()>,
+        ForceSample,
+        Lbm3dConfig,
+    ) = if use_nested {
         let (spec, fine_voxel) =
             crate::ui::build_auto_nested_patch(&voxel, ground_mode, false, 16_000_000);
         let sim_cfg = Lbm3dConfig {
@@ -1801,7 +1873,13 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         } else {
             Ok(())
         };
-        (nested.total_vram_bytes(), eff_mlups, render_res)
+        (
+            nested.total_vram_bytes(),
+            eff_mlups,
+            render_res,
+            last_nested,
+            nested.finest().config().clone(),
+        )
     } else {
         let sim_cfg = Lbm3dConfig {
             nx,
@@ -1878,7 +1956,13 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         } else {
             Ok(())
         };
-        (solver.vram_bytes(), mlups, render_res)
+        (
+            solver.vram_bytes(),
+            mlups,
+            render_res,
+            last_single,
+            solver.config().clone(),
+        )
     };
 
     let half = samples.len() / 2;
@@ -1921,6 +2005,12 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         last.mass_drift_pct,
         last.bad_cells,
         vram_bytes as f64 / (1024.0 * 1024.0)
+    );
+    emit_physics_warnings(
+        &final_cfg,
+        &final_sample,
+        Some(voxel.blockage_ratio * 100.0),
+        Some(avg_cd),
     );
 
     if let Some(csv_path) = &args.csv {
@@ -2352,6 +2442,123 @@ mod tests {
         ));
         assert!(crate::internal::format_internal_telemetry_csv(&[])
             .starts_with("step,flow_cfm,flow_m3h,flow_lpm,flow_pct_qmax,delta_p_pa,delta_p_mmh2o"));
+    }
+
+    #[test]
+    fn format_rho_value_uses_scientific_for_low_density() {
+        assert_eq!(format_rho_value(1.225), "1.22500");
+        assert_eq!(format_rho_value(0.020), "0.02000");
+        assert_eq!(format_rho_value(2.541e-10), "2.5410e-10");
+        assert_eq!(format_rho_value(6.958e-6), "6.9580e-6");
+    }
+
+    #[test]
+    fn cli_physics_warnings_trigger_for_mach_kn_blockage_and_f16() {
+        let base = Lbm3dConfig::default();
+        assert!(collect_physics_warnings(&base, 0.044, Some(2.0), Some(0.45)).is_empty());
+
+        let high_ma = collect_physics_warnings(&base, 0.35, Some(2.0), Some(0.45));
+        assert!(high_ma.iter().any(|w| w.contains("Mach")));
+
+        let rarefied = Lbm3dConfig {
+            fluid: FluidSpec::from_atmosphere(200.0, SolarActivity::Nominal),
+            ..Default::default()
+        };
+        let rare_w = collect_physics_warnings(&rarefied, 0.05, Some(2.0), Some(0.45));
+        assert!(rare_w
+            .iter()
+            .any(|w| w.contains("Continuum") && w.contains("Kn=")));
+
+        let blocked = collect_physics_warnings(&base, 0.044, Some(11.5), Some(0.45));
+        assert!(blocked.iter().any(|w| w.contains("blockage")));
+
+        let f16_cfg = Lbm3dConfig {
+            precision: StoragePrecision::F16,
+            ..Default::default()
+        };
+        let f16_low_cd = collect_physics_warnings(&f16_cfg, 0.044, Some(2.0), Some(0.015));
+        assert!(f16_low_cd.iter().any(|w| w.contains("F16")));
+    }
+
+    #[test]
+    fn cli_l_phys_fan_diameter_and_empty_ports_project_overrides() {
+        let args_lphys = CliArgs::try_parse_from([
+            "galecfd", "--stl", "wing.stl", "--l-phys", "1.45", "--speed", "21",
+        ])
+        .expect("parse --l-phys");
+        assert!(validate_cli_args(&args_lphys).is_ok());
+        assert!((args_lphys.l_phys.unwrap_or(0.0) - 1.45).abs() < 1e-6);
+
+        let bad_lphys =
+            CliArgs::try_parse_from(["galecfd", "--l-phys", "0"]).expect("bad l-phys parse");
+        assert!(validate_cli_args(&bad_lphys).is_err());
+
+        // Custom fan inherits 5015 radial blower on PrinterDuct5015 unless --fan-diameter-mm overrides it
+        let duct_custom = CliArgs::try_parse_from([
+            "galecfd",
+            "--preset",
+            "printer-duct-5015",
+            "--fan",
+            "custom",
+            "--fan-cfm",
+            "5.8",
+            "--fan-pa",
+            "150",
+        ])
+        .expect("parse custom 5015");
+        let spec_duct = resolve_cli_fan(&duct_custom, Some(GeometryPreset::PrinterDuct5015))
+            .expect("resolve duct fan")
+            .expect("fan present");
+        assert!(matches!(spec_duct.shape, FanShape::RadialBlower { .. }));
+
+        let custom_diam = CliArgs::try_parse_from([
+            "galecfd",
+            "--preset",
+            "printer-duct-5015",
+            "--fan",
+            "custom",
+            "--fan-diameter-mm",
+            "60",
+        ])
+        .expect("parse --fan-diameter-mm");
+        assert!(validate_cli_args(&custom_diam).is_ok());
+        let spec_diam = resolve_cli_fan(&custom_diam, Some(GeometryPreset::PrinterDuct5015))
+            .expect("resolve diam fan")
+            .expect("fan present");
+        assert!(matches!(
+            spec_diam.shape,
+            FanShape::AxialCircle {
+                diameter_mm,
+                ..
+            } if (diameter_mm - 60.0).abs() < 1e-5
+        ));
+
+        // Project with simulation_mode=internal and ports: [] must clear preset's default 5015 fan
+        let cube = aero_geo::generate_cube(1.0);
+        let vox = voxelize_mesh(&cube, 32, 24, 24, &TransformConfig::default());
+        let mut setup = crate::internal::build_internal_flow_setup(
+            Some(GeometryPreset::PrinterDuct5015),
+            &vox,
+            None,
+            100.0,
+            None,
+            None,
+        );
+        assert!(!setup.internal_flow.ports.is_empty());
+        let proj_empty_ports = ProjectFile {
+            sim_mode: SimulationMode::InternalFlow,
+            u_phys: 3.7,
+            u_lb: 0.042,
+            ports: Vec::new(),
+            ..Default::default()
+        };
+        apply_internal_project_overrides(&mut setup, &proj_empty_ports);
+        assert!(
+            setup.internal_flow.ports.is_empty(),
+            "Empty project ports must clear preset default fans"
+        );
+        assert!((setup.u_phys - 3.7).abs() < 1e-6);
+        assert!((setup.u_lb - 0.042).abs() < 1e-6);
     }
 
     #[test]

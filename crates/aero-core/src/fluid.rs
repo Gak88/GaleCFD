@@ -109,6 +109,8 @@ pub struct FluidSpec {
     pub solar_activity: SolarActivity,
     /// Relative humidity `[0..100]%` for air moist diagnostics / dew point calculation.
     pub relative_humidity_pct: f64,
+    /// True for incompressible liquids (water, glycol, dielectric oil, custom liquids).
+    pub is_liquid: bool,
 }
 
 impl Default for FluidSpec {
@@ -136,6 +138,7 @@ impl FluidSpec {
             altitude_km: atm.altitude_km,
             solar_activity: solar,
             relative_humidity_pct: 40.0,
+            is_liquid: false,
         }
     }
 
@@ -157,20 +160,21 @@ impl FluidSpec {
         match preset {
             FluidPreset::AirAtmosphere => Self::from_atmosphere(altitude_km, solar),
             FluidPreset::Water => {
-                // Liquid water 0..100 °C: rho(20 °C) = 998.2 kg/m^3, Kell polynomial & Vogel viscosity
+                // Liquid water 0..100 °C: Kell density polynomial, Vogel viscosity, Marczak (1997) sound speed
                 let tc = t_c.clamp(0.0, 100.0);
                 let tk = tc + 273.15;
                 let rho = 999.83952 + 16.945_176 * tc
                     - 7.987_040_1e-3 * tc * tc
                     - 46.170_461e-6 * tc.powi(3);
                 let rho_den = 1.0 + 16.879_850e-3 * tc;
-                let rho_clean = if (tc - 20.0).abs() < 0.05 {
-                    998.2
-                } else {
-                    (rho / rho_den).clamp(950.0, 1005.0)
-                };
+                let rho_clean = (rho / rho_den).clamp(950.0, 1005.0);
                 // Vogel-Fulcher-Tammann fit for liquid water viscosity: mu(20 C) ~= 1.0016 mPa*s
                 let mu = (2.414e-5 * 10.0_f64.powf(247.8 / (tk - 140.0))).clamp(2.5e-4, 2.5e-3);
+                let speed_of_sound_ms = 1.402_387_44e3
+                    + tc * (5.038_213_44
+                        + tc * (-5.805_393_49e-2
+                            + tc * (3.340_008_70e-4
+                                + tc * (-1.478_004_17e-6 + tc * 3.146_430_91e-9))));
                 Self {
                     preset,
                     name: format!("Water ({tc:.0} °C)"),
@@ -179,19 +183,21 @@ impl FluidSpec {
                     temperature_k: tk,
                     pressure_pa: 101_325.0,
                     gamma: 1.01,
-                    speed_of_sound_ms: 1482.0 + 2.5 * (tc - 20.0),
+                    speed_of_sound_ms,
                     molar_mass_kg_kmol: 18.015_28,
                     mean_free_path_m: 3.0e-10,
                     altitude_km: 0.0,
                     solar_activity: solar,
                     relative_humidity_pct: 100.0,
+                    is_liquid: true,
                 }
             }
             FluidPreset::WaterGlycol50 => {
                 let tc = t_c.clamp(-35.0, 110.0);
                 let tk = tc + 273.15;
                 let rho = (1085.0 - 0.65 * tc).clamp(980.0, 1130.0);
-                let mu = (3.8e-3 * (-0.025 * (tc - 20.0)).exp()).clamp(6.0e-4, 4.0e-2);
+                // VFT correlation fitted to Melinder (2010) / DOWTHERM SR-1 50% EG-Water (-30..+90 °C)
+                let mu = (3.540_671e-5 * (693.3245 / (tk - 145.20)).exp()).clamp(3.0e-4, 0.15);
                 Self {
                     preset,
                     name: format!("Water-Glycol 50/50 ({tc:.0} °C)"),
@@ -206,6 +212,7 @@ impl FluidSpec {
                     altitude_km: 0.0,
                     solar_activity: solar,
                     relative_humidity_pct: 50.0,
+                    is_liquid: true,
                 }
             }
             FluidPreset::DielectricOil => {
@@ -227,6 +234,7 @@ impl FluidSpec {
                     altitude_km: 0.0,
                     solar_activity: solar,
                     relative_humidity_pct: 0.0,
+                    is_liquid: true,
                 }
             }
             FluidPreset::Helium => ideal_gas_spec(
@@ -252,19 +260,15 @@ impl FluidSpec {
                 solar,
             ),
             FluidPreset::MarsCo2 => {
-                // Nominal Martian surface atmosphere: CO2, T ~ 210 K, p ~ 610 Pa -> rho ~ 0.020 kg/m^3
-                let p_mars = 610.0_f64;
+                // Thermodynamically consistent Martian CO2 surface condition matching rho = 0.020 kg/m^3 at T = 210 K
                 let t_mars = 210.0_f64;
                 let m_co2 = 44.01;
                 let gamma = 1.29;
+                let p_mars = 0.020 * (UNIVERSAL_GAS_CONST_JKMOL_K / m_co2) * t_mars;
                 let mu = 1.48e-5 * (t_mars / 293.15).powf(0.79);
-                let mut spec = ideal_gas_spec(
+                ideal_gas_spec(
                     preset, "Mars CO2", m_co2, gamma, t_mars, p_mars, mu, 3.90e-10, solar,
-                );
-                // Match canonical 0.020 kg/m^3 Viking/Ingenuity benchmark surface condition closely
-                spec.density_kg_m3 = 0.020;
-                spec.pressure_pa = 0.020 * (UNIVERSAL_GAS_CONST_JKMOL_K / m_co2) * t_mars;
-                spec
+                )
             }
             FluidPreset::Methane => ideal_gas_spec(
                 preset,
@@ -320,6 +324,37 @@ impl FluidSpec {
             altitude_km: 0.0,
             solar_activity: SolarActivity::Nominal,
             relative_humidity_pct: 40.0,
+            is_liquid: false,
+        }
+    }
+
+    /// Constructs a sanitized custom working liquid (always stays in the continuum regime).
+    #[must_use]
+    pub fn custom_liquid(
+        density_kg_m3: f64,
+        dynamic_viscosity_pa_s: f64,
+        temperature_k: f64,
+        speed_of_sound_ms: f64,
+    ) -> Self {
+        let rho = sanitize_f64(density_kg_m3, 998.2, 100.0, 25_000.0);
+        let mu = sanitize_f64(dynamic_viscosity_pa_s, 1.002e-3, 1.0e-6, 100.0);
+        let temp_k = sanitize_f64(temperature_k, 293.15, 100.0, 2_000.0);
+        let a = sanitize_f64(speed_of_sound_ms, 1482.0, 50.0, 10_000.0);
+        Self {
+            preset: FluidPreset::Custom,
+            name: "Custom Liquid".to_string(),
+            density_kg_m3: rho,
+            dynamic_viscosity_pa_s: mu,
+            temperature_k: temp_k,
+            pressure_pa: 101_325.0,
+            gamma: 1.01,
+            speed_of_sound_ms: a,
+            molar_mass_kg_kmol: 18.015_28,
+            mean_free_path_m: 3.0e-10,
+            altitude_km: 0.0,
+            solar_activity: SolarActivity::Nominal,
+            relative_humidity_pct: 100.0,
+            is_liquid: true,
         }
     }
 
@@ -368,15 +403,7 @@ impl FluidSpec {
     #[inline]
     #[must_use]
     pub fn flow_regime(&self, l_ref_m: f64) -> FlowRegime {
-        if !matches!(
-            self.preset,
-            FluidPreset::AirAtmosphere
-                | FluidPreset::MarsCo2
-                | FluidPreset::Helium
-                | FluidPreset::Argon
-                | FluidPreset::Methane
-                | FluidPreset::Custom
-        ) {
+        if self.is_liquid {
             return FlowRegime::Continuum;
         }
         FlowRegime::from_knudsen(self.knudsen_number(l_ref_m))
@@ -459,6 +486,7 @@ fn ideal_gas_spec(
         altitude_km: 0.0,
         solar_activity: solar,
         relative_humidity_pct: 40.0,
+        is_liquid: false,
     }
 }
 
@@ -503,5 +531,111 @@ mod tests {
         let bad = FluidSpec::custom(f64::NAN, -1.0, f64::INFINITY, 0.0, -5.0);
         assert!(bad.density_kg_m3.is_finite() && bad.density_kg_m3 > 0.0);
         assert!(bad.kinematic_viscosity_m2_s().is_finite());
+    }
+
+    #[test]
+    fn mars_co2_thermodynamic_consistency() {
+        let mars = FluidSpec::from_preset(FluidPreset::MarsCo2, 0.0, SolarActivity::Nominal, -63.0);
+        assert!(!mars.is_liquid);
+        assert!((mars.density_kg_m3 - 0.020).abs() < 1e-12);
+        let r_spec = UNIVERSAL_GAS_CONST_JKMOL_K / mars.molar_mass_kg_kmol;
+        let expected_p = mars.density_kg_m3 * r_spec * mars.temperature_k;
+        assert!(
+            (mars.pressure_pa - expected_p).abs() < 1e-12,
+            "Mars CO2 state equation mismatch: {} vs {}",
+            mars.pressure_pa,
+            expected_p
+        );
+        let n_m3 = mars.pressure_pa / (BOLTZMANN_J_K * mars.temperature_k);
+        let expected_mfp =
+            1.0 / (std::f64::consts::SQRT_2 * std::f64::consts::PI * 3.90e-10 * 3.90e-10 * n_m3);
+        assert!(
+            (mars.mean_free_path_m - expected_mfp).abs() / expected_mfp < 1e-12,
+            "Mars CO2 MFP mismatch: {} vs {}",
+            mars.mean_free_path_m,
+            expected_mfp
+        );
+    }
+
+    #[test]
+    fn water_speed_of_sound_and_smooth_density_derivative() {
+        let check_a = |tc: f64, expected: f64| {
+            let w = FluidSpec::from_preset(FluidPreset::Water, 0.0, SolarActivity::Nominal, tc);
+            assert!(w.is_liquid);
+            assert!(
+                (w.speed_of_sound_ms - expected).abs() / expected < 1e-3,
+                "Water a({tc}°C)={} expected ~{expected}",
+                w.speed_of_sound_ms
+            );
+        };
+        check_a(0.0, 1402.4);
+        check_a(20.0, 1482.3);
+        check_a(74.0, 1555.1);
+        check_a(99.0, 1543.2);
+
+        let a74 = FluidSpec::from_preset(FluidPreset::Water, 0.0, SolarActivity::Nominal, 74.0)
+            .speed_of_sound_ms;
+        let a99 = FluidSpec::from_preset(FluidPreset::Water, 0.0, SolarActivity::Nominal, 99.0)
+            .speed_of_sound_ms;
+        assert!(
+            a74 > a99,
+            "Water sound speed must peak near 74°C ({a74} > {a99})"
+        );
+
+        let r1 = FluidSpec::from_preset(FluidPreset::Water, 0.0, SolarActivity::Nominal, 19.95)
+            .density_kg_m3;
+        let r2 = FluidSpec::from_preset(FluidPreset::Water, 0.0, SolarActivity::Nominal, 20.00)
+            .density_kg_m3;
+        let r3 = FluidSpec::from_preset(FluidPreset::Water, 0.0, SolarActivity::Nominal, 20.05)
+            .density_kg_m3;
+        assert!(
+            r1 > r2 && r2 > r3,
+            "Water rho must vary smoothly through 20°C: {r1}, {r2}, {r3}"
+        );
+        let d_lo = (r2 - r1) / 0.05;
+        let d_hi = (r3 - r2) / 0.05;
+        assert!(
+            ((d_hi - d_lo) / d_lo).abs() < 0.05,
+            "Water drho/dT discontinuity across 20°C: {d_lo} vs {d_hi}"
+        );
+    }
+
+    #[test]
+    fn water_glycol_50_vft_viscosity_matches_ashrae() {
+        let benchmarks = [
+            (-30.0, 0.0418),
+            (-20.0, 0.0221),
+            (0.0, 0.0081),
+            (20.0, 0.0038),
+            (60.0, 0.00143),
+            (90.0, 0.00083),
+        ];
+        let mut prev_mu = f64::INFINITY;
+        for (tc, expected) in benchmarks {
+            let f =
+                FluidSpec::from_preset(FluidPreset::WaterGlycol50, 0.0, SolarActivity::Nominal, tc);
+            assert!(f.is_liquid);
+            assert!(
+                f.dynamic_viscosity_pa_s < prev_mu,
+                "Water-Glycol mu must strictly decrease with T at {tc}°C"
+            );
+            let rel_err = (f.dynamic_viscosity_pa_s - expected).abs() / expected;
+            assert!(
+                rel_err < 0.05,
+                "Water-Glycol mu({tc}°C)={} differs from ASHRAE ~{expected} by {:.2}%",
+                f.dynamic_viscosity_pa_s,
+                rel_err * 100.0
+            );
+            prev_mu = f.dynamic_viscosity_pa_s;
+        }
+    }
+
+    #[test]
+    fn custom_liquid_has_liquid_sound_speed_and_continuum_regime() {
+        let liq = FluidSpec::custom_liquid(1200.0, 2.5e-3, 300.0, 1520.0);
+        assert!(liq.is_liquid);
+        assert_eq!(liq.preset, FluidPreset::Custom);
+        assert!((liq.speed_of_sound_ms - 1520.0).abs() < 1e-9);
+        assert_eq!(liq.flow_regime(1.0e-6), FlowRegime::Continuum);
     }
 }

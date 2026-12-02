@@ -234,7 +234,7 @@ impl ProjectFile {
 
         let _ = writeln!(
             s,
-            "  \"fluid\": {{\"preset\": \"{}\", \"name\": \"{}\", \"density_kg_m3\": {}, \"dynamic_viscosity_pa_s\": {}, \"temperature_k\": {}, \"pressure_pa\": {}, \"gamma\": {}, \"speed_of_sound_ms\": {}, \"molar_mass_kg_kmol\": {}, \"mean_free_path_m\": {}, \"altitude_km\": {}, \"solar_activity\": \"{}\", \"relative_humidity_pct\": {}}},",
+            "  \"fluid\": {{\"preset\": \"{}\", \"name\": \"{}\", \"density_kg_m3\": {}, \"dynamic_viscosity_pa_s\": {}, \"temperature_k\": {}, \"pressure_pa\": {}, \"gamma\": {}, \"speed_of_sound_ms\": {}, \"molar_mass_kg_kmol\": {}, \"mean_free_path_m\": {}, \"altitude_km\": {}, \"solar_activity\": \"{}\", \"relative_humidity_pct\": {}, \"is_liquid\": {}}},",
             self.fluid.preset.code(),
             esc(&self.fluid.name),
             self.fluid.density_kg_m3,
@@ -248,6 +248,7 @@ impl ProjectFile {
             self.fluid.altitude_km,
             self.fluid.solar_activity.code(),
             self.fluid.relative_humidity_pct,
+            self.fluid.is_liquid,
         );
 
         // Objects
@@ -588,22 +589,49 @@ impl ProjectFile {
                 .and_then(JsonVal::as_str)
                 .and_then(SolarActivity::from_code)
                 .unwrap_or(SolarActivity::Nominal);
+            let is_liquid = fl
+                .get("is_liquid")
+                .and_then(JsonVal::as_bool)
+                .unwrap_or(false);
             let mut fluid = if preset == FluidPreset::Custom {
-                FluidSpec::custom(
-                    fl.get("density_kg_m3")
-                        .and_then(JsonVal::as_f64)
-                        .unwrap_or(1.225),
-                    fl.get("dynamic_viscosity_pa_s")
-                        .and_then(JsonVal::as_f64)
-                        .unwrap_or(1.789e-5),
-                    fl.get("temperature_k")
-                        .and_then(JsonVal::as_f64)
-                        .unwrap_or(288.15),
-                    fl.get("pressure_pa")
-                        .and_then(JsonVal::as_f64)
-                        .unwrap_or(101325.0),
-                    fl.get("gamma").and_then(JsonVal::as_f64).unwrap_or(1.4),
-                )
+                let rho = fl
+                    .get("density_kg_m3")
+                    .and_then(JsonVal::as_f64)
+                    .unwrap_or(if is_liquid { 998.2 } else { 1.225 });
+                let mu = fl
+                    .get("dynamic_viscosity_pa_s")
+                    .and_then(JsonVal::as_f64)
+                    .unwrap_or(if is_liquid { 1.002e-3 } else { 1.789e-5 });
+                let temp_k = fl
+                    .get("temperature_k")
+                    .and_then(JsonVal::as_f64)
+                    .unwrap_or(if is_liquid { 293.15 } else { 288.15 });
+                let mut custom = if is_liquid {
+                    FluidSpec::custom_liquid(
+                        rho,
+                        mu,
+                        temp_k,
+                        fl.get("speed_of_sound_ms")
+                            .and_then(JsonVal::as_f64)
+                            .unwrap_or(1482.0),
+                    )
+                } else {
+                    FluidSpec::custom(
+                        rho,
+                        mu,
+                        temp_k,
+                        fl.get("pressure_pa")
+                            .and_then(JsonVal::as_f64)
+                            .unwrap_or(101325.0),
+                        fl.get("gamma").and_then(JsonVal::as_f64).unwrap_or(1.4),
+                    )
+                };
+                if let Some(name) = fl.get("name").and_then(JsonVal::as_str) {
+                    if !name.is_empty() {
+                        custom.name = name.to_string();
+                    }
+                }
+                custom
             } else {
                 let tc = fl
                     .get("temperature_k")
@@ -1437,6 +1465,19 @@ mod tests {
         assert!(parsed.passive_scalar.enabled);
         let rebuilt_tree = parsed.into_scene_tree();
         assert_eq!(rebuilt_tree.objects.len(), 2);
+
+        // Custom liquid roundtrip preserves is_liquid & speed_of_sound_ms
+        let mut liq_proj = parsed;
+        liq_proj.fluid = FluidSpec::custom_liquid(1180.0, 2.2e-3, 305.0, 1540.0);
+        liq_proj.fluid.name = "Brine 25%".to_string();
+        let liq_parsed = ProjectFile::from_json(&liq_proj.to_json()).expect("liquid roundtrip");
+        assert!(liq_parsed.fluid.is_liquid);
+        assert_eq!(liq_parsed.fluid.name, "Brine 25%");
+        assert!((liq_parsed.fluid.speed_of_sound_ms - 1540.0).abs() < 1e-6);
+        assert_eq!(
+            liq_parsed.fluid.flow_regime(1.0e-6),
+            aero_core::FlowRegime::Continuum
+        );
     }
 
     #[test]

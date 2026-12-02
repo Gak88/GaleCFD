@@ -698,6 +698,8 @@ pub struct Lbm3dSolver {
     last_internal_telemetry: Option<InternalFlowTelemetry>,
     inlet_open_cells: u32,
     zones_uniform: MultiZoneUniform,
+    warned_rho_clamp: bool,
+    warned_liquid_compressibility: bool,
 
     sdf_buffer: wgpu::Buffer,
     macro_buffer: wgpu::Buffer,
@@ -856,6 +858,17 @@ impl Lbm3dSolver {
 
         let inlet_open_cells = Self::count_inlet_open_cells(&config, sdf);
         let zones_uniform = Self::build_multi_zone_uniform_from_parts(&config, inlet_open_cells);
+        let initial_liquid_compress = config.fluid.is_liquid
+            && ((zones_uniform.inlet_rho_lb - 1.0).abs() > 0.05
+                || (zones_uniform.outlet_rho_lb - 1.0).abs() > 0.05);
+        if initial_liquid_compress {
+            log::warn!(
+                "Liquid fluid `{}` exceeds +/-5% weakly-compressible LBM density bound (inlet_rho_lb={:.4}, outlet_rho_lb={:.4}); cavitation/two-phase compressibility is not modeled.",
+                config.fluid.name,
+                zones_uniform.inlet_rho_lb,
+                zones_uniform.outlet_rho_lb
+            );
+        }
         let u_init_lb = if matches!(config.duct_bc.inlet, DuctInletMode::MassFlow { .. }) {
             zones_uniform.inlet_u_lb
         } else {
@@ -1440,6 +1453,8 @@ impl Lbm3dSolver {
                 last_internal_telemetry: None,
                 inlet_open_cells,
                 zones_uniform,
+                warned_rho_clamp: false,
+                warned_liquid_compressibility: initial_liquid_compress,
                 sdf_buffer,
                 macro_buffer,
                 dummy_scalar_buffer,
@@ -1533,6 +1548,8 @@ impl Lbm3dSolver {
                 last_internal_telemetry: None,
                 inlet_open_cells,
                 zones_uniform,
+                warned_rho_clamp: false,
+                warned_liquid_compressibility: initial_liquid_compress,
                 sdf_buffer,
                 macro_buffer,
                 dummy_scalar_buffer,
@@ -2385,6 +2402,19 @@ impl Lbm3dSolver {
     fn upload_zones_uniform(&mut self) {
         self.zones_uniform =
             Self::build_multi_zone_uniform_from_parts(&self.config, self.inlet_open_cells);
+        if self.config.fluid.is_liquid
+            && !self.warned_liquid_compressibility
+            && ((self.zones_uniform.inlet_rho_lb - 1.0).abs() > 0.05
+                || (self.zones_uniform.outlet_rho_lb - 1.0).abs() > 0.05)
+        {
+            log::warn!(
+                "Liquid fluid `{}` exceeds +/-5% weakly-compressible LBM density bound (inlet_rho_lb={:.4}, outlet_rho_lb={:.4}); cavitation/two-phase compressibility is not modeled.",
+                self.config.fluid.name,
+                self.zones_uniform.inlet_rho_lb,
+                self.zones_uniform.outlet_rho_lb
+            );
+            self.warned_liquid_compressibility = true;
+        }
         if let SolverBackend::Aa(aa) = &self.backend {
             self.gpu.queue.write_buffer(
                 &aa.zones_buffer,
@@ -2951,6 +2981,11 @@ impl Lbm3dSolver {
                 }
             }
 
+            let mut any_rho_clamped = false;
+            let mut clamp_sample = (0usize, 1.0_f64, 1.0_f32);
+            let mut any_liquid_rho_dev = false;
+            let mut liquid_rho_sample = 1.0_f32;
+
             for (i, port) in self
                 .config
                 .internal_flow
@@ -2984,11 +3019,12 @@ impl Lbm3dSolver {
                 } else {
                     delta_p_pa
                 };
-                let rho_target_i = if port.role == FanPortRole::Exhaust && port.has_suction {
-                    amb_rho_mean.clamp(0.95, 1.08)
+                let raw_target_rho = if port.role == FanPortRole::Exhaust && port.has_suction {
+                    amb_rho_mean
                 } else {
-                    (amb_rho_mean + 3.0 * p_fan_i / c_p).clamp(0.95, 1.08)
+                    amb_rho_mean + 3.0 * p_fan_i / c_p
                 };
+                let rho_target_i = raw_target_rho.clamp(0.95, 1.08);
                 // Zero-lag instantaneous characteristic impedance update guarantees passive acoustic damping (R = 0)
                 let e_p = p_fan_i - role_dp;
                 let du_char = 3.0_f64.sqrt() * e_p / c_p;
@@ -2996,9 +3032,25 @@ impl Lbm3dSolver {
                 let q_cap_m3s = cfm_to_m3s(1.05 * port.fan.q_max_cfm_at_pwm(port.pwm_pct));
                 let u_cap_lb = (q_cap_m3s / (a_grid_m2 * c_u)).clamp(0.002, 0.095) as f32;
                 let next_u = (cur_u[i] + du_step as f32).clamp(0.0002, u_cap_lb);
-                let next_rho = (f64::from(cur_rho[i])
-                    + gamma * (rho_target_i - f64::from(cur_rho[i])))
-                .clamp(0.95, 1.08) as f32;
+                let raw_next_rho =
+                    f64::from(cur_rho[i]) + gamma * (rho_target_i - f64::from(cur_rho[i]));
+                let next_rho = raw_next_rho.clamp(0.95, 1.08) as f32;
+                if raw_target_rho < 0.95
+                    || raw_target_rho > 1.08
+                    || raw_next_rho < 0.95
+                    || raw_next_rho > 1.08
+                {
+                    if !any_rho_clamped {
+                        clamp_sample = (i, raw_target_rho, next_rho);
+                    }
+                    any_rho_clamped = true;
+                }
+                if (next_rho - 1.0).abs() > 0.05 {
+                    if !any_liquid_rho_dev {
+                        liquid_rho_sample = next_rho;
+                    }
+                    any_liquid_rho_dev = true;
+                }
                 port.u_fan_lb = next_u;
                 port.rho_op_lb = next_rho;
             }
@@ -3006,6 +3058,31 @@ impl Lbm3dSolver {
             self.fan_ramp_len = dt_steps;
             self.fan_next_pq_step = step + u64::from(dt_steps);
             self.upload_fan_ports();
+
+            if any_rho_clamped && !self.warned_rho_clamp {
+                log::warn!(
+                    "Fan port {} operating density clamped to [0.95, 1.08] (raw_target_rho_lb={:.4}, clamped_rho_lb={:.4}); reduce fan P-Q dP/c_p or increase u_lb to maintain weakly-compressible LBM accuracy.",
+                    clamp_sample.0,
+                    clamp_sample.1,
+                    clamp_sample.2
+                );
+                self.warned_rho_clamp = true;
+            }
+            if self.config.fluid.is_liquid
+                && !self.warned_liquid_compressibility
+                && (any_liquid_rho_dev
+                    || (fan_rho_mean - 1.0).abs() > 0.05
+                    || (amb_rho_mean - 1.0).abs() > 0.05)
+            {
+                log::warn!(
+                    "Liquid fluid `{}` exceeds +/-5% weakly-compressible LBM density excursion (port_rho_lb={:.4}, fan_rho_mean={:.4}, amb_rho_mean={:.4}); cavitation/two-phase compressibility is not modeled.",
+                    self.config.fluid.name,
+                    liquid_rho_sample,
+                    fan_rho_mean,
+                    amb_rho_mean
+                );
+                self.warned_liquid_compressibility = true;
+            }
         }
 
         let telem = InternalFlowTelemetry {
@@ -5337,6 +5414,123 @@ mod tests {
         assert!(
             c_exhaust < 0.05,
             "Exhaust fan port must not inject passive scalar, got {c_exhaust}"
+        );
+    }
+
+    #[test]
+    fn auto_turbulence_threshold_uses_wale_at_re_100k() {
+        let mut cfg = Lbm3dConfig {
+            turbulence: TurbulenceModel::Auto,
+            smagorinsky_cs: 0.16,
+            ..Default::default()
+        };
+        cfg.re_override = Some(400.0);
+        assert_eq!(cfg.effective_turbulence(), TurbulenceModel::None);
+        cfg.re_override = Some(100_000.0);
+        assert_eq!(cfg.effective_turbulence(), TurbulenceModel::Wale);
+        cfg.re_override = Some(250_000.0);
+        assert_eq!(cfg.effective_turbulence(), TurbulenceModel::Wale);
+        cfg.re_override = Some(350_000.0);
+        assert_eq!(cfg.effective_turbulence(), TurbulenceModel::WaleWallModeled);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gpu_wmles_naca0012_zero_aoa_positive_drag_and_symmetry() {
+        let gpu = GpuContext::new_headless_blocking().expect("GPU context");
+        let (nx, ny, nz) = (384_u32, 160_u32, 4_u32);
+        let chord = 96.0_f64;
+        let x_le = 120.0_f64;
+        let cy = 0.5 * f64::from(ny - 1);
+
+        // Closed NACA 0012 polyline (upper TE->LE, lower LE->TE) for exact 2D signed distance
+        let n_half = 80_usize;
+        let half_thick = |s: f64| -> f64 {
+            5.0 * 0.12
+                * chord
+                * (0.2969 * s.sqrt() - 0.1260 * s - 0.3516 * s * s + 0.2843 * s.powi(3)
+                    - 0.1036 * s.powi(4))
+        };
+        let mut poly: Vec<[f64; 2]> = Vec::with_capacity(2 * n_half + 1);
+        for k in 0..=n_half {
+            let beta = std::f64::consts::PI * (k as f64) / (n_half as f64);
+            let s = 0.5 * (1.0 - beta.cos());
+            let yt = if k == n_half { 0.0 } else { half_thick(s) };
+            poly.push([x_le + chord * s, cy + yt]);
+        }
+        for k in (1..n_half).rev() {
+            let beta = std::f64::consts::PI * (k as f64) / (n_half as f64);
+            let s = 0.5 * (1.0 - beta.cos());
+            poly.push([x_le + chord * s, cy - half_thick(s)]);
+        }
+
+        let mut sdf = vec![0.0_f32; (nx * ny * nz) as usize];
+        for y in 0..ny {
+            let py = f64::from(y);
+            for x in 0..nx {
+                let px = f64::from(x);
+                let mut min_d2 = f64::INFINITY;
+                for e in 0..poly.len() {
+                    let a = poly[e];
+                    let b = poly[(e + 1) % poly.len()];
+                    let abx = b[0] - a[0];
+                    let aby = b[1] - a[1];
+                    let len2 = abx * abx + aby * aby;
+                    let t = if len2 > 1.0e-18 {
+                        (((px - a[0]) * abx + (py - a[1]) * aby) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let dx = px - (a[0] + t * abx);
+                    let dy = py - (a[1] + t * aby);
+                    min_d2 = min_d2.min(dx * dx + dy * dy);
+                }
+                let s = (px - x_le) / chord;
+                let inside = (0.0..=1.0).contains(&s) && (py - cy).abs() < half_thick(s);
+                let d = min_d2.sqrt() as f32;
+                let val = if inside { -d } else { d };
+                for z in 0..nz {
+                    sdf[(x + nx * (y + ny * z)) as usize] = val;
+                }
+            }
+        }
+
+        let cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_lb: 0.06,
+            re_override: Some(250_000.0),
+            char_length_lb: chord as f32,
+            frontal_area_lb: 0.12 * chord * f64::from(nz),
+            planform_area_lb: chord * f64::from(nz),
+            smagorinsky_cs: 0.14,
+            turbulence: TurbulenceModel::WaleWallModeled,
+            collision: CollisionModel::Cumulant,
+            z_periodic: true,
+            area_mode: AreaMode::Planform,
+            ..Default::default()
+        };
+        let mut solver = Lbm3dSolver::new(gpu, cfg, &sdf).expect("wmles naca0012 solver");
+        solver.step_batch(2000, false).expect("warmup");
+        let mut cd_sum = 0.0;
+        let mut cl_sum = 0.0;
+        for _ in 0..8 {
+            let s = solver.step_and_sample_force(50).expect("sample");
+            assert_eq!(s.bad_cells, 0);
+            cd_sum += s.cd;
+            cl_sum += s.cl;
+        }
+        let cd = cd_sum / 8.0;
+        let cl = cl_sum / 8.0;
+        println!("GPU_WMLES_NACA0012_0DEG Cd={cd:.4} Cl={cl:.4}");
+        assert!(
+            cd > 0.005 && cd < 0.06,
+            "Expected positive NACA 0012 WMLES Cd in (0.005, 0.06), got {cd:.4}"
+        );
+        assert!(
+            cl.abs() < 0.02,
+            "Expected symmetric NACA 0012 |Cl| < 0.02, got {cl:.4}"
         );
     }
 }
