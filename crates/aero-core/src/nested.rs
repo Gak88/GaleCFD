@@ -207,6 +207,12 @@ impl NestedGridSolver {
                 )));
             }
 
+            let projected_porous = Self::project_porous_zones_to_child(
+                &parent_cfg,
+                spec.origin_in_parent,
+                spec.dims,
+                &parent_cfg.porous_zones,
+            );
             let child_cfg = Lbm3dConfig {
                 nx: nx_f,
                 ny: ny_f,
@@ -225,7 +231,7 @@ impl NestedGridSolver {
                     GroundMode::FreeSlip
                 },
                 top_wall_velocity: [0.0; 3],
-                porous_zones: Vec::new(),
+                porous_zones: projected_porous,
                 duct_bc: crate::porous::DuctBoundaryConfig::default(),
                 passive_scalar: crate::scalar::PassiveScalarConfig::default(),
                 ..parent_cfg
@@ -590,6 +596,103 @@ impl NestedGridSolver {
         }
     }
 
+    /// Projects active porous-media zones from parent lattice space onto a 2:1 finer child patch
+    /// using the exact staggered cell correspondence `xf = 2 * (xc - origin) + 0.5` (`grid_couple.wgsl`),
+    /// culling zones whose rotated conservative AABB does not intersect `[0..dims-1]`.
+    #[must_use]
+    pub fn project_porous_zones_to_child(
+        parent_cfg: &Lbm3dConfig,
+        origin_in_parent: [u32; 3],
+        child_dims: [u32; 3],
+        zones: &[crate::porous::PorousZone],
+    ) -> Vec<crate::porous::PorousZone> {
+        let fx_p = parent_cfg.nx.saturating_sub(1) as f32;
+        let fy_p = parent_cfg.ny.saturating_sub(1) as f32;
+        let fz_p = parent_cfg.nz.saturating_sub(1) as f32;
+        let max_c = [
+            child_dims[0].saturating_sub(1) as f32,
+            child_dims[1].saturating_sub(1) as f32,
+            child_dims[2].saturating_sub(1) as f32,
+        ];
+        let ox = origin_in_parent[0] as f32;
+        let oy = origin_in_parent[1] as f32;
+        let oz = origin_in_parent[2] as f32;
+
+        let mut out = Vec::new();
+        for zone in zones.iter().filter(|z| z.enabled) {
+            let c_p = zone.center_lb_override.unwrap_or([
+                zone.center_norm[0].clamp(0.0, 1.0) * fx_p,
+                zone.center_norm[1].clamp(0.0, 1.0) * fy_p,
+                zone.center_norm[2].clamp(0.0, 1.0) * fz_p,
+            ]);
+            let he_p = zone.half_extents_lb_override.unwrap_or([
+                zone.half_extents_norm[0].clamp(0.001, 0.5) * parent_cfg.nx as f32,
+                zone.half_extents_norm[1].clamp(0.001, 0.5) * parent_cfg.ny as f32,
+                zone.half_extents_norm[2].clamp(0.001, 0.5) * parent_cfg.nz as f32,
+            ]);
+            let c_c = [
+                2.0 * (c_p[0] - ox) + 0.5,
+                2.0 * (c_p[1] - oy) + 0.5,
+                2.0 * (c_p[2] - oz) + 0.5,
+            ];
+            let he_c = [2.0 * he_p[0], 2.0 * he_p[1], 2.0 * he_p[2]];
+
+            let [e1, e2, e3] = zone.local_basis();
+            let hz_eff = if zone.shape == crate::porous::PorousShape::Cylinder {
+                he_c[1]
+            } else {
+                he_c[2]
+            };
+            let mut overlaps = true;
+            for k in 0..3 {
+                let span =
+                    (e1[k] * he_c[0]).abs() + (e2[k] * he_c[1]).abs() + (e3[k] * hz_eff).abs();
+                if c_c[k] + span < 0.0 || c_c[k] - span > max_c[k] {
+                    overlaps = false;
+                    break;
+                }
+            }
+            if overlaps {
+                let mut child_zone = zone.clone();
+                child_zone.center_lb_override = Some(c_c);
+                child_zone.half_extents_lb_override = Some(he_c);
+                out.push(child_zone);
+            }
+        }
+        out
+    }
+
+    /// Updates porous-media zones on the coarsest grid and recursively projects coordinates
+    /// onto every nested child patch.
+    pub fn set_porous_zones(&mut self, zones: Vec<crate::porous::PorousZone>) {
+        self.levels[0].set_porous_zones(zones);
+        for lvl_idx in 1..self.levels.len() {
+            let origin = self.couplings[lvl_idx - 1].origin_in_parent;
+            let parent_cfg = self.levels[lvl_idx - 1].config().clone();
+            let child_dims = {
+                let c = self.levels[lvl_idx].config();
+                [c.nx, c.ny, c.nz]
+            };
+            let projected = Self::project_porous_zones_to_child(
+                &parent_cfg,
+                origin,
+                child_dims,
+                &parent_cfg.porous_zones,
+            );
+            self.levels[lvl_idx].set_porous_zones(projected);
+        }
+    }
+
+    /// Updates outer-domain duct boundary conditions on the coarsest grid level
+    /// (inner nested patches couple exclusively via C2F/F2C ghost cells).
+    pub fn set_duct_bc(
+        &mut self,
+        bc: crate::porous::DuctBoundaryConfig,
+        coarse_sdf: Option<&[f32]>,
+    ) {
+        self.levels[0].set_duct_bc(bc, coarse_sdf);
+    }
+
     #[must_use]
     pub fn levels(&self) -> &[Lbm3dSolver] {
         &self.levels
@@ -911,6 +1014,73 @@ mod tests {
         assert!(
             couette_l2_pct < 0.5,
             "Couette oy==0 bottom boundary L2 {couette_l2_pct:.4}% >= 0.5%"
+        );
+    }
+
+    #[test]
+    fn porous_zone_child_projection_maps_and_culls() {
+        use crate::porous::{PorousPreset, PorousZone};
+
+        let parent = Lbm3dConfig {
+            nx: 64,
+            ny: 32,
+            nz: 32,
+            ..Default::default()
+        };
+
+        let mut inside = PorousZone::from_preset(PorousPreset::Custom);
+        inside.center_lb_override = Some([28.0, 16.0, 15.0]);
+        inside.half_extents_lb_override = Some([3.0, 4.0, 2.5]);
+
+        let mut outside = PorousZone::from_preset(PorousPreset::DustFilter);
+        outside.center_lb_override = Some([4.0, 4.0, 4.0]);
+        outside.half_extents_lb_override = Some([2.0, 2.0, 2.0]);
+
+        let mut rotated_overlap = PorousZone::from_preset(PorousPreset::Honeycomb);
+        rotated_overlap.center_lb_override = Some([19.0, 16.0, 16.0]);
+        rotated_overlap.half_extents_lb_override = Some([3.0, 0.5, 0.5]);
+        rotated_overlap.rotation_deg = [0.0, 0.0, 45.0];
+
+        let mut disabled = inside.clone();
+        disabled.enabled = false;
+
+        let origin = [20, 8, 8];
+        let child_dims = [32, 32, 32];
+        let projected = NestedGridSolver::project_porous_zones_to_child(
+            &parent,
+            origin,
+            child_dims,
+            &[inside.clone(), outside, rotated_overlap, disabled],
+        );
+        assert_eq!(projected.len(), 2);
+
+        let p0 = &projected[0];
+        let c0 = p0.center_lb_override.expect("center override");
+        let he0 = p0.half_extents_lb_override.expect("he override");
+        assert!((c0[0] - (2.0 * (28.0 - 20.0) + 0.5)).abs() < 1.0e-5);
+        assert!((c0[1] - (2.0 * (16.0 - 8.0) + 0.5)).abs() < 1.0e-5);
+        assert!((c0[2] - (2.0 * (15.0 - 8.0) + 0.5)).abs() < 1.0e-5);
+        assert_eq!(he0, [6.0, 8.0, 5.0]);
+
+        // Verify 2-level cascade (lvl0 -> lvl1 -> lvl2)
+        let lvl1_cfg = Lbm3dConfig {
+            nx: child_dims[0],
+            ny: child_dims[1],
+            nz: child_dims[2],
+            ..parent
+        };
+        let proj2 = NestedGridSolver::project_porous_zones_to_child(
+            &lvl1_cfg,
+            [10, 10, 10],
+            [24, 24, 24],
+            &projected[..1],
+        );
+        assert_eq!(proj2.len(), 1);
+        let c2 = proj2[0].center_lb_override.unwrap();
+        assert!((c2[0] - (2.0 * (c0[0] - 10.0) + 0.5)).abs() < 1.0e-5);
+        assert_eq!(
+            proj2[0].half_extents_lb_override.unwrap(),
+            [12.0, 16.0, 10.0]
         );
     }
 }

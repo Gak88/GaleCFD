@@ -560,8 +560,10 @@ fn collide_cumulant_cell(
 
     var rho_target = rho;
     var uy_eff = uy;
-    let has_duct_or_porous = zones_cfg.num_porous > 0u || zones_cfg.duct_inlet_mode != 0u || zones_cfg.duct_outlet_mode != 0u;
-    let skip_sponges = (u.flags & 68610u) != 0u || has_duct_or_porous; // x_periodic | is_nested | disable_sponges | internal_flow | porous/duct
+    // Keep outlet/top/bottom sponges active for external porous flows (screens, radiators, porous bodies);
+    // only skip sponges when explicit duct inlet/outlet BCs or domain-wide flags control the boundaries.
+    let has_duct_bc = zones_cfg.duct_inlet_mode != 0u || zones_cfg.duct_outlet_mode != 0u;
+    let skip_sponges = (u.flags & 68610u) != 0u || has_duct_bc; // x_periodic | is_nested | disable_sponges | internal_flow | duct_bc
     if !skip_sponges {
         if x < 4u {
             let s_in = 1.0 - f32(x) * 0.25;

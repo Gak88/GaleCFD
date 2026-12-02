@@ -1,7 +1,7 @@
 //! Headless CLI execution for 2D/3D simulations, screenshots, CSV telemetry, and asset generation.
 
 use crate::project::ProjectFile;
-use crate::scene_tree::SceneTree;
+use crate::scene_tree::{SceneTree, SceneZoneBounds};
 use aero_core::{
     find_fan_preset, AreaMode, DuctBoundaryConfig, DuctInletMode, FanShape, FanSpec, FlowAxis,
     FluidPreset, FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset, GroundMode,
@@ -1326,7 +1326,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
     };
     let _ = &mut fluid;
 
-    let porous_zones: Vec<PorousZone> = project_opt
+    let mut porous_zones: Vec<PorousZone> = project_opt
         .as_ref()
         .map(|p| p.porous_zones.clone())
         .unwrap_or_default();
@@ -1388,6 +1388,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         });
 
     let vox_t0 = Instant::now();
+    let mut scene_zone_bounds: Option<SceneZoneBounds> = None;
     let voxel = if let Some(ref proj) = project_opt {
         let tree = proj.into_scene_tree();
         let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
@@ -1399,12 +1400,9 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             }
         };
         let build = tree.build_voxel_grid(nx, ny, nz, Some(&transform_cfg));
-        if build.inlet_patch_bounds_lb.is_some() {
-            duct_bc.inlet_patch_bounds_lb = build.inlet_patch_bounds_lb;
-        }
-        if build.outlet_patch_bounds_lb.is_some() {
-            duct_bc.outlet_patch_bounds_lb = build.outlet_patch_bounds_lb;
-        }
+        let zb = build.zone_bounds();
+        zb.apply_to_zones(nx, ny, nz, &mut duct_bc, &mut porous_zones, &mut []);
+        scene_zone_bounds = Some(zb);
         build.grid
     } else if let Some(path) = &args.threemf {
         let parts = load_3mf_file(path)?;
@@ -1419,12 +1417,9 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             }
         };
         let build = tree.build_voxel_grid(nx, ny, nz, Some(&transform_cfg));
-        if build.inlet_patch_bounds_lb.is_some() {
-            duct_bc.inlet_patch_bounds_lb = build.inlet_patch_bounds_lb;
-        }
-        if build.outlet_patch_bounds_lb.is_some() {
-            duct_bc.outlet_patch_bounds_lb = build.outlet_patch_bounds_lb;
-        }
+        let zb = build.zone_bounds();
+        zb.apply_to_zones(nx, ny, nz, &mut duct_bc, &mut porous_zones, &mut []);
+        scene_zone_bounds = Some(zb);
         build.grid
     } else {
         let mesh = load_cli_mesh(args)?;
@@ -1501,6 +1496,9 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             if !proj.ports.is_empty() {
                 setup.internal_flow.ports = proj.ports.clone();
             }
+        }
+        if let Some(ref zb) = scene_zone_bounds {
+            zb.apply_to_ports(nx, ny, nz, &mut setup.internal_flow.ports);
         }
         let turb = if matches!(turbulence, TurbulenceModel::Auto) {
             TurbulenceModel::Wale

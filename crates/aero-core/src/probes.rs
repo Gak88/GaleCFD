@@ -375,6 +375,8 @@ impl ProbeEvaluator {
             mapped_at_creation: false,
         });
         self.cap_points = new_cap;
+        self.staging_mapped = false;
+        self.pending = None;
     }
 
     pub fn flush_pending(&mut self, gpu: &GpuContext) {

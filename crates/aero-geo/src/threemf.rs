@@ -53,7 +53,30 @@ fn find_eocd(bytes: &[u8]) -> Option<usize> {
     None
 }
 
-fn extract_zip_entry(bytes: &[u8], predicate: impl Fn(&str) -> bool) -> Result<Vec<u8>, GeoError> {
+fn normalize_zip_model_path(raw: &str) -> Option<String> {
+    let s = raw.trim().replace('\\', "/");
+    let mut parts = Vec::new();
+    for seg in s.trim_start_matches('/').split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return None;
+        }
+        parts.push(seg.to_ascii_lowercase());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn extract_zip_entry(
+    bytes: &[u8],
+    remaining_budget: &mut usize,
+    predicate: impl Fn(&str) -> bool,
+) -> Result<Vec<u8>, GeoError> {
     let eocd = find_eocd(bytes)
         .ok_or_else(|| GeoError::InvalidFormat("Not a valid ZIP / .3mf archive".to_string()))?;
     let total_entries = (read_u16_le(bytes, eocd + 10).unwrap_or(0) as usize).min(MAX_ZIP_ENTRIES);
@@ -90,9 +113,10 @@ fn extract_zip_entry(bytes: &[u8], predicate: impl Fn(&str) -> bool) -> Result<V
         if !predicate(&entry_name) {
             continue;
         }
-        if uncomp_size > MAX_DECOMPRESSED_BYTES || comp_size > bytes.len() {
+        let budget = *remaining_budget;
+        if uncomp_size > MAX_DECOMPRESSED_BYTES || uncomp_size > budget || comp_size > bytes.len() {
             return Err(GeoError::InvalidFormat(
-                ".3mf entry exceeds 64 MiB safety limit".to_string(),
+                ".3mf archive exceeds 64 MiB decompressed safety budget".to_string(),
             ));
         }
         if local_off + 30 > bytes.len()
@@ -116,18 +140,27 @@ fn extract_zip_entry(bytes: &[u8], predicate: impl Fn(&str) -> bool) -> Result<V
             })?;
         let payload = &bytes[data_start..data_end];
 
-        return match method {
-            0 => Ok(payload.to_vec()),
-            8 => decompress_to_vec_with_limit(payload, MAX_DECOMPRESSED_BYTES)
-                .map_err(|e| GeoError::InvalidFormat(format!(".3mf DEFLATE error: {e:?}"))),
-            other => Err(GeoError::InvalidFormat(format!(
-                "Unsupported .3mf ZIP compression method {other}"
-            ))),
+        let data = match method {
+            0 => payload.to_vec(),
+            8 => decompress_to_vec_with_limit(payload, budget)
+                .map_err(|e| GeoError::InvalidFormat(format!(".3mf DEFLATE error: {e:?}")))?,
+            other => {
+                return Err(GeoError::InvalidFormat(format!(
+                    "Unsupported .3mf ZIP compression method {other}"
+                )));
+            }
         };
+        if data.len() > budget {
+            return Err(GeoError::InvalidFormat(
+                ".3mf archive exceeds 64 MiB decompressed safety budget".to_string(),
+            ));
+        }
+        *remaining_budget = budget - data.len();
+        return Ok(data);
     }
 
     Err(GeoError::InvalidFormat(
-        "No 3D/3dmodel.model found inside .3mf archive".to_string(),
+        "Requested .model entry not found inside .3mf archive".to_string(),
     ))
 }
 
@@ -135,6 +168,7 @@ fn extract_zip_entry(bytes: &[u8], predicate: impl Fn(&str) -> bool) -> Result<V
 struct ComponentRef {
     object_id: String,
     transform: Mat4,
+    path: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -150,6 +184,7 @@ struct ModelObject {
 struct BuildItem {
     object_id: String,
     transform: Mat4,
+    path: Option<String>,
 }
 
 fn unit_scale_to_meters(unit: &str) -> f32 {
@@ -379,6 +414,7 @@ fn parse_model_xml(xml: &str) -> Result<ParsedModelXml, GeoError> {
                         obj.components.push(ComponentRef {
                             object_id: oid.to_string(),
                             transform: parse_3mf_transform(attr_get(&attrs, "transform")),
+                            path: attr_get(&attrs, "path").and_then(normalize_zip_model_path),
                         });
                     }
                 }
@@ -391,6 +427,7 @@ fn parse_model_xml(xml: &str) -> Result<ParsedModelXml, GeoError> {
                     build_items.push(BuildItem {
                         object_id: oid.to_string(),
                         transform: parse_3mf_transform(attr_get(&attrs, "transform")),
+                        path: attr_get(&attrs, "path").and_then(normalize_zip_model_path),
                     });
                 }
             }
@@ -401,25 +438,50 @@ fn parse_model_xml(xml: &str) -> Result<ParsedModelXml, GeoError> {
     if let Some(obj) = current_obj.take() {
         objects.insert(obj.id.clone(), obj);
     }
-    if objects.is_empty() {
+    if objects.is_empty() && build_items.is_empty() {
         return Err(GeoError::EmptyMesh);
     }
     Ok((unit_scale, objects, build_items))
 }
 
+fn load_or_get_cached_model<'a>(
+    bytes: &[u8],
+    model_path: &str,
+    remaining_budget: &mut usize,
+    models: &'a mut HashMap<String, ParsedModelXml>,
+) -> Option<&'a ParsedModelXml> {
+    if !models.contains_key(model_path) {
+        let raw = extract_zip_entry(bytes, remaining_budget, |name| {
+            normalize_zip_model_path(name).as_deref() == Some(model_path)
+        })
+        .ok()?;
+        let xml = std::str::from_utf8(&raw).ok()?;
+        let parsed = parse_model_xml(xml).ok()?;
+        models.insert(model_path.to_string(), parsed);
+    }
+    models.get(model_path)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn collect_object_parts(
+    archive_bytes: &[u8],
+    model_path: &str,
     object_id: &str,
     world_mat: Mat4,
     unit_scale: f32,
     label_hint: Option<&str>,
-    objects: &HashMap<String, ModelObject>,
+    remaining_budget: &mut usize,
+    models: &mut HashMap<String, ParsedModelXml>,
     depth: usize,
     out: &mut Vec<ThreeMfPart>,
 ) {
     if depth >= MAX_COMPONENT_DEPTH {
         return;
     }
-    let Some(obj) = objects.get(object_id) else {
+    let Some((local_unit_scale, obj)) = models
+        .get(model_path)
+        .and_then(|(us, objs, _)| objs.get(object_id).cloned().map(|o| (*us, o)))
+    else {
         return;
     };
 
@@ -459,42 +521,85 @@ fn collect_object_parts(
     }
 
     for comp in &obj.components {
+        let (target_model, child_world, child_scale) = if let Some(ext_path) = &comp.path {
+            if let Some((ext_unit, _, _)) =
+                load_or_get_cached_model(archive_bytes, ext_path, remaining_budget, models)
+            {
+                let ext_u = *ext_unit;
+                let ratio = if local_unit_scale > 0.0 {
+                    ext_u / local_unit_scale
+                } else {
+                    1.0
+                };
+                (
+                    ext_path.as_str(),
+                    world_mat * comp.transform * Mat4::from_scale(Vec3::splat(ratio)),
+                    unit_scale,
+                )
+            } else {
+                continue;
+            }
+        } else {
+            (model_path, world_mat * comp.transform, unit_scale)
+        };
         collect_object_parts(
+            archive_bytes,
+            target_model,
             &comp.object_id,
-            world_mat * comp.transform,
-            unit_scale,
+            child_world,
+            child_scale,
             Some(&obj.name),
-            objects,
+            remaining_budget,
+            models,
             depth + 1,
             out,
         );
     }
 }
 
-/// Loads all 3D parts and transforms from `.3mf` archive bytes without panicking.
+/// Loads all 3D parts and transforms from `.3mf` archive bytes without panicking,
+/// including Production Extension external `.model` references (`p:path`).
 pub fn load_3mf_bytes(bytes: &[u8], fallback_name: &str) -> Result<Vec<ThreeMfPart>, GeoError> {
-    let model_bytes = extract_zip_entry(bytes, |name| {
-        let low = name.replace('\\', "/").to_ascii_lowercase();
-        let trimmed = low.trim_start_matches('/');
-        trimmed == "3d/3dmodel.model"
+    let mut remaining_budget = MAX_DECOMPRESSED_BYTES;
+    let model_bytes = extract_zip_entry(bytes, &mut remaining_budget, |name| {
+        normalize_zip_model_path(name).as_deref() == Some("3d/3dmodel.model")
     })
-    .or_else(|_| extract_zip_entry(bytes, |name| name.to_ascii_lowercase().ends_with(".model")))?;
+    .or_else(|_| {
+        remaining_budget = MAX_DECOMPRESSED_BYTES;
+        extract_zip_entry(bytes, &mut remaining_budget, |name| {
+            name.to_ascii_lowercase().ends_with(".model")
+        })
+    })?;
 
     let xml = std::str::from_utf8(&model_bytes)
         .map_err(|_| GeoError::InvalidFormat("3dmodel.model is not valid UTF-8".to_string()))?;
-    let (unit_scale, objects, build_items) = parse_model_xml(xml)?;
+    let (root_unit_scale, root_objects, build_items) = parse_model_xml(xml)?;
+    let root_key = "3d/3dmodel.model".to_string();
+    let mut models: HashMap<String, ParsedModelXml> = HashMap::new();
+    let root_obj_keys: Vec<String> = if build_items.is_empty() {
+        let mut keys: Vec<String> = root_objects.keys().cloned().collect();
+        keys.sort();
+        keys
+    } else {
+        Vec::new()
+    };
+    models.insert(
+        root_key.clone(),
+        (root_unit_scale, root_objects, build_items.clone()),
+    );
 
     let mut parts = Vec::new();
     if build_items.is_empty() {
-        let mut keys: Vec<&String> = objects.keys().collect();
-        keys.sort();
-        for key in keys {
+        for key in &root_obj_keys {
             collect_object_parts(
+                bytes,
+                &root_key,
                 key,
                 Mat4::IDENTITY,
-                unit_scale,
+                root_unit_scale,
                 Some(fallback_name),
-                &objects,
+                &mut remaining_budget,
+                &mut models,
                 0,
                 &mut parts,
             );
@@ -507,12 +612,34 @@ pub fn load_3mf_bytes(bytes: &[u8], fallback_name: &str) -> Result<Vec<ThreeMfPa
                 None
             };
             let before = parts.len();
+            let (target_model, item_world) = if let Some(ext_path) = &item.path {
+                if let Some((ext_unit, _, _)) =
+                    load_or_get_cached_model(bytes, ext_path, &mut remaining_budget, &mut models)
+                {
+                    let ratio = if root_unit_scale > 0.0 {
+                        *ext_unit / root_unit_scale
+                    } else {
+                        1.0
+                    };
+                    (
+                        ext_path.as_str(),
+                        item.transform * Mat4::from_scale(Vec3::splat(ratio)),
+                    )
+                } else {
+                    continue;
+                }
+            } else {
+                (root_key.as_str(), item.transform)
+            };
             collect_object_parts(
+                bytes,
+                target_model,
                 &item.object_id,
-                item.transform,
-                unit_scale,
+                item_world,
+                root_unit_scale,
                 hint,
-                &objects,
+                &mut remaining_budget,
+                &mut models,
                 0,
                 &mut parts,
             );
@@ -708,5 +835,149 @@ mod tests {
             }
             let _ = load_3mf_bytes(&buf, "fuzz.3mf");
         }
+    }
+
+    fn build_multi_entry_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut zip = Vec::new();
+        let mut central = Vec::new();
+        for &(name, payload) in entries {
+            let crc = crc32_ieee(payload);
+            let local_off = zip.len() as u32;
+            let name_b = name.as_bytes();
+            zip.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+            zip.extend_from_slice(&20_u16.to_le_bytes());
+            zip.extend_from_slice(&0_u16.to_le_bytes());
+            zip.extend_from_slice(&0_u16.to_le_bytes());
+            zip.extend_from_slice(&0_u16.to_le_bytes());
+            zip.extend_from_slice(&0_u16.to_le_bytes());
+            zip.extend_from_slice(&crc.to_le_bytes());
+            zip.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            zip.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            zip.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            zip.extend_from_slice(&0_u16.to_le_bytes());
+            zip.extend_from_slice(name_b);
+            zip.extend_from_slice(payload);
+
+            central.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+            central.extend_from_slice(&20_u16.to_le_bytes());
+            central.extend_from_slice(&20_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u16.to_le_bytes());
+            central.extend_from_slice(&0_u32.to_le_bytes());
+            central.extend_from_slice(&local_off.to_le_bytes());
+            central.extend_from_slice(name_b);
+        }
+        let cd_off = zip.len() as u32;
+        let cd_len = central.len() as u32;
+        zip.extend_from_slice(&central);
+        let n = entries.len() as u16;
+        zip.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(&n.to_le_bytes());
+        zip.extend_from_slice(&n.to_le_bytes());
+        zip.extend_from_slice(&cd_len.to_le_bytes());
+        zip.extend_from_slice(&cd_off.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip
+    }
+
+    #[test]
+    fn threemf_production_extension_external_model_components() {
+        let part_a_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" name="ExternalWing" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="-1" y="-1" z="-1"/>
+          <vertex x="1" y="-1" z="-1"/>
+          <vertex x="1" y="1" z="-1"/>
+          <vertex x="-1" y="1" z="-1"/>
+          <vertex x="-1" y="-1" z="1"/>
+          <vertex x="1" y="-1" z="1"/>
+          <vertex x="1" y="1" z="1"/>
+          <vertex x="-1" y="1" z="1"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="3" v3="2"/>
+          <triangle v1="4" v2="5" v3="6"/><triangle v1="4" v2="6" v3="7"/>
+          <triangle v1="0" v2="1" v3="5"/><triangle v1="0" v2="5" v3="4"/>
+          <triangle v1="2" v2="3" v3="7"/><triangle v1="2" v2="7" v3="6"/>
+          <triangle v1="0" v2="4" v3="7"/><triangle v1="0" v2="7" v3="3"/>
+          <triangle v1="1" v2="2" v3="6"/><triangle v1="1" v2="6" v3="5"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+</model>"#;
+        let part_b_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="meter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="2" name="MeterPod" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="-0.5" y="-0.5" z="-0.5"/>
+          <vertex x="0.5" y="-0.5" z="-0.5"/>
+          <vertex x="0.5" y="0.5" z="-0.5"/>
+          <vertex x="-0.5" y="0.5" z="-0.5"/>
+          <vertex x="-0.5" y="-0.5" z="0.5"/>
+          <vertex x="0.5" y="-0.5" z="0.5"/>
+          <vertex x="0.5" y="0.5" z="0.5"/>
+          <vertex x="-0.5" y="0.5" z="0.5"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="3" v3="2"/>
+          <triangle v1="4" v2="5" v3="6"/><triangle v1="4" v2="6" v3="7"/>
+          <triangle v1="0" v2="1" v3="5"/><triangle v1="0" v2="5" v3="4"/>
+          <triangle v1="2" v2="3" v3="7"/><triangle v1="2" v2="7" v3="6"/>
+          <triangle v1="0" v2="4" v3="7"/><triangle v1="0" v2="7" v3="3"/>
+          <triangle v1="1" v2="2" v3="6"/><triangle v1="1" v2="6" v3="5"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+</model>"#;
+        let root_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="meter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <resources>
+    <object id="10" name="ParentAssembly" type="model">
+      <components>
+        <component objectid="1" p:path="/3D/Objects/part_a.model" transform="1 0 0 0 1 0 0 0 1 4.0 0.0 0.0"/>
+        <component objectid="99" p:path="/../evil.model"/>
+      </components>
+    </object>
+  </resources>
+  <build>
+    <item objectid="10" transform="1 0 0 0 1 0 0 0 1 0.0 1.0 0.0"/>
+    <item objectid="2" p:path="/3D/Objects/part_b.model" transform="1 0 0 0 1 0 0 0 1 0.0 -2.0 3.0"/>
+  </build>
+</model>"#;
+        let bytes = build_multi_entry_zip(&[
+            ("3D/Objects/part_a.model", part_a_xml.as_bytes()),
+            ("3D/Objects/part_b.model", part_b_xml.as_bytes()),
+            ("3D/3dmodel.model", root_xml.as_bytes()),
+        ]);
+
+        let parts = load_3mf_bytes(&bytes, "prod.3mf").expect("Production 3mf load");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].name, "ExternalWing");
+        assert!((parts[0].mesh.center().x - 4.0).abs() < 1e-4);
+        assert!((parts[0].mesh.center().y - 1.0).abs() < 1e-4);
+        assert!((parts[0].mesh.extent().x - 0.002).abs() < 1e-5);
+        assert_eq!(parts[1].name, "MeterPod");
+        assert!((parts[1].mesh.center().y + 2.0).abs() < 1e-4);
+        assert!((parts[1].mesh.center().z - 3.0).abs() < 1e-4);
+        assert!((parts[1].mesh.extent().x - 1.0).abs() < 1e-4);
     }
 }

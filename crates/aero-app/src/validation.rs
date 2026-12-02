@@ -517,6 +517,10 @@ fn run_porous_darcy_forchheimer_benchmark(gpu: &GpuContext) -> Result<BenchSumma
         porous_zones: vec![pz_lin],
         ..Default::default()
     };
+    let cfg_lin_f16 = Lbm3dConfig {
+        precision: StoragePrecision::F16,
+        ..cfg_lin.clone()
+    };
     let mut solver_lin = Lbm3dSolver::new(gpu.clone(), cfg_lin, &sdf)?;
     let t0 = Instant::now();
     solver_lin.step_batch(2000, true)?;
@@ -544,6 +548,28 @@ fn run_porous_darcy_forchheimer_benchmark(gpu: &GpuContext) -> Result<BenchSumma
         length_m,
     );
     let err_lin = ((dp_gpu_lin - dp_ana_lin) / dp_ana_lin.abs().max(1e-9)).abs() * 100.0;
+
+    let mut solver_f16 = Lbm3dSolver::new(gpu.clone(), cfg_lin_f16, &sdf)?;
+    solver_f16.step_batch(2000, true)?;
+    let (mut dp_sum_f16, mut u_sum_f16) = (0.0_f64, 0.0_f64);
+    for _ in 0..8 {
+        solver_f16.step_batch(56, true)?;
+        let mf = solver_f16.read_macro_field()?;
+        dp_sum_f16 +=
+            ((mean_comp_slice(&mf, 8..14, 3) - mean_comp_slice(&mf, 50..56, 3)) / 3.0) * c_p_lin;
+        u_sum_f16 += mean_comp_slice(&mf, 22..42, 0) * c_u_lin;
+    }
+    let stats_f16 = solver_f16.read_stats(&sdf)?;
+    let dp_gpu_f16 = dp_sum_f16 / 8.0;
+    let dp_ana_f16 = analytical_darcy_forchheimer_dp(
+        fluid.dynamic_viscosity_pa_s,
+        fluid.density_kg_m3,
+        1.5e7,
+        0.0,
+        u_sum_f16 / 8.0,
+        length_m,
+    );
+    let err_lin_f16 = ((dp_gpu_f16 - dp_ana_f16) / dp_ana_f16.abs().max(1e-9)).abs() * 100.0;
 
     let mut pz_quad = PorousZone::from_preset(PorousPreset::Custom);
     pz_quad.center_lb_override = Some([31.5, 5.5, 5.5]);
@@ -626,16 +652,22 @@ fn run_porous_darcy_forchheimer_benchmark(gpu: &GpuContext) -> Result<BenchSumma
         }
     }
     let defl = (sum_uy / sum_ux.abs().max(1e-9)).abs();
-    let max_err = err_lin.max(err_quad);
-    let passed = err_lin < 1.0 && err_quad < 1.0 && (0.85..=1.15).contains(&defl);
+    let max_err = err_lin.max(err_quad).max(err_lin_f16);
+    let passed = stats_f16.bad_cells == 0
+        && err_lin < 1.0
+        && err_quad < 1.0
+        && err_lin_f16 < 1.5
+        && (0.85..=1.15).contains(&defl);
 
     Ok(BenchSummary {
         name: "6. Porous Darcy-Forchheimer + 45°".to_string(),
         grid: format!("{nx}x{ny}x{nz}"),
-        reynolds: "Darcy+Quad+45deg".to_string(),
-        measured: format!("lin={err_lin:.2}%, quad={err_quad:.2}%, |uy/ux|={defl:.3}"),
+        reynolds: "Darcy+Quad+45deg+F16".to_string(),
+        measured: format!(
+            "lin={err_lin:.2}%, quad={err_quad:.2}%, f16={err_lin_f16:.2}%, |uy/ux|={defl:.3}"
+        ),
         literature: "ΔP=(μDu+½ρFu²)L, tan45°=1.0".to_string(),
-        pass_band: "<1% ΔP, [0.85,1.15]".to_string(),
+        pass_band: "<1% F32, <1.5% F16, [0.85,1.15]".to_string(),
         error_pct: format!("{max_err:.3}%"),
         mlups,
         vram_mib,
@@ -766,6 +798,10 @@ fn run_flux_plane_conservation_benchmark(gpu: &GpuContext) -> Result<BenchSummar
         duct_bc,
         ..Default::default()
     };
+    let cfg_f16 = Lbm3dConfig {
+        precision: StoragePrecision::F16,
+        ..cfg.clone()
+    };
     let mut solver = Lbm3dSolver::new(gpu.clone(), cfg, &sdf)?;
     let t0 = Instant::now();
     solver.step_batch(3500, true)?;
@@ -775,30 +811,28 @@ fn run_flux_plane_conservation_benchmark(gpu: &GpuContext) -> Result<BenchSummar
     let stats = solver.read_stats(&sdf)?;
 
     let mut eval = ProbeEvaluator::new(gpu);
-    let res = eval.eval_batch_blocking(
-        &solver,
-        &ProbeEvalRequest {
-            point: None,
-            rake: None,
-            flux_planes: vec![
-                FluxPlaneSpec {
-                    name: "Up".into(),
-                    center_norm: [0.25, 0.5, 0.5],
-                    ..Default::default()
-                },
-                FluxPlaneSpec {
-                    name: "Mid".into(),
-                    center_norm: [0.50, 0.5, 0.5],
-                    ..Default::default()
-                },
-                FluxPlaneSpec {
-                    name: "Down".into(),
-                    center_norm: [0.75, 0.5, 0.5],
-                    ..Default::default()
-                },
-            ],
-        },
-    )?;
+    let planes_req = ProbeEvalRequest {
+        point: None,
+        rake: None,
+        flux_planes: vec![
+            FluxPlaneSpec {
+                name: "Up".into(),
+                center_norm: [0.25, 0.5, 0.5],
+                ..Default::default()
+            },
+            FluxPlaneSpec {
+                name: "Mid".into(),
+                center_norm: [0.50, 0.5, 0.5],
+                ..Default::default()
+            },
+            FluxPlaneSpec {
+                name: "Down".into(),
+                center_norm: [0.75, 0.5, 0.5],
+                ..Default::default()
+            },
+        ],
+    };
+    let res = eval.eval_batch_blocking(&solver, &planes_req)?;
     let m0 = res.flux_planes[0].mass_flow_kg_s;
     let m1 = res.flux_planes[1].mass_flow_kg_s;
     let m2 = res.flux_planes[2].mass_flow_kg_s;
@@ -806,16 +840,34 @@ fn run_flux_plane_conservation_benchmark(gpu: &GpuContext) -> Result<BenchSummar
     let drift_12 = ((m2 - m1) / m0.abs().max(1e-9)).abs() * 100.0;
     let max_drift = drift_01.max(drift_12);
     let target_err = ((m1 - 0.05) / 0.05).abs() * 100.0;
-    let passed = stats.bad_cells == 0 && max_drift < 0.5 && target_err < 1.0;
+
+    let mut solver_f16 = Lbm3dSolver::new(gpu.clone(), cfg_f16, &sdf)?;
+    solver_f16.step_batch(3500, true)?;
+    let stats_f16 = solver_f16.read_stats(&sdf)?;
+    let res_f16 = eval.eval_batch_blocking(&solver_f16, &planes_req)?;
+    let m0_f16 = res_f16.flux_planes[0].mass_flow_kg_s;
+    let m1_f16 = res_f16.flux_planes[1].mass_flow_kg_s;
+    let m2_f16 = res_f16.flux_planes[2].mass_flow_kg_s;
+    let drift_01_f16 = ((m1_f16 - m0_f16) / m0_f16.abs().max(1e-9)).abs() * 100.0;
+    let drift_12_f16 = ((m2_f16 - m1_f16) / m0_f16.abs().max(1e-9)).abs() * 100.0;
+    let max_drift_f16 = drift_01_f16.max(drift_12_f16);
+    let target_err_f16 = ((m1_f16 - 0.05) / 0.05).abs() * 100.0;
+
+    let passed = stats.bad_cells == 0
+        && max_drift < 0.5
+        && target_err < 1.0
+        && stats_f16.bad_cells == 0
+        && max_drift_f16 < 0.5
+        && target_err_f16 < 1.0;
 
     Ok(BenchSummary {
         name: "8. FluxPlane Mass Conservation".to_string(),
         grid: format!("{nx}x{ny}x{nz}"),
-        reynolds: "m_dot=0.05 kg/s".to_string(),
-        measured: format!("m0={m0:.5}, m1={m1:.5}, m2={m2:.5}"),
+        reynolds: "m_dot=0.05 kg/s (F32+F16)".to_string(),
+        measured: format!("m0={m0:.5}, m1={m1:.5}, m2={m2:.5}, f16_drift={max_drift_f16:.3}%"),
         literature: "∇·(ρu)=0 (m_dot=0.05000)".to_string(),
-        pass_band: "drift<0.5%, target<1%".to_string(),
-        error_pct: format!("{max_drift:.3}%"),
+        pass_band: "drift<0.5%, target<1% (F32/F16)".to_string(),
+        error_pct: format!("{:.3}%", max_drift.max(max_drift_f16)),
         mlups,
         vram_mib,
         passed,

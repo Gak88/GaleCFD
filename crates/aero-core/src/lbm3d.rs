@@ -996,7 +996,7 @@ impl Lbm3dSolver {
 
         let passive_scalar = if config.passive_scalar.enabled {
             let nu_lb = (config.tau_0() - 0.5).max(1.0e-5) / 3.0;
-            let sbox = Self::passive_scalar_source_box(&config);
+            let sboxes = Self::passive_scalar_source_boxes(&config);
             Some(PassiveScalarState::new(
                 &gpu,
                 config.nx,
@@ -1005,7 +1005,7 @@ impl Lbm3dSolver {
                 &macro_buffer,
                 &sdf_buffer,
                 &config.passive_scalar,
-                sbox,
+                &sboxes,
                 nu_lb,
             )?)
         } else {
@@ -2130,7 +2130,7 @@ impl Lbm3dSolver {
             return Ok(());
         }
         let nu_lb = (self.config.tau_0() - 0.5).max(1.0e-5) / 3.0;
-        let sbox = Self::passive_scalar_source_box(&self.config);
+        let sboxes = Self::passive_scalar_source_boxes(&self.config);
         if let Some(ps) = &mut self.passive_scalar {
             ps.update_uniforms(
                 &self.gpu.queue,
@@ -2138,7 +2138,7 @@ impl Lbm3dSolver {
                 self.config.ny,
                 self.config.nz,
                 &self.config.passive_scalar,
-                sbox,
+                &sboxes,
                 nu_lb,
             );
             if !was_enabled {
@@ -2156,7 +2156,7 @@ impl Lbm3dSolver {
                 &self.macro_buffer,
                 &self.sdf_buffer,
                 &self.config.passive_scalar,
-                sbox,
+                &sboxes,
                 nu_lb,
             )?;
             self.vram_bytes += ps.vram_bytes();
@@ -2197,12 +2197,14 @@ impl Lbm3dSolver {
         self.gpu.read_buffer_blocking(&staging, n)
     }
 
-    fn passive_scalar_source_box(config: &Lbm3dConfig) -> ([f32; 3], [f32; 3]) {
+    /// Collect per-port AABBs strictly for active `Intake` fans so multi-fan setups never merge
+    /// spatially separated intake and exhaust fans into one giant box across the enclosure.
+    fn passive_scalar_source_boxes(config: &Lbm3dConfig) -> Vec<([f32; 3], [f32; 3])> {
         let fx = config.nx.saturating_sub(1) as f32;
         let fy = config.ny.saturating_sub(1) as f32;
         let fz = config.nz.saturating_sub(1) as f32;
-        let mut bmin = [f32::INFINITY; 3];
-        let mut bmax = [f32::NEG_INFINITY; 3];
+        let mut boxes = Vec::new();
+        let mut any_enabled_port = false;
         for port in config
             .internal_flow
             .ports
@@ -2210,6 +2212,10 @@ impl Lbm3dSolver {
             .filter(|p| p.enabled)
             .take(MAX_FAN_PORTS)
         {
+            any_enabled_port = true;
+            if port.role != FanPortRole::Intake {
+                continue;
+            }
             let (c, ra, rb, _, shape_kind, _, _) = Self::compute_port_geometry(config, port);
             let pair = port.axis.pair_index();
             let rad_b = if shape_kind == 0 { ra } else { rb };
@@ -2218,21 +2224,26 @@ impl Lbm3dSolver {
                 1 => (ra.max(2.0), 1.5, rad_b.max(2.0)),
                 _ => (ra.max(2.0), rad_b.max(2.0), 1.5),
             };
-            bmin[0] = bmin[0].min((c[0] - hx).clamp(0.0, fx));
-            bmin[1] = bmin[1].min((c[1] - hy).clamp(0.0, fy));
-            bmin[2] = bmin[2].min((c[2] - hz).clamp(0.0, fz));
-            bmax[0] = bmax[0].max((c[0] + hx).clamp(0.0, fx));
-            bmax[1] = bmax[1].max((c[1] + hy).clamp(0.0, fy));
-            bmax[2] = bmax[2].max((c[2] + hz).clamp(0.0, fz));
+            boxes.push((
+                [
+                    (c[0] - hx).clamp(0.0, fx),
+                    (c[1] - hy).clamp(0.0, fy),
+                    (c[2] - hz).clamp(0.0, fz),
+                ],
+                [
+                    (c[0] + hx).clamp(0.0, fx),
+                    (c[1] + hy).clamp(0.0, fy),
+                    (c[2] + hz).clamp(0.0, fz),
+                ],
+            ));
         }
-        if bmin[0].is_finite() {
-            (bmin, bmax)
-        } else {
-            (
+        if !any_enabled_port {
+            boxes.push((
                 [1.0, 0.25 * fy, 0.25 * fz],
                 [4.0_f32.min(fx), 0.75 * fy, 0.75 * fz],
-            )
+            ));
         }
+        boxes
     }
 
     fn count_inlet_open_cells(config: &Lbm3dConfig, sdf: &[f32]) -> u32 {
@@ -2383,12 +2394,32 @@ impl Lbm3dSolver {
         }
     }
 
+    /// Returns true if the active solver backend includes the `zones_buffer` binding
+    /// required by porous media zones and duct inlet/outlet boundary conditions.
+    #[must_use]
+    pub fn supports_zones_and_duct_bc(&self) -> bool {
+        matches!(self.backend, SolverBackend::Aa(_))
+    }
+
     pub fn set_porous_zones(&mut self, zones: Vec<PorousZone>) {
+        if zones.iter().any(|z| z.enabled) && !self.supports_zones_and_duct_bc() {
+            log::warn!(
+                "set_porous_zones ignored by PackedF16 backend; rebuild solver to switch to AA backend"
+            );
+        }
         self.config.porous_zones = zones;
         self.upload_zones_uniform();
     }
 
     pub fn set_duct_bc(&mut self, bc: DuctBoundaryConfig, sdf: Option<&[f32]>) {
+        if (bc.inlet != DuctInletMode::DefaultVelocity
+            || bc.outlet != DuctOutletMode::DefaultAmbient)
+            && !self.supports_zones_and_duct_bc()
+        {
+            log::warn!(
+                "set_duct_bc ignored by PackedF16 backend; rebuild solver to switch to AA backend"
+            );
+        }
         self.config.duct_bc = bc;
         if let Some(s) = sdf {
             self.inlet_open_cells = Self::count_inlet_open_cells(&self.config, s);
@@ -2402,14 +2433,14 @@ impl Lbm3dSolver {
         self.upload_fan_ports();
         if let Some(ps) = &self.passive_scalar {
             let nu_lb = (self.config.tau_0() - 0.5).max(1.0e-5) / 3.0;
-            let sbox = Self::passive_scalar_source_box(&self.config);
+            let sboxes = Self::passive_scalar_source_boxes(&self.config);
             ps.update_uniforms(
                 &self.gpu.queue,
                 self.config.nx,
                 self.config.ny,
                 self.config.nz,
                 &self.config.passive_scalar,
-                sbox,
+                &sboxes,
                 nu_lb,
             );
         }
@@ -2770,6 +2801,19 @@ impl Lbm3dSolver {
         self.fan_ramp_len = 24;
         self.fan_next_pq_step = self.step_count + 20;
         self.upload_fan_ports();
+        if let Some(ps) = &self.passive_scalar {
+            let nu_lb = (self.config.tau_0() - 0.5).max(1.0e-5) / 3.0;
+            let sboxes = Self::passive_scalar_source_boxes(&self.config);
+            ps.update_uniforms(
+                &self.gpu.queue,
+                self.config.nx,
+                self.config.ny,
+                self.config.nz,
+                &self.config.passive_scalar,
+                &sboxes,
+                nu_lb,
+            );
+        }
     }
 
     fn apply_internal_flow_sample(
@@ -4761,7 +4805,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn darcy_forchheimer_linear_quadratic_and_anisotropic_gpu() {
+    fn gpu_darcy_forchheimer_linear_quadratic_and_anisotropic() {
         use crate::porous::{analytical_darcy_forchheimer_dp, PorousPreset};
 
         let gpu = GpuContext::new_headless_blocking().expect("GPU context");
@@ -4967,7 +5011,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn flux_plane_mass_conservation_and_duct_bcs_gpu() {
+    fn gpu_flux_plane_mass_conservation_and_duct_bcs() {
         use crate::probes::{
             FluxPlaneSpec, LineRakeSpec, PointProbeSpec, ProbeEvalRequest, ProbeEvaluator,
         };
@@ -5080,7 +5124,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn passive_scalar_boundedness_and_transport_gpu() {
+    fn gpu_passive_scalar_boundedness_and_transport() {
         use crate::scalar::ScalarSourceMode;
         let gpu = GpuContext::new_headless_blocking().expect("GPU context");
         let (nx, ny, nz) = (64_u32, 24_u32, 24_u32);
@@ -5133,7 +5177,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn fluid_density_scaling_and_dual_fans_gpu() {
+    fn gpu_fluid_density_scaling_and_dual_fans() {
         let gpu = GpuContext::new_headless_blocking().expect("GPU context");
         let (nx, ny, nz) = (48_u32, 32_u32, 32_u32);
         let mut sdf = vec![0.0_f32; (nx * ny * nz) as usize];
@@ -5203,5 +5247,96 @@ mod tests {
         assert!((telem.fan_p_max_pa - expected_pmax).abs() < 1.0);
         assert!(telem.flow_cfm > 0.35 * q_single_max && telem.flow_cfm <= 1.3 * q_single_max);
         assert!(telem.mass_flow_kg_s > 0.5);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gpu_passive_scalar_multifan_intake_only_source() {
+        use crate::scalar::ScalarSourceMode;
+        let gpu = GpuContext::new_headless_blocking().expect("GPU context");
+        let (nx, ny, nz) = (64_u32, 32_u32, 48_u32);
+        let mut sdf = vec![0.0_f32; (nx * ny * nz) as usize];
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let wall = y <= 1 || y + 2 >= ny || z <= 1 || z + 2 >= nz;
+                    sdf[(x + nx * (y + ny * z)) as usize] = if wall { -1.0 } else { 3.0 };
+                }
+            }
+        }
+        let fan_spec = find_fan_preset("4010").expect("4010");
+        let mut intake_a = FanPort::new(fan_spec.clone(), [0.08, 0.5, 0.22], FlowAxis::PosX, 100.0);
+        intake_a.role = FanPortRole::Intake;
+        intake_a.size_lb_override = Some([8.0, 8.0]);
+        let mut intake_b = FanPort::new(fan_spec.clone(), [0.08, 0.5, 0.78], FlowAxis::PosX, 100.0);
+        intake_b.role = FanPortRole::Intake;
+        intake_b.size_lb_override = Some([8.0, 8.0]);
+        let mut exhaust = FanPort::new(fan_spec, [0.92, 0.5, 0.50], FlowAxis::PosX, 100.0);
+        exhaust.role = FanPortRole::Exhaust;
+        exhaust.size_lb_override = Some([8.0, 8.0]);
+
+        let mut cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_phys: 6.0,
+            u_lb: 0.06,
+            l_phys: 0.2,
+            char_length_lb: 28.0,
+            precision: StoragePrecision::F32,
+            simulation_mode: SimulationMode::InternalFlow,
+            passive_scalar: PassiveScalarConfig {
+                enabled: true,
+                schmidt_number: 0.71,
+                source_mode: ScalarSourceMode::FanPorts,
+                ambient_rh_pct: 30.0,
+                source_rh_pct: 90.0,
+            },
+            ..Default::default()
+        };
+        cfg.internal_flow.ports = vec![intake_a, intake_b, exhaust];
+        cfg.internal_flow.face_modes = [
+            DomainWallMode::AmbientOutlet,
+            DomainWallMode::AmbientOutlet,
+            DomainWallMode::NoSlip,
+            DomainWallMode::NoSlip,
+            DomainWallMode::NoSlip,
+            DomainWallMode::NoSlip,
+        ];
+        cfg.internal_flow.dx_phys_override = Some(0.003);
+
+        let mut solver = Lbm3dSolver::new(gpu, cfg, &sdf).expect("multifan scalar solver");
+        solver
+            .step_and_update_internal_flow(12)
+            .expect("step multifan");
+        let c = solver.read_scalar_field().expect("read scalar");
+
+        let at = |x: u32, y: u32, z: u32| -> f32 { c[(x + nx * (y + ny * z)) as usize] };
+        let c_intake_a = at(5, 16, 10);
+        let c_intake_b = at(5, 16, 37);
+        let c_between_intakes = at(5, 16, 24);
+        let c_mid_enclosure = at(32, 16, 24);
+        let c_exhaust = at(58, 16, 24);
+
+        assert!(
+            c_intake_a >= 0.99,
+            "Intake A should inject c=1.0, got {c_intake_a}"
+        );
+        assert!(
+            c_intake_b >= 0.99,
+            "Intake B should inject c=1.0, got {c_intake_b}"
+        );
+        assert!(
+            c_between_intakes < 0.05,
+            "Gap between separate intakes must not be merged into source, got {c_between_intakes}"
+        );
+        assert!(
+            c_mid_enclosure < 0.05,
+            "Enclosure interior between intake and exhaust must not be forced to 1.0, got {c_mid_enclosure}"
+        );
+        assert!(
+            c_exhaust < 0.05,
+            "Exhaust fan port must not inject passive scalar, got {c_exhaust}"
+        );
     }
 }

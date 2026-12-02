@@ -1,5 +1,6 @@
 //! Multi-body assembly scene tree, 3D transforms, and composite SDF voxelization.
 
+use aero_core::{DuctBoundaryConfig, FanPort, FanShape, PorousZone};
 use aero_geo::{
     voxelize_composite_meshes, CompositeBodyInput, Mesh, ThreeMfPart, TransformConfig, VoxelGrid,
 };
@@ -170,6 +171,90 @@ pub struct SceneObject {
     pub source_mesh: Mesh,
 }
 
+/// Lightweight extracted lattice-space zone bounds from `SceneAssemblyBuild`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneZoneBounds {
+    pub inlet_patch_bounds_lb: Option<([f32; 3], [f32; 3])>,
+    pub outlet_patch_bounds_lb: Option<([f32; 3], [f32; 3])>,
+    pub porous_bounds_lb: Vec<(usize, [f32; 3], [f32; 3])>,
+    pub fan_bounds_lb: Vec<(usize, [f32; 3], [f32; 3])>,
+}
+
+impl SceneZoneBounds {
+    /// Applies patch, porous, and fan bounds onto simulation zone arrays while always
+    /// resetting stale `center_lb_override` / `half_extents_lb_override` / `size_lb_override`
+    /// fields when a role object is removed, hidden, or switched back to a single mesh.
+    pub fn apply_to_zones(
+        &self,
+        nx: u32,
+        ny: u32,
+        nz: u32,
+        duct_bc: &mut DuctBoundaryConfig,
+        porous_zones: &mut [PorousZone],
+        fan_ports: &mut [FanPort],
+    ) {
+        duct_bc.inlet_patch_bounds_lb = self.inlet_patch_bounds_lb;
+        duct_bc.outlet_patch_bounds_lb = self.outlet_patch_bounds_lb;
+        for pz in porous_zones.iter_mut() {
+            pz.center_lb_override = None;
+            pz.half_extents_lb_override = None;
+        }
+        for &(z_idx, bmin, bmax) in &self.porous_bounds_lb {
+            if let Some(pz) = porous_zones.get_mut(z_idx) {
+                pz.center_lb_override = Some([
+                    0.5 * (bmin[0] + bmax[0]),
+                    0.5 * (bmin[1] + bmax[1]),
+                    0.5 * (bmin[2] + bmax[2]),
+                ]);
+                pz.half_extents_lb_override = Some([
+                    (0.5 * (bmax[0] - bmin[0])).max(0.5),
+                    (0.5 * (bmax[1] - bmin[1])).max(0.5),
+                    (0.5 * (bmax[2] - bmin[2])).max(0.5),
+                ]);
+            }
+        }
+        self.apply_to_ports(nx, ny, nz, fan_ports);
+    }
+
+    /// Maps `BodyRole::FanZone(idx)` lattice AABBs onto `fan_ports`, clearing stale
+    /// `size_lb_override` on any ports without a matching `FanZone` body.
+    pub fn apply_to_ports(&self, nx: u32, ny: u32, nz: u32, fan_ports: &mut [FanPort]) {
+        for fp in fan_ports.iter_mut() {
+            fp.size_lb_override = None;
+        }
+        let fx = (nx.saturating_sub(1)).max(1) as f32;
+        let fy = (ny.saturating_sub(1)).max(1) as f32;
+        let fz = (nz.saturating_sub(1)).max(1) as f32;
+        for &(f_idx, bmin, bmax) in &self.fan_bounds_lb {
+            if let Some(fp) = fan_ports.get_mut(f_idx) {
+                let cx = 0.5 * (bmin[0] + bmax[0]);
+                let cy = 0.5 * (bmin[1] + bmax[1]);
+                let cz = 0.5 * (bmin[2] + bmax[2]);
+                fp.center_norm = [
+                    (cx / fx).clamp(0.0, 1.0),
+                    (cy / fy).clamp(0.0, 1.0),
+                    (cz / fz).clamp(0.0, 1.0),
+                ];
+                let dx = (bmax[0] - bmin[0]).abs().max(2.0);
+                let dy = (bmax[1] - bmin[1]).abs().max(2.0);
+                let dz = (bmax[2] - bmin[2]).abs().max(2.0);
+                let (span_a, span_b) = match fp.axis.pair_index() {
+                    0 => (dy, dz),
+                    1 => (dx, dz),
+                    _ => (dx, dy),
+                };
+                fp.size_lb_override = match fp.fan.shape {
+                    FanShape::AxialCircle { .. } => {
+                        let d = 0.5 * (span_a + span_b);
+                        Some([d, d])
+                    }
+                    FanShape::RadialBlower { .. } => Some([span_a, span_b]),
+                };
+            }
+        }
+    }
+}
+
 /// Output of assembling and voxelizing `SceneTree`.
 #[derive(Clone, Debug)]
 pub struct SceneAssemblyBuild {
@@ -177,6 +262,32 @@ pub struct SceneAssemblyBuild {
     pub inlet_patch_bounds_lb: Option<([f32; 3], [f32; 3])>,
     pub outlet_patch_bounds_lb: Option<([f32; 3], [f32; 3])>,
     pub porous_bounds_lb: Vec<(usize, [f32; 3], [f32; 3])>,
+    pub fan_bounds_lb: Vec<(usize, [f32; 3], [f32; 3])>,
+}
+
+impl SceneAssemblyBuild {
+    #[must_use]
+    pub fn zone_bounds(&self) -> SceneZoneBounds {
+        SceneZoneBounds {
+            inlet_patch_bounds_lb: self.inlet_patch_bounds_lb,
+            outlet_patch_bounds_lb: self.outlet_patch_bounds_lb,
+            porous_bounds_lb: self.porous_bounds_lb.clone(),
+            fan_bounds_lb: self.fan_bounds_lb.clone(),
+        }
+    }
+
+    pub fn apply_to_zones(
+        &self,
+        nx: u32,
+        ny: u32,
+        nz: u32,
+        duct_bc: &mut DuctBoundaryConfig,
+        porous_zones: &mut [PorousZone],
+        fan_ports: &mut [FanPort],
+    ) {
+        self.zone_bounds()
+            .apply_to_zones(nx, ny, nz, duct_bc, porous_zones, fan_ports);
+    }
 }
 
 /// Hierarchical/flat multi-body scene graph managing CAD parts and physical zone bodies.
@@ -216,6 +327,13 @@ impl SceneTree {
     pub fn clear(&mut self) {
         self.objects.clear();
         self.next_id = 1;
+    }
+
+    /// Recomputes `next_id` after deserializing objects with explicit IDs so subsequent
+    /// additions never collide with loaded `body_id` values.
+    pub fn sync_next_id(&mut self) {
+        let max_id = self.objects.iter().map(|o| o.id).max().unwrap_or(0);
+        self.next_id = max_id.saturating_add(1).max(1);
     }
 
     pub fn add_object(
@@ -283,6 +401,7 @@ impl SceneTree {
                 inlet_patch_bounds_lb: None,
                 outlet_patch_bounds_lb: None,
                 porous_bounds_lb: Vec::new(),
+                fan_bounds_lb: Vec::new(),
             };
         }
 
@@ -303,6 +422,7 @@ impl SceneTree {
                 inlet_patch_bounds_lb: None,
                 outlet_patch_bounds_lb: None,
                 porous_bounds_lb: Vec::new(),
+                fan_bounds_lb: Vec::new(),
             };
         }
 
@@ -379,6 +499,7 @@ impl SceneTree {
         let mut inlet_patch_bounds_lb = None;
         let mut outlet_patch_bounds_lb = None;
         let mut porous_bounds_lb = Vec::new();
+        let mut fan_bounds_lb = Vec::new();
 
         for (id, role, xm) in world_meshes {
             let mut tris = Vec::with_capacity(xm.indices.len());
@@ -402,7 +523,10 @@ impl SceneTree {
                 BodyRole::PorousZone(idx) => {
                     porous_bounds_lb.push((idx, lat_mesh.bounds_min, lat_mesh.bounds_max));
                 }
-                BodyRole::Solid | BodyRole::FanZone(_) => {}
+                BodyRole::FanZone(idx) => {
+                    fan_bounds_lb.push((idx, lat_mesh.bounds_min, lat_mesh.bounds_max));
+                }
+                BodyRole::Solid => {}
             }
             mapped_meshes.push((id, role, lat_mesh));
         }
@@ -422,6 +546,7 @@ impl SceneTree {
             inlet_patch_bounds_lb,
             outlet_patch_bounds_lb,
             porous_bounds_lb,
+            fan_bounds_lb,
         }
     }
 }
@@ -475,5 +600,80 @@ mod tests {
         assert!(build.grid.body_ids.contains(&id1));
         assert!(build.grid.body_ids.contains(&id2));
         assert_eq!(build.porous_bounds_lb.len(), 1);
+    }
+
+    #[test]
+    fn fan_zone_and_stale_override_clearing() {
+        use aero_core::{find_fan_preset, DuctBoundaryConfig, PorousPreset, PorousZone};
+
+        let mut tree = SceneTree::default();
+        tree.add_object(
+            "DuctShell",
+            None,
+            generate_cube(2.0),
+            BodyRole::Solid,
+            ObjectTransform::default(),
+        );
+        let fan_id = tree.add_object(
+            "FanAperture",
+            None,
+            generate_cube(0.6),
+            BodyRole::FanZone(0),
+            ObjectTransform {
+                translate: [0.8, 0.2, 0.0],
+                ..Default::default()
+            },
+        );
+        tree.add_object(
+            "Inlet",
+            None,
+            generate_cube(0.4),
+            BodyRole::InletPatch,
+            ObjectTransform {
+                translate: [-0.9, 0.0, 0.0],
+                ..Default::default()
+            },
+        );
+        let porous_id = tree.add_object(
+            "Filter",
+            None,
+            generate_cube(0.5),
+            BodyRole::PorousZone(0),
+            ObjectTransform::default(),
+        );
+
+        let build = tree.build_voxel_grid(48, 24, 24, None);
+        assert_eq!(build.fan_bounds_lb.len(), 1);
+        assert!(build.inlet_patch_bounds_lb.is_some());
+
+        let fan_spec = find_fan_preset("4028").expect("4028");
+        let mut ports = vec![FanPort::new(
+            fan_spec,
+            [0.1, 0.5, 0.5],
+            aero_core::FlowAxis::PosX,
+            100.0,
+        )];
+        let mut duct_bc = DuctBoundaryConfig::default();
+        let mut porous = vec![PorousZone::from_preset(PorousPreset::DustFilter)];
+
+        build.apply_to_zones(48, 24, 24, &mut duct_bc, &mut porous, &mut ports);
+        assert!(ports[0].size_lb_override.is_some());
+        assert!(ports[0].center_norm[0] > 0.25);
+        assert!(duct_bc.inlet_patch_bounds_lb.is_some());
+        assert!(porous[0].center_lb_override.is_some());
+
+        // Hide/remove FanZone, InletPatch, and PorousZone and rebuild -> stale overrides cleared
+        tree.remove(fan_id);
+        tree.remove(porous_id);
+        tree.objects
+            .iter_mut()
+            .filter(|o| o.role == BodyRole::InletPatch)
+            .for_each(|o| o.visible = false);
+        let cleared_build = tree.build_voxel_grid(48, 24, 24, None);
+        cleared_build.apply_to_zones(48, 24, 24, &mut duct_bc, &mut porous, &mut ports);
+        assert!(ports[0].size_lb_override.is_none());
+        assert!(duct_bc.inlet_patch_bounds_lb.is_none());
+        assert!(porous[0].center_lb_override.is_none());
+        assert!(porous[0].half_extents_lb_override.is_none());
     }
 }

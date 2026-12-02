@@ -7,7 +7,7 @@ use crate::i18n::{
     TextKey,
 };
 use crate::project::{preset_to_code, ProjectFile};
-use crate::scene_tree::{BodyRole, ObjectTransform, SceneTree};
+use crate::scene_tree::{BodyRole, ObjectTransform, SceneTree, SceneZoneBounds};
 use aero_core::{
     fan_presets_in_category, find_fan_preset, AreaMode, DuctBoundaryConfig, DuctInletMode,
     DuctOutletMode, FanCategory, FanPort, FanPortRole, FanShape, FanSpec, FlowAxis, FlowRegime,
@@ -182,20 +182,24 @@ impl TunnelBackend {
         }
     }
 
+    fn supports_zones_and_duct_bc(&self) -> bool {
+        match self {
+            Self::Single(s) => s.supports_zones_and_duct_bc(),
+            Self::Nested { .. } => true,
+        }
+    }
+
     fn set_porous_zones(&mut self, zones: Vec<PorousZone>) {
         match self {
             Self::Single(s) => s.set_porous_zones(zones),
-            Self::Nested { solver, .. } => {
-                for lvl in solver.levels_mut() {
-                    lvl.set_porous_zones(zones.clone());
-                }
-            }
+            Self::Nested { solver, .. } => solver.set_porous_zones(zones),
         }
     }
 
     fn set_duct_bc(&mut self, bc: DuctBoundaryConfig, sdf: Option<&[f32]>) {
-        if let Self::Single(s) = self {
-            s.set_duct_bc(bc, sdf);
+        match self {
+            Self::Single(s) => s.set_duct_bc(bc, sdf),
+            Self::Nested { solver, .. } => solver.set_duct_bc(bc, sdf),
         }
     }
 
@@ -3144,32 +3148,31 @@ impl RenderState {
             || self.scene_tree.objects.first().is_some_and(|o| {
                 o.transform != ObjectTransform::default() || o.role != BodyRole::Solid
             });
+        let mut scene_zone_bounds: Option<SceneZoneBounds> = None;
         let voxel = if use_scene_tree && !self.scene_tree.objects.is_empty() {
             let build = self
                 .scene_tree
                 .build_voxel_grid(nx, ny, nz, Some(&transform_cfg));
-            if build.inlet_patch_bounds_lb.is_some() {
-                self.duct_bc.inlet_patch_bounds_lb = build.inlet_patch_bounds_lb;
-            }
-            if build.outlet_patch_bounds_lb.is_some() {
-                self.duct_bc.outlet_patch_bounds_lb = build.outlet_patch_bounds_lb;
-            }
-            for (z_idx, bmin, bmax) in &build.porous_bounds_lb {
-                if let Some(pz) = self.porous_zones.get_mut(*z_idx) {
-                    pz.center_lb_override = Some([
-                        0.5 * (bmin[0] + bmax[0]),
-                        0.5 * (bmin[1] + bmax[1]),
-                        0.5 * (bmin[2] + bmax[2]),
-                    ]);
-                    pz.half_extents_lb_override = Some([
-                        (0.5 * (bmax[0] - bmin[0])).max(0.5),
-                        (0.5 * (bmax[1] - bmin[1])).max(0.5),
-                        (0.5 * (bmax[2] - bmin[2])).max(0.5),
-                    ]);
-                }
-            }
+            let zb = build.zone_bounds();
+            zb.apply_to_zones(
+                nx,
+                ny,
+                nz,
+                &mut self.duct_bc,
+                &mut self.porous_zones,
+                &mut self.fan_ports,
+            );
+            scene_zone_bounds = Some(zb);
             build.grid
         } else {
+            SceneZoneBounds::default().apply_to_zones(
+                nx,
+                ny,
+                nz,
+                &mut self.duct_bc,
+                &mut self.porous_zones,
+                &mut self.fan_ports,
+            );
             voxelize_mesh(&self.raw_mesh, nx, ny, nz, &transform_cfg)
         };
 
@@ -3194,6 +3197,16 @@ impl RenderState {
                 setup.internal_flow.ports = self.fan_ports.clone();
             } else {
                 self.fan_ports = setup.internal_flow.ports.clone();
+            }
+            if let Some(ref zb) = scene_zone_bounds {
+                zb.apply_to_ports(nx, ny, nz, &mut setup.internal_flow.ports);
+                if !zb.fan_bounds_lb.is_empty() {
+                    self.fan_ports = setup.internal_flow.ports.clone();
+                }
+            } else {
+                for fp in &mut setup.internal_flow.ports {
+                    fp.size_lb_override = None;
+                }
             }
             if !self.fan_center_overridden {
                 if let Some(p0) = setup.internal_flow.ports.first() {
@@ -3305,7 +3318,12 @@ impl RenderState {
             }
         }
 
-        let need_alloc = reallocate_grid || !matches!(self.backend, TunnelBackend::Single(_));
+        let zones_or_duct_active = self.porous_zones.iter().any(|z| z.enabled)
+            || self.duct_bc.inlet != DuctInletMode::DefaultVelocity
+            || self.duct_bc.outlet != DuctOutletMode::DefaultAmbient;
+        let need_alloc = reallocate_grid
+            || !matches!(self.backend, TunnelBackend::Single(_))
+            || (zones_or_duct_active && !self.backend.supports_zones_and_duct_bc());
         if need_alloc {
             let cfg = Lbm3dConfig {
                 nx,
@@ -4220,12 +4238,22 @@ impl RenderState {
         if act.fluid_changed {
             self.backend.set_fluid(self.fluid.clone());
         }
-        if act.duct_bc_changed {
-            self.backend
-                .set_duct_bc(self.duct_bc.clone(), Some(&self.voxel.sdf));
-        }
-        if act.porous_changed {
-            self.backend.set_porous_zones(self.porous_zones.clone());
+        let zones_or_duct_active = self.porous_zones.iter().any(|z| z.enabled)
+            || self.duct_bc.inlet != DuctInletMode::DefaultVelocity
+            || self.duct_bc.outlet != DuctOutletMode::DefaultAmbient;
+        if (act.duct_bc_changed || act.porous_changed)
+            && zones_or_duct_active
+            && !self.backend.supports_zones_and_duct_bc()
+        {
+            act.rebuild_3d = Some(true);
+        } else {
+            if act.duct_bc_changed {
+                self.backend
+                    .set_duct_bc(self.duct_bc.clone(), Some(&self.voxel.sdf));
+            }
+            if act.porous_changed {
+                self.backend.set_porous_zones(self.porous_zones.clone());
+            }
         }
         if act.scalar_changed {
             match self.backend.set_passive_scalar_config(self.passive_scalar) {

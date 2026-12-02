@@ -53,11 +53,13 @@ struct ScalarUniforms {
     nz: u32,
     source_mode: u32,
     diffusivity_lb: f32,
-    _pad0: f32,
-    _pad1: f32,
-    _pad2: f32,
+    num_fan_boxes: u32,
+    _pad0: u32,
+    _pad1: u32,
     box_min: [f32; 4],
     box_max: [f32; 4],
+    fan_box_min: [[f32; 4]; 8],
+    fan_box_max: [[f32; 4]; 8],
 }
 
 pub(crate) struct PassiveScalarState {
@@ -79,7 +81,7 @@ impl PassiveScalarState {
         macro_buffer: &wgpu::Buffer,
         sdf_buffer: &wgpu::Buffer,
         cfg: &PassiveScalarConfig,
-        source_box_lb: ([f32; 3], [f32; 3]),
+        fan_boxes_lb: &[([f32; 3], [f32; 3])],
         nu_lb: f32,
     ) -> Result<Self, GpuError> {
         let n = (nx as usize) * (ny as usize) * (nz as usize);
@@ -106,7 +108,7 @@ impl PassiveScalarState {
                     | wgpu::BufferUsages::COPY_DST,
             });
 
-        let uni = Self::build_uniforms(nx, ny, nz, cfg, source_box_lb, nu_lb);
+        let uni = Self::build_uniforms(nx, ny, nz, cfg, fan_boxes_lb, nu_lb);
         let uniform_buffer = gpu
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -250,7 +252,7 @@ impl PassiveScalarState {
         ny: u32,
         nz: u32,
         cfg: &PassiveScalarConfig,
-        source_box_lb: ([f32; 3], [f32; 3]),
+        fan_boxes_lb: &[([f32; 3], [f32; 3])],
         nu_lb: f32,
     ) -> ScalarUniforms {
         let sc = if cfg.schmidt_number.is_finite() {
@@ -259,24 +261,20 @@ impl PassiveScalarState {
             0.71
         };
         let diff_lb = (nu_lb / sc).clamp(2.0e-5, 0.08);
+        let mut fan_box_min = [[0.0_f32; 4]; 8];
+        let mut fan_box_max = [[0.0_f32; 4]; 8];
+        let mut num_fan_boxes = 0u32;
         let (mode_id, bmin, bmax) = match cfg.source_mode {
             ScalarSourceMode::InletFace => (0u32, [0.0; 4], [0.0; 4]),
             ScalarSourceMode::InletTopHalf => (1u32, [0.0; 4], [0.0; 4]),
-            ScalarSourceMode::FanPorts => (
-                2u32,
-                [
-                    source_box_lb.0[0],
-                    source_box_lb.0[1],
-                    source_box_lb.0[2],
-                    0.0,
-                ],
-                [
-                    source_box_lb.1[0],
-                    source_box_lb.1[1],
-                    source_box_lb.1[2],
-                    0.0,
-                ],
-            ),
+            ScalarSourceMode::FanPorts => {
+                for (slot, (mn, mx)) in fan_boxes_lb.iter().take(8).enumerate() {
+                    fan_box_min[slot] = [mn[0], mn[1], mn[2], 0.0];
+                    fan_box_max[slot] = [mx[0], mx[1], mx[2], 0.0];
+                    num_fan_boxes += 1;
+                }
+                (2u32, [0.0; 4], [0.0; 4])
+            }
             ScalarSourceMode::BoxRegion { min_norm, max_norm } => {
                 let fx = (nx.saturating_sub(1)) as f32;
                 let fy = (ny.saturating_sub(1)) as f32;
@@ -304,11 +302,13 @@ impl PassiveScalarState {
             nz,
             source_mode: mode_id,
             diffusivity_lb: diff_lb,
-            _pad0: 0.0,
-            _pad1: 0.0,
-            _pad2: 0.0,
+            num_fan_boxes,
+            _pad0: 0,
+            _pad1: 0,
             box_min: bmin,
             box_max: bmax,
+            fan_box_min,
+            fan_box_max,
         }
     }
 
@@ -320,10 +320,10 @@ impl PassiveScalarState {
         ny: u32,
         nz: u32,
         cfg: &PassiveScalarConfig,
-        source_box_lb: ([f32; 3], [f32; 3]),
+        fan_boxes_lb: &[([f32; 3], [f32; 3])],
         nu_lb: f32,
     ) {
-        let uni = Self::build_uniforms(nx, ny, nz, cfg, source_box_lb, nu_lb);
+        let uni = Self::build_uniforms(nx, ny, nz, cfg, fan_boxes_lb, nu_lb);
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uni));
     }
 

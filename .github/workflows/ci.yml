@@ -2,7 +2,7 @@ name: GaleCFD CI & WebGPU Pages
 
 on:
   push:
-    branches: [main]
+    branches: [main, "experimental/**"]
     tags: ["v*"]
   pull_request:
     branches: [main]
@@ -41,6 +41,8 @@ jobs:
         run: |
           cargo test -p aero-geo -p aero-core --release -- --skip gpu_ --skip probe_ --skip internal_flow --skip nested_ --skip solver_edge_cases --skip slip_wmles
           cargo test -p aero-app --release i18n::tests
+          cargo test -p aero-app --release project::tests
+          cargo test -p aero-app --release scene_tree::tests
       - name: Validate CAD plugins & manifests
         run: |
           python3 -m py_compile integrations/freecad/galecfd_freecad.py integrations/freecad/InitGui.py integrations/freecad/GaleCFD.FCMacro integrations/blender/__init__.py integrations/cadcraft/galecfd_cadcraft.py scripts/build_i18n_font_subset.py scripts/extract_release_notes.py

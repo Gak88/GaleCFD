@@ -196,6 +196,7 @@ impl ProjectFile {
                 tree.objects.push(obj);
             }
         }
+        tree.sync_next_id();
         tree
     }
 
@@ -1436,6 +1437,49 @@ mod tests {
         assert!(parsed.passive_scalar.enabled);
         let rebuilt_tree = parsed.into_scene_tree();
         assert_eq!(rebuilt_tree.objects.len(), 2);
+    }
+
+    #[test]
+    fn into_scene_tree_syncs_next_id_without_collisions() {
+        let mut tree = SceneTree::default();
+        let id1 = tree.add_object(
+            "Chassis",
+            None,
+            aero_geo::generate_cube(1.0),
+            BodyRole::Solid,
+            ObjectTransform::default(),
+        );
+        let id2 = tree.add_object(
+            "Baffle",
+            None,
+            aero_geo::generate_cube(0.5),
+            BodyRole::PorousZone(0),
+            ObjectTransform::default(),
+        );
+        let cfg = Lbm3dConfig::default();
+        let proj = ProjectFile::from_runtime(
+            &cfg,
+            GridPreset::Fast,
+            0.0,
+            &tree,
+            None,
+            None,
+            Vec::new(),
+            ClipBox::default(),
+            &OrbitCamera::default(),
+        );
+        let parsed = ProjectFile::from_json(&proj.to_json()).expect("roundtrip");
+        let mut restored = parsed.into_scene_tree();
+        let id3 = restored.add_object(
+            "Heatsink",
+            None,
+            aero_geo::generate_cube(0.3),
+            BodyRole::Solid,
+            ObjectTransform::default(),
+        );
+        assert!(id3 > id1 && id3 > id2);
+        let ids: std::collections::HashSet<u16> = restored.objects.iter().map(|o| o.id).collect();
+        assert_eq!(ids.len(), restored.objects.len());
     }
 
     #[test]

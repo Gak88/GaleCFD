@@ -7,11 +7,13 @@ struct ScalarUniformsWgsl {
     nz: u32,
     source_mode: u32, // 0 = InletFace, 1 = InletTopHalf, 2 = FanPorts, 3 = BoxRegion
     diffusivity_lb: f32,
-    _pad0: f32,
-    _pad1: f32,
-    _pad2: f32,
+    num_fan_boxes: u32,
+    _pad0: u32,
+    _pad1: u32,
     box_min: vec4<f32>,
     box_max: vec4<f32>,
+    fan_box_min: array<vec4<f32>, 8>,
+    fan_box_max: array<vec4<f32>, 8>,
 };
 
 @group(0) @binding(0) var<uniform> sc: ScalarUniformsWgsl;
@@ -110,7 +112,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         c_out[id] = val;
         return;
     }
-    if (sc.source_mode == 2u || sc.source_mode == 3u)
+    if sc.source_mode == 2u {
+        let count = min(sc.num_fan_boxes, 8u);
+        let px = f32(x);
+        let py = f32(y);
+        let pz = f32(z);
+        for (var i = 0u; i < count; i = i + 1u) {
+            let bmin = sc.fan_box_min[i];
+            let bmax = sc.fan_box_max[i];
+            if px >= bmin.x && px <= bmax.x && py >= bmin.y && py <= bmax.y && pz >= bmin.z && pz <= bmax.z {
+                c_out[id] = 1.0;
+                return;
+            }
+        }
+    }
+    if sc.source_mode == 3u
         && f32(x) >= sc.box_min.x && f32(x) <= sc.box_max.x
         && f32(y) >= sc.box_min.y && f32(y) <= sc.box_max.y
         && f32(z) >= sc.box_min.z && f32(z) <= sc.box_max.z

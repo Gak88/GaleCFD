@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BIN_PATH="${1:-${ROOT_DIR}/target/release/galecfd}"
 OUT_DIR="${2:-${ROOT_DIR}/dist-packages}"
 VERSION="${VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "${ROOT_DIR}/Cargo.toml" | head -n1)}"
+DEB_VERSION="${VERSION//-/\~}"
 
 if [[ ! -x "${BIN_PATH}" ]]; then
   echo "Error: executable binary not found at ${BIN_PATH}" >&2
@@ -48,7 +49,7 @@ INSTALLED_SIZE="$(du -sk "${STAGE_DIR}/usr" | cut -f1)"
 
 cat > "${STAGE_DIR}/DEBIAN/control" <<EOF
 Package: galecfd
-Version: ${VERSION}
+Version: ${DEB_VERSION}
 Section: science
 Priority: optional
 Architecture: ${DEB_ARCH}
