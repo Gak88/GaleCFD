@@ -340,6 +340,10 @@ pub struct CliArgs {
     #[arg(long, value_enum, default_value_t = GridCli::Default)]
     pub grid: GridCli,
 
+    /// Reference physical length scale `L_phys` in meters `(1e-4..=500.0]`
+    #[arg(long)]
+    pub l_phys: Option<f32>,
+
     /// Angle of attack in degrees (+AoA pitches nose up)
     #[arg(long, default_value_t = 0.0)]
     pub aoa: f32,
@@ -427,6 +431,10 @@ pub struct CliArgs {
     /// Custom/override fan max static pressure in Pa
     #[arg(long)]
     pub fan_pa: Option<f32>,
+
+    /// Custom/override fan aperture diameter in mm `[5..=1000]`
+    #[arg(long)]
+    pub fan_diameter_mm: Option<f32>,
 
     /// Override fan discharge axis (`pos-x`, `neg-x`, `pos-y`, `neg-y`, `pos-z`, `neg-z`)
     #[arg(long, value_enum)]
@@ -600,6 +608,11 @@ pub fn validate_cli_args(args: &CliArgs) -> Result<()> {
             args.fan_pwm
         );
     }
+    if let Some(l_phys) = args.l_phys {
+        if !l_phys.is_finite() || l_phys <= 1.0e-4 || l_phys > 500.0 {
+            bail!("--l-phys must be finite and within (1e-4, 500] m, got {l_phys}");
+        }
+    }
     if let Some(cfm) = args.fan_cfm {
         if !cfm.is_finite() || cfm <= 0.0 || cfm > 50_000.0 {
             bail!("--fan-cfm must be within (0, 50000], got {cfm}");
@@ -608,6 +621,11 @@ pub fn validate_cli_args(args: &CliArgs) -> Result<()> {
     if let Some(pa) = args.fan_pa {
         if !pa.is_finite() || pa <= 0.0 || pa > 50_000.0 {
             bail!("--fan-pa must be within (0, 50000], got {pa}");
+        }
+    }
+    if let Some(diam_mm) = args.fan_diameter_mm {
+        if !diam_mm.is_finite() || !(5.0..=1000.0).contains(&diam_mm) {
+            bail!("--fan-diameter-mm must be finite and within [5, 1000] mm, got {diam_mm}");
         }
     }
     if let Some(ys) = args.y_slice {
@@ -818,17 +836,42 @@ fn load_cli_mesh(args: &CliArgs) -> Result<Mesh> {
     Ok(GeometryPreset::from(args.preset).build_mesh())
 }
 
-fn resolve_cli_fan(args: &CliArgs) -> Result<Option<FanSpec>> {
+fn default_custom_fan_shape(args: &CliArgs, preset_opt: Option<GeometryPreset>) -> FanShape {
+    if let Some(d_mm) = args.fan_diameter_mm {
+        return FanShape::AxialCircle {
+            diameter_mm: d_mm.clamp(5.0, 1000.0),
+            hub_ratio: 0.35,
+        };
+    }
+    match preset_opt {
+        Some(GeometryPreset::PrinterDuct5015) => find_fan_preset("5015")
+            .map(|s| s.shape)
+            .unwrap_or(FanShape::RadialBlower {
+                width_mm: 20.0,
+                height_mm: 15.0,
+            }),
+        Some(GeometryPreset::ServerChassis2U) => find_fan_preset("8038")
+            .map(|s| s.shape)
+            .unwrap_or(FanShape::AxialCircle {
+                diameter_mm: 80.0,
+                hub_ratio: 0.42,
+            }),
+        _ => FanShape::AxialCircle {
+            diameter_mm: 80.0,
+            hub_ratio: 0.35,
+        },
+    }
+}
+
+fn resolve_cli_fan(args: &CliArgs, preset_opt: Option<GeometryPreset>) -> Result<Option<FanSpec>> {
+    let custom_shape = default_custom_fan_shape(args, preset_opt);
     let mut base = match args.fan.as_deref() {
         Some(raw) => {
             let clean = raw.trim();
             if clean.eq_ignore_ascii_case("custom") {
                 Some(FanSpec::custom(
                     "Custom Fan",
-                    FanShape::AxialCircle {
-                        diameter_mm: 80.0,
-                        hub_ratio: 0.35,
-                    },
+                    custom_shape,
                     args.fan_cfm.unwrap_or(45.0),
                     args.fan_pa.unwrap_or(140.0),
                     0.12,
@@ -843,13 +886,10 @@ fn resolve_cli_fan(args: &CliArgs) -> Result<Option<FanSpec>> {
             }
         }
         None => {
-            if args.fan_cfm.is_some() || args.fan_pa.is_some() {
+            if args.fan_cfm.is_some() || args.fan_pa.is_some() || args.fan_diameter_mm.is_some() {
                 Some(FanSpec::custom(
                     "Custom Fan",
-                    FanShape::AxialCircle {
-                        diameter_mm: 80.0,
-                        hub_ratio: 0.35,
-                    },
+                    custom_shape,
                     args.fan_cfm.unwrap_or(45.0),
                     args.fan_pa.unwrap_or(140.0),
                     0.12,
@@ -866,8 +906,33 @@ fn resolve_cli_fan(args: &CliArgs) -> Result<Option<FanSpec>> {
         if let Some(pa) = args.fan_pa {
             spec.p_max_pa = pa.clamp(1.0, 50_000.0);
         }
+        if let Some(d_mm) = args.fan_diameter_mm {
+            let clean_d = d_mm.clamp(5.0, 1000.0);
+            let hub_ratio = match spec.shape {
+                FanShape::AxialCircle { hub_ratio, .. } => hub_ratio,
+                FanShape::RadialBlower { .. } => 0.35,
+            };
+            spec.shape = FanShape::AxialCircle {
+                diameter_mm: clean_d,
+                hub_ratio,
+            };
+            spec.dims_mm = [clean_d, clean_d, spec.dims_mm[2]];
+        }
     }
     Ok(base)
+}
+
+fn apply_internal_project_overrides(
+    setup: &mut crate::internal::InternalPresetSetup,
+    proj: &ProjectFile,
+) {
+    setup.internal_flow.ports = proj.ports.clone();
+    if proj.u_phys.is_finite() && proj.u_phys > 0.0 {
+        setup.u_phys = proj.u_phys;
+    }
+    if proj.u_lb.is_finite() && proj.u_lb > 0.0 {
+        setup.u_lb = proj.u_lb;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -913,7 +978,7 @@ fn report_cli_fluid_and_probes(
     let regime = cfg.fluid.flow_regime(l_ref);
     let ma = f64::from(cfg.u_phys) / cfg.fluid.speed_of_sound_ms.max(1.0e-6);
     println!(
-        "FLUID name=\"{}\" rho={:.5} mu={:.3e} a={:.2} Kn={:.3e} regime=\"{}\" Ma={:.4}",
+        "FLUID name=\"{}\" rho={:.5} mu={:.3e} a={:.2} Kn={:.3e} regime=\"{}\" Ma={:.4} L_phys={:.4} Re={:.0}",
         cfg.fluid.name,
         cfg.fluid.density_kg_m3,
         cfg.fluid.dynamic_viscosity_pa_s,
@@ -921,6 +986,8 @@ fn report_cli_fluid_and_probes(
         kn,
         regime.label(),
         ma.max(last_sample.mach),
+        cfg.l_phys,
+        cfg.effective_reynolds(),
     );
     if !flux_planes.is_empty() {
         let mut eval = ProbeEvaluator::new(gpu);
@@ -1296,7 +1363,9 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
     };
     let aoa_deg = project_opt.as_ref().map_or(args.aoa, |p| p.aoa_deg);
     let u_phys = project_opt.as_ref().map_or(args.speed, |p| p.u_phys);
-    let l_phys_opt = project_opt.as_ref().map(|p| p.l_phys);
+    let l_phys_opt = args
+        .l_phys
+        .or_else(|| project_opt.as_ref().map(|p| p.l_phys));
 
     let sim_mode = args
         .mode
@@ -1309,7 +1378,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
                 SimulationMode::ExternalTunnel
             }
         });
-    let fan_override = resolve_cli_fan(args)?;
+    let fan_override = resolve_cli_fan(args, preset_opt)?;
 
     let mut fluid = if let Some(ref p) = project_opt {
         if args.fluid.is_some() || args.altitude_km.is_some() {
@@ -1389,6 +1458,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
 
     let vox_t0 = Instant::now();
     let mut scene_zone_bounds: Option<SceneZoneBounds> = None;
+    let mut imported_extent_x_m: Option<f32> = None;
     let voxel = if let Some(ref proj) = project_opt {
         let tree = proj.into_scene_tree();
         let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
@@ -1406,6 +1476,14 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         build.grid
     } else if let Some(path) = &args.threemf {
         let parts = load_3mf_file(path)?;
+        let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+        for part in &parts {
+            min_x = min_x.min(part.mesh.bounds_min[0]);
+            max_x = max_x.max(part.mesh.bounds_max[0]);
+        }
+        if min_x.is_finite() && max_x.is_finite() && max_x > min_x {
+            imported_extent_x_m = Some(max_x - min_x);
+        }
         let mut tree = SceneTree::default();
         tree.add_3mf_parts(parts);
         let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
@@ -1423,6 +1501,9 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         build.grid
     } else {
         let mesh = load_cli_mesh(args)?;
+        if args.stl.is_some() || args.obj.is_some() {
+            imported_extent_x_m = Some(mesh.extent().x);
+        }
         let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
             crate::internal::build_internal_transform(preset_opt, nx, ny, nz, aoa_deg)
         } else if is_ground_vehicle {
@@ -1465,6 +1546,18 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
     for w in &voxel.warnings {
         eprintln!("GEO_WARNING: {w}");
     }
+    if sim_mode == SimulationMode::ExternalTunnel && args.l_phys.is_none() && project_opt.is_none()
+    {
+        if let Some(ext_x) = imported_extent_x_m {
+            let default_l = Lbm3dConfig::default().l_phys;
+            if ext_x.is_finite() && ext_x > 1.0e-5 && ((ext_x - default_l).abs() / default_l) > 0.20
+            {
+                eprintln!(
+                    "SCALE_WARNING: Imported geometry X-extent is {ext_x:.4} m (>20% from default l_phys={default_l:.4} m); aerodynamic forces and Re use l_phys={default_l:.4} m. Pass --l-phys {ext_x:.4} to match geometry scale."
+                );
+            }
+        }
+    }
 
     let precision = if matches!(grid_preset, GridPreset::UltraPlus) {
         StoragePrecision::F16
@@ -1493,9 +1586,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             None,
         );
         if let Some(ref proj) = project_opt {
-            if !proj.ports.is_empty() {
-                setup.internal_flow.ports = proj.ports.clone();
-            }
+            apply_internal_project_overrides(&mut setup, proj);
         }
         if let Some(ref zb) = scene_zone_bounds {
             zb.apply_to_ports(nx, ny, nz, &mut setup.internal_flow.ports);

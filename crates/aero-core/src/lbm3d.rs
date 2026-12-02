@@ -83,7 +83,7 @@ pub enum CollisionModel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurbulenceModel {
     /// Selects `None` for laminar/low Re (`cs <= 0` or `Re < 500`), `Wale` for transitional/turbulent
-    /// (`500 <= Re < 150_000`), and `WaleWallModeled` (Exchange-Point Slip WMLES) for `Re >= 150_000`.
+    /// (`500 <= Re < 300_000`), and `WaleWallModeled` (Exchange-Point Slip WMLES) for `Re >= 300_000`.
     Auto,
     None,
     Smagorinsky,
@@ -453,7 +453,7 @@ impl Lbm3dConfig {
                     let re = self.effective_reynolds();
                     if re < 500.0 {
                         TurbulenceModel::None
-                    } else if re >= 50_000.0 {
+                    } else if re >= 300_000.0 {
                         TurbulenceModel::WaleWallModeled
                     } else {
                         TurbulenceModel::Wale

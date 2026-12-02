@@ -163,7 +163,15 @@ var<workgroup> wg_fx: array<f32, 64>;
 var<workgroup> wg_fy: array<f32, 64>;
 var<workgroup> wg_fz: array<f32, 64>;
 
-fn compute_wmles_slip(fluid_idx: u32, q: u32) -> vec3<f32> {
+struct WmlesWallState {
+    u_slip: vec3<f32>,
+    n_w: vec3<f32>,
+    u_ex_hat: vec3<f32>,
+    u_tau: f32,
+    alpha: f32,
+};
+
+fn compute_wmles_slip(fluid_idx: u32, q: u32) -> WmlesWallState {
     let nx = u.nx;
     let ny = u.ny;
     let nz = u.nz;
@@ -227,7 +235,7 @@ fn compute_wmles_slip(fluid_idx: u32, q: u32) -> vec3<f32> {
     let u_ex_tan_vec = u_ex - dot(u_ex, n_w) * n_w;
     let u_tan = length(u_ex_tan_vec);
     if u_tan <= 1.0e-5 {
-        return vec3<f32>(0.0);
+        return WmlesWallState(vec3<f32>(0.0), n_w, vec3<f32>(0.0), 0.0, 0.0);
     }
 
     let nu0 = max((u.tau_0 - 0.5) * 0.3333333333, 1.0e-8);
@@ -250,7 +258,7 @@ fn compute_wmles_slip(fluid_idx: u32, q: u32) -> vec3<f32> {
 
     let y_plus_ex = u_tau * y_ex / nu0;
     if y_plus_ex <= 11.63 {
-        return vec3<f32>(0.0);
+        return WmlesWallState(vec3<f32>(0.0), n_w, vec3<f32>(0.0), u_tau, 0.0);
     }
 
     // Smooth C1 ramp from the viscous sublayer cutoff (y_ex+ = 11.63) to full log-layer (y_ex+ = 30.0)
@@ -288,7 +296,8 @@ fn compute_wmles_slip(fluid_idx: u32, q: u32) -> vec3<f32> {
     let u_passive = max(u1_proj - shear_drop, 0.0);
 
     let u_slip_mag = min(w_wm * w_align * min(u_slip_target, u_passive), 0.15);
-    return u_ex_hat * u_slip_mag;
+    let alpha = clamp(u_slip_mag / max(u_slip_target, 1.0e-8), 0.0, 1.0);
+    return WmlesWallState(u_ex_hat * u_slip_mag, n_w, u_ex_hat, u_tau, alpha);
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -341,14 +350,12 @@ fn boundary_pre_main(
         }
 
         let wq = W[link.q];
+        let c_vec = vec3<f32>(f32(EX[link.q]), f32(EY[link.q]), f32(EZ[link.q]));
+        var wmles = WmlesWallState(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0.0);
         var delta_u = 0.0;
         if ((u.flags >> 12u) & 3u) == 3u && (u.flags & 16384u) != 0u {
-            let u_slip = compute_wmles_slip(link.fluid_idx, link.q);
-            delta_u = 6.0 * wq * (
-                f32(EX[link.q]) * u_slip.x
-                + f32(EY[link.q]) * u_slip.y
-                + f32(EZ[link.q]) * u_slip.z
-            );
+            wmles = compute_wmles_slip(link.fluid_idx, link.q);
+            delta_u = 6.0 * wq * dot(c_vec, wmles.u_slip);
         }
 
         var f_in = f_out_x + delta_u;
@@ -392,9 +399,24 @@ fn boundary_pre_main(
 
         if collect_forces {
             let imp = -((f_out_x - wq) + (f_in - wq));
-            fx = imp * f32(EX[link.q]);
-            fy = imp * f32(EY[link.q]);
-            fz = imp * f32(EZ[link.q]);
+            let f_mem = imp * c_vec;
+            if wmles.alpha > 0.0 {
+                // Separate normal pressure force and replace slipped-wall tangential MEM with
+                // physical Spalding turbulent wall shear stress tau_w = rho_0 * u_tau^2 using
+                // exact D3Q19 second-moment isotropic link surface weight 6 * w_q * max(c_q . n_w, 0).
+                let fn_vec = dot(f_mem, wmles.n_w) * wmles.n_w;
+                let ft_mem = f_mem - fn_vec;
+                let area_q = 6.0 * wq * max(dot(c_vec, wmles.n_w), 0.0);
+                let ft_wm = (wmles.u_tau * wmles.u_tau * area_q) * wmles.u_ex_hat;
+                let f_link = fn_vec + mix(ft_mem, ft_wm, wmles.alpha);
+                fx = f_link.x;
+                fy = f_link.y;
+                fz = f_link.z;
+            } else {
+                fx = f_mem.x;
+                fy = f_mem.y;
+                fz = f_mem.z;
+            }
         }
     }
 

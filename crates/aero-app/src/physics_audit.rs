@@ -1165,7 +1165,7 @@ fn run_nested_airfoil_case(
         frontal_area_lb: fine_voxel.frontal_area_lb / 4.0,
         planform_area_lb: spec.chord_coarse * f64::from(nz_c),
         smagorinsky_cs: 0.14,
-        turbulence: TurbulenceModel::Auto,
+        turbulence: TurbulenceModel::WaleWallModeled,
         collision: CollisionModel::Cumulant,
         z_periodic: true,
         precision: StoragePrecision::F32,
@@ -1738,7 +1738,7 @@ fn run_suite7_bluff_and_ahmed(gpu: &GpuContext, md: &mut String) -> Result<()> {
 fn run_suite8_precision_and_torture(gpu: &GpuContext, md: &mut String) -> Result<()> {
     writeln!(
         md,
-        "\n## 8. Compressed `f16` Parity & Numerical Robustness Torture\n"
+        "\n## 8. Compressed `f16` Parity & Numerical Stability Tests\n"
     )?;
 
     // 8A: f16 vs f32 parity
@@ -1908,7 +1908,7 @@ fn run_suite8_precision_and_torture(gpu: &GpuContext, md: &mut String) -> Result
     // 8C: Mid-Run Velocity Shock Jump (0.04 -> 0.10 -> 0.05) on Sphere Re=1000
     writeln!(
         md,
-        "\n### 8C. Mid-Run Multi-Step Velocity Shock (`u_lb: 0.04 → 0.10 → 0.05`, Sphere `Re = 1000`, `192×96×96`)\n"
+        "\n### 8C. Step-Change Inlet Velocity Transient (`u_lb: 0.04 → 0.10 → 0.05`, Sphere `Re = 1000`, `192×96×96`)\n"
     )?;
     {
         let (nx, ny, nz) = (192u32, 96u32, 96u32);
@@ -1961,7 +1961,7 @@ fn run_suite8_precision_and_torture(gpu: &GpuContext, md: &mut String) -> Result
         writeln!(
             md,
             "- Stage 1 (`u_lb=0.04`, steps 0–1500): `Cd = {:.4}`, `bad = {}`\n\
-             - Stage 2 (`u_lb=0.10` shock, steps 1500–3500): `Cd = {:.4}`, `bad = {}`\n\
+             - Stage 2 (`u_lb=0.10` step increase, steps 1500–3500): `Cd = {:.4}`, `bad = {}`\n\
              - Stage 3 (`u_lb=0.05` recovery, steps 3500–5500): `Cd = {:.4}`, max mass drift `{:.4}%`, total bad cells `{total_bad}`",
             p1.cd, p1.max_bad, p2.cd, p2.max_bad, p3.cd, p3.max_drift
         )?;
@@ -2116,7 +2116,7 @@ pub fn run_physics_audit() -> Result<()> {
     let mut md = String::new();
     writeln!(
         md,
-        "# GaleCFD 9-Suite Scientific Physics & Edge-Case Audit Report\n"
+        "# GaleCFD Verification, Validation, and Numerical Stability Report\n"
     )?;
     writeln!(
         md,
