@@ -1,13 +1,21 @@
 //! Automated scientific validation suite (`--validate`) and GPU throughput benchmarks (`--bench`).
 
 use crate::cli::write_telemetry_csv;
+use crate::project::ProjectFile;
+use crate::scene_tree::{ObjectTransform, SceneTree};
 use aero_core::{
-    AreaMode, ForceSample, GpuContext, GridPreset, Lbm3dConfig, Lbm3dSolver, StoragePrecision,
+    analytical_darcy_forchheimer_dp, earth_atmosphere, find_fan_preset, AreaMode, DomainWallMode,
+    DuctBoundaryConfig, DuctInletMode, DuctOutletMode, FanPort, FanPortRole, FlowAxis, FlowRegime,
+    FluidPreset, FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset, Lbm3dConfig,
+    Lbm3dSolver, LineRakeSpec, PassiveScalarConfig, PorousPreset, PorousZone, ProbeEvalRequest,
+    ProbeEvaluator, ScalarSourceMode, SimulationMode, SolarActivity, StoragePrecision,
     TurbulenceModel,
 };
 use aero_geo::{
-    generate_cylinder, generate_naca_4digit, generate_sphere, voxelize_mesh, TransformConfig,
+    generate_cube, generate_cylinder, generate_naca_4digit, generate_sphere, load_3mf_bytes,
+    voxelize_mesh, write_stored_3mf_bytes, TransformConfig,
 };
+use aero_render::{ClipBox, OrbitCamera};
 use anyhow::Result;
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::f64::consts::PI;
@@ -401,6 +409,531 @@ fn run_naca0012_sweep(gpu: &GpuContext) -> Result<BenchSummary> {
     })
 }
 
+fn run_atmosphere_validation() -> BenchSummary {
+    let checkpoints = [
+        (0.0_f64, 288.15_f64, 101_325.0_f64, 1.225_f64),
+        (11.0, 216.77, 22_700.0, 0.3648),
+        (20.0, 216.65, 5_529.3, 0.08891),
+        (50.0, 270.65, 79.779, 1.0269e-3),
+        (86.0, 186.946, 0.3734, 6.958e-6),
+    ];
+    let mut max_rel_err = 0.0_f64;
+    for &(h, t_ref, p_ref, rho_ref) in &checkpoints {
+        let s = earth_atmosphere(h, SolarActivity::Nominal);
+        max_rel_err = max_rel_err
+            .max(((s.temperature_k - t_ref) / t_ref).abs())
+            .max(((s.pressure_pa - p_ref) / p_ref).abs())
+            .max(((s.density_kg_m3 - rho_ref) / rho_ref).abs());
+    }
+
+    let mut upper_ok = true;
+    for &h in &[100.0, 200.0, 400.0, 800.0, 1500.0] {
+        let low = earth_atmosphere(h, SolarActivity::Low);
+        let nom = earth_atmosphere(h, SolarActivity::Nominal);
+        let high = earth_atmosphere(h, SolarActivity::High);
+        if !(low.density_kg_m3.is_finite()
+            && nom.density_kg_m3 > 0.0
+            && high.density_kg_m3.is_finite())
+        {
+            upper_ok = false;
+        }
+        if h >= 140.0
+            && !(low.density_kg_m3 < nom.density_kg_m3 && nom.density_kg_m3 < high.density_kg_m3)
+        {
+            upper_ok = false;
+        }
+    }
+    let a1500 = earth_atmosphere(1500.0, SolarActivity::Nominal);
+    upper_ok &= a1500.molar_mass_kg_kmol < 5.0;
+    let regimes_ok = earth_atmosphere(0.0, SolarActivity::Nominal).flow_regime(0.25)
+        == FlowRegime::Continuum
+        && earth_atmosphere(85.0, SolarActivity::Nominal).flow_regime(0.25) == FlowRegime::SlipFlow
+        && earth_atmosphere(115.0, SolarActivity::Nominal).flow_regime(0.25)
+            == FlowRegime::Transitional
+        && earth_atmosphere(400.0, SolarActivity::Nominal).flow_regime(0.25)
+            == FlowRegime::FreeMolecular;
+
+    let err_pct = max_rel_err * 100.0;
+    let passed = err_pct <= 0.5 && upper_ok && regimes_ok;
+
+    BenchSummary {
+        name: "5. Atmosphere 0–1500 km + Kn".to_string(),
+        grid: "analytical".to_string(),
+        reynolds: "Kn: 1e-7..1e6".to_string(),
+        measured: format!(
+            "max_err={err_pct:.3}%, M1500={:.2}",
+            a1500.molar_mass_kg_kmol
+        ),
+        literature: "GOST 4401-81 / US76".to_string(),
+        pass_band: "err<=0.5%, solar order, 4 Kn".to_string(),
+        error_pct: format!("{err_pct:.3}%"),
+        mlups: 0.0,
+        vram_mib: 0.0,
+        passed,
+    }
+}
+
+fn run_porous_darcy_forchheimer_benchmark(gpu: &GpuContext) -> Result<BenchSummary> {
+    let (nx, ny, nz) = (64_u32, 12_u32, 12_u32);
+    let sdf = vec![4.0_f32; (nx * ny * nz) as usize];
+    let slab_len_cells = 20.0_f64;
+    let dx_m = 0.001_f64;
+    let length_m = slab_len_cells * dx_m;
+    let fluid = FluidSpec::default();
+    let mean_comp_slice = |macro_f: &[[f32; 4]], xs: std::ops::Range<u32>, comp: usize| -> f64 {
+        let mut sum = 0.0_f64;
+        let mut cnt = 0usize;
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in xs.clone() {
+                    let idx = (x + nx * (y + ny * z)) as usize;
+                    sum += f64::from(macro_f[idx][comp]);
+                    cnt += 1;
+                }
+            }
+        }
+        sum / (cnt.max(1) as f64)
+    };
+
+    let mut pz_lin = PorousZone::from_preset(PorousPreset::Custom);
+    pz_lin.center_lb_override = Some([31.5, 5.5, 5.5]);
+    pz_lin.half_extents_lb_override = Some([9.99, 6.0, 6.0]);
+    pz_lin.viscous_d = [1.5e7; 3];
+    pz_lin.inertial_f = [0.0; 3];
+    let cfg_lin = Lbm3dConfig {
+        nx,
+        ny,
+        nz,
+        u_phys: 1.0,
+        u_lb: 0.02,
+        l_phys: length_m as f32,
+        char_length_lb: slab_len_cells as f32,
+        z_periodic: true,
+        y_periodic: true,
+        turbulence: TurbulenceModel::None,
+        disable_sponges: true,
+        precision: StoragePrecision::F32,
+        fluid: fluid.clone(),
+        porous_zones: vec![pz_lin],
+        ..Default::default()
+    };
+    let mut solver_lin = Lbm3dSolver::new(gpu.clone(), cfg_lin, &sdf)?;
+    let t0 = Instant::now();
+    solver_lin.step_batch(2000, true)?;
+    let c_u_lin = f64::from(solver_lin.config().u_phys) / f64::from(solver_lin.config().u_lb);
+    let c_p_lin = fluid.density_kg_m3 * c_u_lin * c_u_lin;
+    let (mut dp_sum_lin, mut u_sum_lin) = (0.0_f64, 0.0_f64);
+    for _ in 0..8 {
+        solver_lin.step_batch(56, true)?;
+        let mf = solver_lin.read_macro_field()?;
+        dp_sum_lin +=
+            ((mean_comp_slice(&mf, 8..14, 3) - mean_comp_slice(&mf, 50..56, 3)) / 3.0) * c_p_lin;
+        u_sum_lin += mean_comp_slice(&mf, 22..42, 0) * c_u_lin;
+    }
+    let elapsed = t0.elapsed().as_secs_f64();
+    let vram_mib = solver_lin.vram_bytes() as f64 / (1024.0 * 1024.0);
+    let mlups = f64::from(nx * ny * nz) * 2448.0 / (elapsed.max(1e-6) * 1e6);
+    let dp_gpu_lin = dp_sum_lin / 8.0;
+    let u_slab_lin = u_sum_lin / 8.0;
+    let dp_ana_lin = analytical_darcy_forchheimer_dp(
+        fluid.dynamic_viscosity_pa_s,
+        fluid.density_kg_m3,
+        1.5e7,
+        0.0,
+        u_slab_lin,
+        length_m,
+    );
+    let err_lin = ((dp_gpu_lin - dp_ana_lin) / dp_ana_lin.abs().max(1e-9)).abs() * 100.0;
+
+    let mut pz_quad = PorousZone::from_preset(PorousPreset::Custom);
+    pz_quad.center_lb_override = Some([31.5, 5.5, 5.5]);
+    pz_quad.half_extents_lb_override = Some([9.99, 6.0, 6.0]);
+    pz_quad.viscous_d = [0.0; 3];
+    pz_quad.inertial_f = [80.0; 3];
+    let cfg_quad = Lbm3dConfig {
+        nx,
+        ny,
+        nz,
+        u_phys: 4.0,
+        u_lb: 0.04,
+        l_phys: length_m as f32,
+        char_length_lb: slab_len_cells as f32,
+        z_periodic: true,
+        y_periodic: true,
+        turbulence: TurbulenceModel::None,
+        disable_sponges: true,
+        precision: StoragePrecision::F32,
+        fluid: fluid.clone(),
+        porous_zones: vec![pz_quad],
+        ..Default::default()
+    };
+    let mut solver_quad = Lbm3dSolver::new(gpu.clone(), cfg_quad, &sdf)?;
+    solver_quad.step_batch(2000, true)?;
+    let c_u_q = f64::from(solver_quad.config().u_phys) / f64::from(solver_quad.config().u_lb);
+    let c_p_q = fluid.density_kg_m3 * c_u_q * c_u_q;
+    let (mut dp_sum_q, mut u_sum_q) = (0.0_f64, 0.0_f64);
+    for _ in 0..8 {
+        solver_quad.step_batch(56, true)?;
+        let mf = solver_quad.read_macro_field()?;
+        dp_sum_q +=
+            ((mean_comp_slice(&mf, 8..14, 3) - mean_comp_slice(&mf, 50..56, 3)) / 3.0) * c_p_q;
+        u_sum_q += mean_comp_slice(&mf, 22..42, 0) * c_u_q;
+    }
+    let dp_gpu_q = dp_sum_q / 8.0;
+    let u_slab_q = u_sum_q / 8.0;
+    let dp_ana_q = analytical_darcy_forchheimer_dp(
+        fluid.dynamic_viscosity_pa_s,
+        fluid.density_kg_m3,
+        0.0,
+        80.0,
+        u_slab_q,
+        length_m,
+    );
+    let err_quad = ((dp_gpu_q - dp_ana_q) / dp_ana_q.abs().max(1e-9)).abs() * 100.0;
+
+    let mut pz_rot = PorousZone::from_preset(PorousPreset::Custom);
+    pz_rot.center_lb_override = Some([31.5, 5.5, 5.5]);
+    pz_rot.half_extents_lb_override = Some([9.99, 6.0, 6.0]);
+    pz_rot.rotation_deg = [0.0, 0.0, 45.0];
+    pz_rot.viscous_d = [5.0e4, 5.0e8, 5.0e4];
+    pz_rot.inertial_f = [0.0; 3];
+    let cfg_rot = Lbm3dConfig {
+        nx,
+        ny,
+        nz,
+        u_phys: 2.0,
+        u_lb: 0.03,
+        l_phys: length_m as f32,
+        char_length_lb: slab_len_cells as f32,
+        z_periodic: true,
+        y_periodic: true,
+        turbulence: TurbulenceModel::None,
+        disable_sponges: true,
+        precision: StoragePrecision::F32,
+        fluid,
+        porous_zones: vec![pz_rot],
+        ..Default::default()
+    };
+    let mut solver_rot = Lbm3dSolver::new(gpu.clone(), cfg_rot, &sdf)?;
+    solver_rot.step_batch(500, true)?;
+    let mf_rot = solver_rot.read_macro_field()?;
+    let (mut sum_ux, mut sum_uy) = (0.0_f64, 0.0_f64);
+    for z in 0..nz {
+        for y in 0..ny {
+            let idx = (32 + nx * (y + ny * z)) as usize;
+            sum_ux += f64::from(mf_rot[idx][0]);
+            sum_uy += f64::from(mf_rot[idx][1]);
+        }
+    }
+    let defl = (sum_uy / sum_ux.abs().max(1e-9)).abs();
+    let max_err = err_lin.max(err_quad);
+    let passed = err_lin < 1.0 && err_quad < 1.0 && (0.85..=1.15).contains(&defl);
+
+    Ok(BenchSummary {
+        name: "6. Porous Darcy-Forchheimer + 45°".to_string(),
+        grid: format!("{nx}x{ny}x{nz}"),
+        reynolds: "Darcy+Quad+45deg".to_string(),
+        measured: format!("lin={err_lin:.2}%, quad={err_quad:.2}%, |uy/ux|={defl:.3}"),
+        literature: "ΔP=(μDu+½ρFu²)L, tan45°=1.0".to_string(),
+        pass_band: "<1% ΔP, [0.85,1.15]".to_string(),
+        error_pct: format!("{max_err:.3}%"),
+        mlups,
+        vram_mib,
+        passed,
+    })
+}
+
+fn run_real_fluid_multifan_benchmark(gpu: &GpuContext) -> Result<BenchSummary> {
+    let fan_spec = find_fan_preset("5015").ok_or_else(|| anyhow::anyhow!("Missing 5015 preset"))?;
+    let air_rho = FluidSpec::default().density_kg_m3;
+    let water = FluidSpec::from_preset(FluidPreset::Water, 0.0, SolarActivity::Nominal, 20.0);
+    let dp_air = fan_spec.pressure_at_flow_pa_density(1.0, 100.0, air_rho);
+    let dp_water = fan_spec.pressure_at_flow_pa_density(1.0, 100.0, water.density_kg_m3);
+    let scale_ratio = dp_water / dp_air.max(1e-9);
+    let expected_ratio = water.density_kg_m3 / air_rho;
+    let scale_err_pct = ((scale_ratio - expected_ratio) / expected_ratio).abs() * 100.0;
+
+    let (nx, ny, nz) = (48_u32, 32_u32, 32_u32);
+    let mut sdf = vec![0.0_f32; (nx * ny * nz) as usize];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let wall = y <= 1 || y + 2 >= ny || z <= 1 || z + 2 >= nz;
+                sdf[(x + nx * (y + ny * z)) as usize] = if wall { -1.0 } else { 3.0 };
+            }
+        }
+    }
+    let mut intake = FanPort::new(fan_spec.clone(), [0.06, 0.5, 0.5], FlowAxis::PosX, 100.0);
+    intake.role = FanPortRole::Intake;
+    intake.has_suction = false;
+    let mut exhaust = FanPort::new(fan_spec, [0.94, 0.5, 0.5], FlowAxis::PosX, 100.0);
+    exhaust.role = FanPortRole::Exhaust;
+    exhaust.has_suction = true;
+
+    let mut cfg = Lbm3dConfig {
+        nx,
+        ny,
+        nz,
+        u_phys: 6.0,
+        u_lb: 0.06,
+        l_phys: 0.14,
+        char_length_lb: 28.0,
+        precision: StoragePrecision::F32,
+        simulation_mode: SimulationMode::InternalFlow,
+        fluid: water,
+        ..Default::default()
+    };
+    cfg.internal_flow.ports = vec![intake, exhaust];
+    cfg.internal_flow.face_modes = [
+        DomainWallMode::AmbientOutlet,
+        DomainWallMode::AmbientOutlet,
+        DomainWallMode::NoSlip,
+        DomainWallMode::NoSlip,
+        DomainWallMode::NoSlip,
+        DomainWallMode::NoSlip,
+    ];
+    cfg.internal_flow.dx_phys_override = Some(0.004);
+
+    let mut solver = Lbm3dSolver::new(gpu.clone(), cfg, &sdf)?;
+    let t0 = Instant::now();
+    let mut sample = ForceSample::default();
+    let mut telem = aero_core::InternalFlowTelemetry::default();
+    for _ in 0..60 {
+        let (s, tm) = solver.step_and_update_internal_flow(15)?;
+        sample = s;
+        telem = tm;
+    }
+    let elapsed = t0.elapsed().as_secs_f64();
+    let mlups = f64::from(nx * ny * nz) * 900.0 / (elapsed.max(1e-6) * 1e6);
+    let vram_mib = solver.vram_bytes() as f64 / (1024.0 * 1024.0);
+    let passed = scale_err_pct < 0.1
+        && sample.bad_cells == 0
+        && telem.flow_cfm > 0.5
+        && telem.mass_flow_kg_s > 0.1;
+
+    Ok(BenchSummary {
+        name: "7. Water & Dual Intake/Exhaust Fans".to_string(),
+        grid: format!("{nx}x{ny}x{nz}"),
+        reynolds: "ρ=998.2 kg/m³".to_string(),
+        measured: format!(
+            "Q={:.2} CFM ({:.3} kg/s)",
+            telem.flow_cfm, telem.mass_flow_kg_s
+        ),
+        literature: format!("ΔP_scale={expected_ratio:.1}×"),
+        pass_band: "scale<0.1%, bad=0, Q>0".to_string(),
+        error_pct: format!("{scale_err_pct:.4}%"),
+        mlups,
+        vram_mib,
+        passed,
+    })
+}
+
+fn run_flux_plane_conservation_benchmark(gpu: &GpuContext) -> Result<BenchSummary> {
+    let (nx, ny, nz) = (64_u32, 24_u32, 24_u32);
+    let mut sdf = vec![0.0_f32; (nx * ny * nz) as usize];
+    for z in 0..nz {
+        for y in 0..ny {
+            let is_wall = y == 0 || y + 1 == ny || z == 0 || z + 1 == nz;
+            let dy = (y.min(ny - 1 - y)) as f32;
+            let dz = (z.min(nz - 1 - z)) as f32;
+            let val = if is_wall { -1.0 } else { dy.min(dz) };
+            for x in 0..nx {
+                sdf[(x + nx * (y + ny * z)) as usize] = val;
+            }
+        }
+    }
+    let duct_bc = DuctBoundaryConfig {
+        inlet: DuctInletMode::MassFlow {
+            mass_flow_kg_s: 0.05,
+        },
+        outlet: DuctOutletMode::Pressure {
+            gauge_pressure_pa: 0.0,
+        },
+        ..Default::default()
+    };
+    let cfg = Lbm3dConfig {
+        nx,
+        ny,
+        nz,
+        u_phys: 4.0,
+        u_lb: 0.05,
+        l_phys: 0.11,
+        char_length_lb: 22.0,
+        re_override: Some(250.0),
+        turbulence: TurbulenceModel::None,
+        disable_sponges: true,
+        precision: StoragePrecision::F32,
+        duct_bc,
+        ..Default::default()
+    };
+    let mut solver = Lbm3dSolver::new(gpu.clone(), cfg, &sdf)?;
+    let t0 = Instant::now();
+    solver.step_batch(3500, true)?;
+    let elapsed = t0.elapsed().as_secs_f64();
+    let mlups = f64::from(nx * ny * nz) * 3500.0 / (elapsed.max(1e-6) * 1e6);
+    let vram_mib = solver.vram_bytes() as f64 / (1024.0 * 1024.0);
+    let stats = solver.read_stats(&sdf)?;
+
+    let mut eval = ProbeEvaluator::new(gpu);
+    let res = eval.eval_batch_blocking(
+        &solver,
+        &ProbeEvalRequest {
+            point: None,
+            rake: None,
+            flux_planes: vec![
+                FluxPlaneSpec {
+                    name: "Up".into(),
+                    center_norm: [0.25, 0.5, 0.5],
+                    ..Default::default()
+                },
+                FluxPlaneSpec {
+                    name: "Mid".into(),
+                    center_norm: [0.50, 0.5, 0.5],
+                    ..Default::default()
+                },
+                FluxPlaneSpec {
+                    name: "Down".into(),
+                    center_norm: [0.75, 0.5, 0.5],
+                    ..Default::default()
+                },
+            ],
+        },
+    )?;
+    let m0 = res.flux_planes[0].mass_flow_kg_s;
+    let m1 = res.flux_planes[1].mass_flow_kg_s;
+    let m2 = res.flux_planes[2].mass_flow_kg_s;
+    let drift_01 = ((m1 - m0) / m0.abs().max(1e-9)).abs() * 100.0;
+    let drift_12 = ((m2 - m1) / m0.abs().max(1e-9)).abs() * 100.0;
+    let max_drift = drift_01.max(drift_12);
+    let target_err = ((m1 - 0.05) / 0.05).abs() * 100.0;
+    let passed = stats.bad_cells == 0 && max_drift < 0.5 && target_err < 1.0;
+
+    Ok(BenchSummary {
+        name: "8. FluxPlane Mass Conservation".to_string(),
+        grid: format!("{nx}x{ny}x{nz}"),
+        reynolds: "m_dot=0.05 kg/s".to_string(),
+        measured: format!("m0={m0:.5}, m1={m1:.5}, m2={m2:.5}"),
+        literature: "∇·(ρu)=0 (m_dot=0.05000)".to_string(),
+        pass_band: "drift<0.5%, target<1%".to_string(),
+        error_pct: format!("{max_drift:.3}%"),
+        mlups,
+        vram_mib,
+        passed,
+    })
+}
+
+fn run_scalar_3mf_project_benchmark(gpu: &GpuContext) -> Result<BenchSummary> {
+    let (nx, ny, nz) = (64_u32, 24_u32, 24_u32);
+    let sdf = vec![4.0_f32; (nx * ny * nz) as usize];
+    let sc_cfg = PassiveScalarConfig {
+        enabled: true,
+        schmidt_number: 0.71,
+        source_mode: ScalarSourceMode::InletTopHalf,
+        ambient_rh_pct: 35.0,
+        source_rh_pct: 90.0,
+    };
+    let cfg = Lbm3dConfig {
+        nx,
+        ny,
+        nz,
+        u_phys: 6.0,
+        u_lb: 0.08,
+        l_phys: 0.2,
+        char_length_lb: 20.0,
+        z_periodic: true,
+        turbulence: TurbulenceModel::None,
+        precision: StoragePrecision::F32,
+        passive_scalar: sc_cfg,
+        ..Default::default()
+    };
+    let mut solver = Lbm3dSolver::new(gpu.clone(), cfg, &sdf)?;
+    let t0 = Instant::now();
+    solver.step_batch(450, true)?;
+    let elapsed = t0.elapsed().as_secs_f64();
+    let mlups = f64::from(nx * ny * nz) * 450.0 / (elapsed.max(1e-6) * 1e6);
+    let vram_mib = solver.vram_bytes() as f64 / (1024.0 * 1024.0);
+    let c = solver.read_scalar_field()?;
+    let (mut c_min, mut c_max) = (f32::INFINITY, f32::NEG_INFINITY);
+    for &v in &c {
+        c_min = c_min.min(v);
+        c_max = c_max.max(v);
+    }
+
+    let mut eval = ProbeEvaluator::new(gpu);
+    let pr = eval.eval_batch_blocking(
+        &solver,
+        &ProbeEvalRequest {
+            point: None,
+            rake: Some(LineRakeSpec {
+                name: "ScalarRake".into(),
+                start_norm: [0.44, 0.15, 0.5],
+                end_norm: [0.44, 0.85, 0.5],
+                num_samples: 16,
+            }),
+            flux_planes: Vec::new(),
+        },
+    )?;
+    let rake_pts = pr.rake.as_ref().map_or(&[][..], |r| &r.points);
+    let c_bot = rake_pts.first().map_or(1.0, |p| p.scalar_c);
+    let c_top = rake_pts.last().map_or(0.0, |p| p.scalar_c);
+
+    // Verify .3mf assembly & .galecfd roundtrip
+    let m1 = generate_cube(1.0);
+    let m2 = generate_sphere(0.4, 8, 12);
+    let id_t = [
+        1.0_f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+    ];
+    let shift_t = [
+        1.0_f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0,
+    ];
+    let bytes_3mf = write_stored_3mf_bytes(&[("BodyA", &m1, id_t), ("BodyB", &m2, shift_t)]);
+    let parsed_3mf = load_3mf_bytes(&bytes_3mf, "val.3mf")?;
+    let mut tree = SceneTree::default();
+    tree.add_3mf_parts(parsed_3mf.clone());
+    if let Some(obj) = tree.objects.first_mut() {
+        obj.transform = ObjectTransform {
+            translate: [1.0, 0.0, 0.0],
+            rotate_deg: [0.0, 15.0, 0.0],
+            ..Default::default()
+        };
+    }
+    let proj = ProjectFile::from_runtime(
+        solver.config(),
+        GridPreset::Fast,
+        4.0,
+        &tree,
+        None,
+        None,
+        Vec::new(),
+        ClipBox::default(),
+        &OrbitCamera::default(),
+    );
+    let json = proj.to_json();
+    let parsed_proj = ProjectFile::from_json(&json).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let io_ok = parsed_3mf.len() == 2
+        && parsed_proj.objects.len() == 2
+        && parsed_proj.passive_scalar.enabled;
+
+    let passed = c_min >= 0.0 && c_max <= 1.0 && c_top > 0.75 && c_bot < 0.25 && io_ok;
+
+    Ok(BenchSummary {
+        name: "9. Scalar + 3MF + .galecfd".to_string(),
+        grid: format!("{nx}x{ny}x{nz}"),
+        reynolds: "Sc=0.71".to_string(),
+        measured: format!("c=[{c_min:.3},{c_max:.3}], top={c_top:.3}, bot={c_bot:.3}"),
+        literature: "c∈[0,1], shear mix, 2 parts".to_string(),
+        pass_band: "top>0.75, bot<0.25, I/O ok".to_string(),
+        error_pct: if passed {
+            "0.00%".into()
+        } else {
+            "FAIL".into()
+        },
+        mlups,
+        vram_mib,
+        passed,
+    })
+}
+
 pub fn run_validation_suite() -> Result<bool> {
     let gpu = GpuContext::new_headless_blocking()?;
     let results = vec![
@@ -408,9 +941,15 @@ pub fn run_validation_suite() -> Result<bool> {
         run_sphere_re100(&gpu)?,
         run_sphere_re1000(&gpu)?,
         run_naca0012_sweep(&gpu)?,
+        run_atmosphere_validation(),
+        run_porous_darcy_forchheimer_benchmark(&gpu)?,
+        run_real_fluid_multifan_benchmark(&gpu)?,
+        run_flux_plane_conservation_benchmark(&gpu)?,
+        run_scalar_3mf_project_benchmark(&gpu)?,
     ];
 
     let all_passed = results.iter().all(|r| r.passed);
+    let total_benchmarks = results.len();
 
     let mut md = String::new();
     writeln!(md, "# GaleCFD Scientific Validation Report\n")?;
@@ -423,15 +962,12 @@ pub fn run_validation_suite() -> Result<bool> {
         "- **GPU:** `{}` (`{:?}`)",
         gpu.adapter_info.name, gpu.adapter_info.backend
     )?;
-    writeln!(
-        md,
-        "- **Overall Status:** **{}**\n",
-        if all_passed {
-            "ALL 4 BENCHMARKS PASSED"
-        } else {
-            "ONE OR MORE BENCHMARKS FAILED"
-        }
-    )?;
+    let status_banner = if all_passed {
+        format!("ALL {total_benchmarks} BENCHMARKS PASSED")
+    } else {
+        "ONE OR MORE BENCHMARKS FAILED".to_string()
+    };
+    writeln!(md, "- **Overall Status:** **{status_banner}**\n")?;
     writeln!(
         md,
         "| Benchmark | Grid | Re | Measured | Literature Ref | Pass Band | Rel Error | Speed (MLUPS/s) | VRAM (MiB) | Status |"

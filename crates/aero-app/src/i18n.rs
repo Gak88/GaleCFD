@@ -1,6 +1,9 @@
 //! Internationalization (i18n) support for GaleCFD across 25 languages with compact OFL subset fallback fonts.
 
-use aero_core::{AreaMode, FanCategory, GridPreset, GroundMode, SimulationMode, TurbulenceModel};
+use aero_core::{
+    AreaMode, FanCategory, FlowRegime, FluidPreset, GridPreset, GroundMode, PorousPreset,
+    SimulationMode, SolarActivity, TurbulenceModel,
+};
 use aero_geo::GeometryPreset;
 use std::sync::{Arc, OnceLock};
 
@@ -297,6 +300,58 @@ impl Lang {
             AreaMode::Planform => self.tr(TextKey::AreaPlanform),
         }
     }
+
+    /// Localized display name for a working fluid preset.
+    #[must_use]
+    pub fn fluid_preset(self, preset: FluidPreset) -> &'static str {
+        let key = match preset {
+            FluidPreset::AirAtmosphere => TextKey::FluidAir,
+            FluidPreset::Water => TextKey::FluidWater,
+            FluidPreset::WaterGlycol50 => TextKey::FluidWaterGlycol,
+            FluidPreset::DielectricOil => TextKey::FluidDielectricOil,
+            FluidPreset::Helium => TextKey::FluidHelium,
+            FluidPreset::Argon => TextKey::FluidArgon,
+            FluidPreset::MarsCo2 => TextKey::FluidMarsCo2,
+            FluidPreset::Methane => TextKey::FluidMethane,
+            FluidPreset::Custom => TextKey::FluidCustom,
+        };
+        self.tr(key)
+    }
+
+    /// Localized display name for upper-atmosphere solar activity level.
+    #[must_use]
+    pub fn solar_activity(self, solar: SolarActivity) -> &'static str {
+        match solar {
+            SolarActivity::Low => self.tr(TextKey::SolarLow),
+            SolarActivity::Nominal => self.tr(TextKey::SolarNominal),
+            SolarActivity::High => self.tr(TextKey::SolarHigh),
+        }
+    }
+
+    /// Localized display name for Knudsen gasdynamics flow regime.
+    #[must_use]
+    pub fn flow_regime(self, regime: FlowRegime) -> &'static str {
+        match regime {
+            FlowRegime::Continuum => self.tr(TextKey::RegimeContinuum),
+            FlowRegime::SlipFlow => self.tr(TextKey::RegimeSlip),
+            FlowRegime::Transitional => self.tr(TextKey::RegimeTransitional),
+            FlowRegime::FreeMolecular => self.tr(TextKey::RegimeFreeMolecular),
+        }
+    }
+
+    /// Localized display name for a porous medium preset.
+    #[must_use]
+    pub fn porous_preset(self, preset: PorousPreset) -> &'static str {
+        let key = match preset {
+            PorousPreset::DustFilter => TextKey::PorousPresetDustFilter,
+            PorousPreset::PerforatedPanel => TextKey::PorousPresetPerforated,
+            PorousPreset::Radiator240 => TextKey::PorousPresetRadiator240,
+            PorousPreset::Radiator360 => TextKey::PorousPresetRadiator360,
+            PorousPreset::Honeycomb => TextKey::PorousPresetHoneycomb,
+            PorousPreset::Custom => TextKey::PorousPresetCustom,
+        };
+        self.tr(key)
+    }
 }
 
 macro_rules! define_text_keys {
@@ -498,6 +553,114 @@ define_text_keys! {
     StatusWasmSnapshotHint => "status_wasm_snapshot_hint",
     WebPresetsLabel => "web_presets_label",
     WebLoadCadLabel => "web_load_cad_label",
+    ProjectHeader => "project_header",
+    SaveProjectBtn => "save_project_btn",
+    LoadProjectBtn => "load_project_btn",
+    FilterProjectFiles => "filter_project_files",
+    StatusSavedProject => "status_saved_project",
+    StatusLoadedProject => "status_loaded_project",
+    ErrProjectSave => "err_project_save",
+    ErrProjectLoad => "err_project_load",
+    SceneTreeHeader => "scene_tree_header",
+    AddBodyBtn => "add_body_btn",
+    RemoveBodyBtn => "remove_body_btn",
+    BodyRoleLabel => "body_role_label",
+    RoleSolid => "role_solid",
+    RoleFan => "role_fan",
+    RolePorous => "role_porous",
+    RoleInletPatch => "role_inlet_patch",
+    RoleOutletPatch => "role_outlet_patch",
+    TranslateLabel => "translate_label",
+    RotateDegLabel => "rotate_deg_label",
+    ScaleLabel => "scale_label",
+    MirrorLabel => "mirror_label",
+    ApplyAssemblyBtn => "apply_assembly_btn",
+    PartsCountFmt => "parts_count_fmt",
+    FluidMediumHeader => "fluid_medium_header",
+    FluidPresetLabel => "fluid_preset_label",
+    FluidAir => "fluid_air",
+    FluidWater => "fluid_water",
+    FluidWaterGlycol => "fluid_water_glycol",
+    FluidDielectricOil => "fluid_dielectric_oil",
+    FluidHelium => "fluid_helium",
+    FluidArgon => "fluid_argon",
+    FluidMarsCo2 => "fluid_mars_co2",
+    FluidMethane => "fluid_methane",
+    FluidCustom => "fluid_custom",
+    AltitudeKmSlider => "altitude_km_slider",
+    SolarActivityLabel => "solar_activity_label",
+    SolarLow => "solar_low",
+    SolarNominal => "solar_nominal",
+    SolarHigh => "solar_high",
+    FluidTempSlider => "fluid_temp_slider",
+    FluidDensityInput => "fluid_density_input",
+    FluidViscosityInput => "fluid_viscosity_input",
+    FluidSoundSpeedInput => "fluid_sound_speed_input",
+    FluidStatsFmt => "fluid_stats_fmt",
+    KnudsenRegimeFmt => "knudsen_regime_fmt",
+    RegimeContinuum => "regime_continuum",
+    RegimeSlip => "regime_slip",
+    RegimeTransitional => "regime_transitional",
+    RegimeFreeMolecular => "regime_free_molecular",
+    KnSlipWarning => "kn_slip_warning",
+    KnRarefiedWarning => "kn_rarefied_warning",
+    MultiFanHeader => "multi_fan_header",
+    AddFanBtn => "add_fan_btn",
+    RemoveFanBtn => "remove_fan_btn",
+    FanRoleLabel => "fan_role_label",
+    FanRoleIntake => "fan_role_intake",
+    FanRoleExhaust => "fan_role_exhaust",
+    PqEditorHeader => "pq_editor_header",
+    AddPqPointBtn => "add_pq_point_btn",
+    ClearPqPointsBtn => "clear_pq_points_btn",
+    MassFlowFmt => "mass_flow_fmt",
+    DuctBcHeader => "duct_bc_header",
+    DuctInletModeLabel => "duct_inlet_mode_label",
+    DuctOutletModeLabel => "duct_outlet_mode_label",
+    DuctModeDefault => "duct_mode_default",
+    DuctModeMassFlow => "duct_mode_mass_flow",
+    DuctModePressure => "duct_mode_pressure",
+    MassFlowKgSLabel => "mass_flow_kg_s_label",
+    GaugePressurePaLabel => "gauge_pressure_pa_label",
+    PorousMediaHeader => "porous_media_header",
+    AddPorousBtn => "add_porous_btn",
+    RemovePorousBtn => "remove_porous_btn",
+    PorousPresetLabel => "porous_preset_label",
+    PorousPresetDustFilter => "porous_preset_dust_filter",
+    PorousPresetPerforated => "porous_preset_perforated",
+    PorousPresetRadiator240 => "porous_preset_radiator240",
+    PorousPresetRadiator360 => "porous_preset_radiator360",
+    PorousPresetHoneycomb => "porous_preset_honeycomb",
+    PorousPresetCustom => "porous_preset_custom",
+    PorousShapeBox => "porous_shape_box",
+    PorousShapeCylinder => "porous_shape_cylinder",
+    PorousAnisotropic => "porous_anisotropic",
+    PassiveScalarHeader => "passive_scalar_header",
+    EnablePassiveScalar => "enable_passive_scalar",
+    SchmidtSlider => "schmidt_slider",
+    ScalarSourceLabel => "scalar_source_label",
+    ScalarSourceInlet => "scalar_source_inlet",
+    ScalarSourceTopHalf => "scalar_source_top_half",
+    ScalarSourceFanPorts => "scalar_source_fan_ports",
+    ScalarSourceBox => "scalar_source_box",
+    AmbientRhSlider => "ambient_rh_slider",
+    SourceRhSlider => "source_rh_slider",
+    HumidityReadoutFmt => "humidity_readout_fmt",
+    ResetScalarBtn => "reset_scalar_btn",
+    VisScalarSmoke => "vis_scalar_smoke",
+    ProbesHeader => "probes_header",
+    PointProbeEnable => "point_probe_enable",
+    LineRakeEnable => "line_rake_enable",
+    ExportRakeCsvBtn => "export_rake_csv_btn",
+    FluxPlanesHeader => "flux_planes_header",
+    AddFluxPlaneBtn => "add_flux_plane_btn",
+    RemoveFluxPlaneBtn => "remove_flux_plane_btn",
+    ProbeReadoutFmt => "probe_readout_fmt",
+    FluxReadoutFmt => "flux_readout_fmt",
+    ProbeInSolid => "probe_in_solid",
+    ClipBoxHeader => "clip_box_header",
+    EnableClipBox => "enable_clip_box",
+    ResetClipBoxBtn => "reset_clip_box_btn",
 }
 
 const LOCALE_SOURCES: [&str; 25] = [
@@ -968,6 +1131,23 @@ mod tests {
             assert!(!lang.sim_mode(SimulationMode::InternalFlow).is_empty());
             assert!(!lang.area_mode(AreaMode::Frontal).is_empty());
             assert!(!lang.area_mode(AreaMode::Planform).is_empty());
+            for &fp in FluidPreset::ALL {
+                assert!(!lang.fluid_preset(fp).is_empty());
+            }
+            for &sa in SolarActivity::ALL {
+                assert!(!lang.solar_activity(sa).is_empty());
+            }
+            for fr in [
+                FlowRegime::Continuum,
+                FlowRegime::SlipFlow,
+                FlowRegime::Transitional,
+                FlowRegime::FreeMolecular,
+            ] {
+                assert!(!lang.flow_regime(fr).is_empty());
+            }
+            for &pp in PorousPreset::ALL {
+                assert!(!lang.porous_preset(pp).is_empty());
+            }
         }
 
         // Verify aero-core / aero-geo CLI `.label()` remain English.

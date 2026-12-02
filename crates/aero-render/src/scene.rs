@@ -13,12 +13,67 @@ pub struct RenderTarget<'a> {
     pub viewport: Option<[f32; 4]>,
 }
 
+/// Interactive axis-aligned 3D clipping box in normalized domain coordinates `[0, 1]^3`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipBox {
+    pub enabled: bool,
+    pub min_frac: [f32; 3],
+    pub max_frac: [f32; 3],
+}
+
+impl Default for ClipBox {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min_frac: [0.0, 0.0, 0.0],
+            max_frac: [1.0, 1.0, 1.0],
+        }
+    }
+}
+
+impl ClipBox {
+    /// Returns `(clip_min_lat_with_enable_w, clip_max_lat)` in `[0..nx-1, 0..ny-1, 0..nz-1]`.
+    #[must_use]
+    pub fn lattice_bounds(&self, nx: u32, ny: u32, nz: u32) -> ([f32; 4], [f32; 4]) {
+        if !self.enabled {
+            return ([0.0, 0.0, 0.0, 0.0], [nx as f32, ny as f32, nz as f32, 0.0]);
+        }
+        let dims = [
+            (nx.saturating_sub(1)) as f32,
+            (ny.saturating_sub(1)) as f32,
+            (nz.saturating_sub(1)) as f32,
+        ];
+        let mut bmin = [0.0_f32; 4];
+        let mut bmax = [0.0_f32; 4];
+        for a in 0..3 {
+            let lo = self.min_frac[a].clamp(0.0, 1.0);
+            let hi = self.max_frac[a].clamp(lo, 1.0);
+            bmin[a] = lo * dims[a];
+            bmax[a] = hi * dims[a];
+        }
+        bmin[3] = 1.0;
+        (bmin, bmax)
+    }
+
+    #[must_use]
+    pub fn world_bounds(&self, nx: u32, ny: u32, nz: u32) -> (glam::Vec3, glam::Vec3) {
+        let (bmin, bmax) = self.lattice_bounds(nx, ny, nz);
+        let inv_ny = 1.0 / (ny.max(1) as f32);
+        let half = glam::Vec3::new(0.5 * nx as f32, 0.5 * ny as f32, 0.5 * nz as f32);
+        (
+            (glam::Vec3::new(bmin[0], bmin[1], bmin[2]) - half) * inv_ny,
+            (glam::Vec3::new(bmax[0], bmax[1], bmax[2]) - half) * inv_ny,
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SceneOptions {
     pub show_mesh: bool,
     pub show_wireframe: bool,
     pub cutaway_at_z_slice: bool,
     pub cutaway_y_frac: Option<f32>,
+    pub clip_box: ClipBox,
     pub surface_mode: MeshSurfaceMode,
     pub slices: SliceSettings,
     pub particles: ParticleSettings,
@@ -32,6 +87,7 @@ impl Default for SceneOptions {
             show_wireframe: true,
             cutaway_at_z_slice: false,
             cutaway_y_frac: None,
+            clip_box: ClipBox::default(),
             surface_mode: MeshSurfaceMode::SurfaceCp,
             slices: SliceSettings::default(),
             particles: ParticleSettings::default(),
@@ -129,6 +185,10 @@ impl SceneRenderer {
             .bind_solver(device, solver, &self.depth_view);
     }
 
+    pub fn rebind_scalar(&mut self, device: &wgpu::Device, solver: &Lbm3dSolver) {
+        self.slices.bind_solver(device, solver);
+    }
+
     pub fn advect_particles(
         &mut self,
         queue: &wgpu::Queue,
@@ -165,6 +225,7 @@ impl SceneRenderer {
                 camera,
                 viewport_rect,
                 &options.q_criterion,
+                options.clip_box,
             );
         }
 
@@ -228,14 +289,21 @@ impl SceneRenderer {
                         mode: options.surface_mode,
                         clip_z_max,
                         clip_y_max,
+                        clip_box: options.clip_box,
                     },
                 );
             }
             if options.show_wireframe {
                 self.wireframe.render(queue, &mut rpass, view_proj);
             }
-            self.slices
-                .render(queue, &mut rpass, solver, view_proj, &options.slices);
+            self.slices.render(
+                queue,
+                &mut rpass,
+                solver,
+                view_proj,
+                &options.slices,
+                options.clip_box,
+            );
             self.particles.render(
                 queue,
                 &mut rpass,
@@ -243,6 +311,7 @@ impl SceneRenderer {
                 camera,
                 aspect,
                 &options.particles,
+                options.clip_box,
             );
         }
 

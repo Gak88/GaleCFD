@@ -12,6 +12,7 @@ pub enum SliceScalarMode {
     Velocity = 0,
     PressureCp = 1,
     Vorticity = 2,
+    PassiveScalar = 3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,12 +61,14 @@ struct SliceUniforms {
     axis: u32,
     scalar_mode: u32,
     colormap: u32,
-    _pad0: u32,
+    has_scalar: u32,
     _pad1: u32,
     slice_frac: f32,
     u_ref: f32,
     opacity: f32,
     _pad2: f32,
+    clip_min_lat: [f32; 4],
+    clip_max_lat: [f32; 4],
 }
 
 pub struct SliceRenderer {
@@ -117,6 +120,16 @@ impl SliceRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -196,6 +209,10 @@ impl SliceRenderer {
                         binding: 2,
                         resource: solver.sdf_buffer().as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: solver.scalar_buffer().as_entire_binding(),
+                    },
                 ],
             }));
         }
@@ -208,8 +225,11 @@ impl SliceRenderer {
         solver: &Lbm3dSolver,
         view_proj: Mat4,
         settings: &SliceSettings,
+        clip_box: crate::ClipBox,
     ) {
         let cfg = solver.config();
+        let (clip_min_lat, clip_max_lat) = clip_box.lattice_bounds(cfg.nx, cfg.ny, cfg.nz);
+        let has_scalar = u32::from(solver.passive_scalar_enabled());
         let axes = [
             (0u32, settings.x_enabled, settings.x_frac),
             (1u32, settings.y_enabled, settings.y_frac),
@@ -232,12 +252,14 @@ impl SliceRenderer {
                 axis,
                 scalar_mode: settings.scalar_mode as u32,
                 colormap: settings.colormap as u32,
-                _pad0: 0,
+                has_scalar,
                 _pad1: 0,
                 slice_frac: frac,
                 u_ref: solver.reference_velocity_lb(),
                 opacity: settings.opacity,
                 _pad2: 0.0,
+                clip_min_lat,
+                clip_max_lat,
             };
             queue.write_buffer(
                 &self.uniform_buffers[axis as usize],

@@ -1,15 +1,20 @@
 //! Headless CLI execution for 2D/3D simulations, screenshots, CSV telemetry, and asset generation.
 
+use crate::project::ProjectFile;
+use crate::scene_tree::SceneTree;
 use aero_core::{
-    find_fan_preset, AreaMode, FanShape, FanSpec, FlowAxis, ForceSample, GpuContext, GridPreset,
-    GroundMode, InternalFlowTelemetry, Lbm2dConfig, Lbm2dSolver, Lbm3dConfig, Lbm3dSolver,
-    NestedGridSolver, SimulationMode, StoragePrecision, TurbulenceModel,
+    find_fan_preset, AreaMode, DuctBoundaryConfig, DuctInletMode, FanShape, FanSpec, FlowAxis,
+    FluidPreset, FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset, GroundMode,
+    InternalFlowTelemetry, Lbm2dConfig, Lbm2dSolver, Lbm3dConfig, Lbm3dSolver, NestedGridSolver,
+    PassiveScalarConfig, PorousZone, ProbeEvalRequest, ProbeEvaluator, SimulationMode,
+    SolarActivity, StoragePrecision, TurbulenceModel,
 };
 use aero_geo::{
-    load_mesh_file, load_vector2d_file, voxelize_mesh, GeometryPreset, Mesh, TransformConfig,
+    load_3mf_file, load_mesh_file, load_vector2d_file, voxelize_mesh, GeometryPreset, Mesh,
+    TransformConfig,
 };
 use aero_render::{
-    save_rgba_png, Colormap, EmitterMode, GifRecorder, MeshSurfaceMode, OffscreenTarget,
+    save_rgba_png, ClipBox, Colormap, EmitterMode, GifRecorder, MeshSurfaceMode, OffscreenTarget,
     OrbitCamera, ParticleColorMode, ParticleSettings, QCriterionColorMode, QCriterionSettings,
     RenderTarget, SceneOptions, SceneRenderer, SliceScalarMode, SliceSettings, Vis2dMode,
     Vis2dRenderer,
@@ -174,6 +179,25 @@ pub enum Vis3dScalarCli {
     Velocity,
     Cp,
     Vorticity,
+    Scalar,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+pub enum SolarActivityCli {
+    Low,
+    #[default]
+    Nominal,
+    High,
+}
+
+impl From<SolarActivityCli> for SolarActivity {
+    fn from(value: SolarActivityCli) -> Self {
+        match value {
+            SolarActivityCli::Low => Self::Low,
+            SolarActivityCli::Nominal => Self::Nominal,
+            SolarActivityCli::High => Self::High,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -255,6 +279,38 @@ pub struct CliArgs {
     /// Load custom .obj file for 3D simulation
     #[arg(long)]
     pub obj: Option<PathBuf>,
+
+    /// Load multi-part .3mf assembly for 3D simulation
+    #[arg(long = "3mf")]
+    pub threemf: Option<PathBuf>,
+
+    /// Load .galecfd JSON engineering project file
+    #[arg(long)]
+    pub project: Option<PathBuf>,
+
+    /// Earth atmosphere altitude in km `[0..1500]`
+    #[arg(long)]
+    pub altitude_km: Option<f64>,
+
+    /// Upper-atmosphere solar activity level (`low`, `nominal`, `high`)
+    #[arg(long, value_enum, default_value_t = SolarActivityCli::Nominal)]
+    pub solar_activity: SolarActivityCli,
+
+    /// Working fluid preset code (`air`, `water`, `water-glycol`, `dielectric-oil`, `helium`, `argon`, `mars-co2`, `methane`, `custom`)
+    #[arg(long)]
+    pub fluid: Option<String>,
+
+    /// Override fluid density `[kg/m^3]`
+    #[arg(long)]
+    pub density: Option<f64>,
+
+    /// Duct inlet prescribed mass flow rate `[kg/s]`
+    #[arg(long)]
+    pub mass_flow: Option<f64>,
+
+    /// X-normal flux plane probe at normalized position `(0..1)` (repeatable)
+    #[arg(long = "flux-plane")]
+    pub flux_plane: Vec<f32>,
 
     /// Load 2D .dxf CAD profile (use --2d for 2D wind tunnel, or --extrude for 3D)
     #[arg(long)]
@@ -440,7 +496,12 @@ pub struct CliArgs {
 impl CliArgs {
     #[must_use]
     pub fn has_custom_geometry(&self) -> bool {
-        self.stl.is_some() || self.obj.is_some() || self.dxf.is_some() || self.svg.is_some()
+        self.stl.is_some()
+            || self.obj.is_some()
+            || self.threemf.is_some()
+            || self.dxf.is_some()
+            || self.svg.is_some()
+            || self.project.is_some()
     }
 
     #[must_use]
@@ -458,6 +519,7 @@ impl CliArgs {
             || self.record_dir.is_some()
             || self.record_gif.is_some()
             || self.csv.is_some()
+            || !self.flux_plane.is_empty()
             || self.has_custom_geometry()
             || self.mode_2d
     }
@@ -561,20 +623,56 @@ pub fn validate_cli_args(args: &CliArgs) -> Result<()> {
     if !args.extrude.is_finite() || args.extrude <= 0.0 || args.extrude > 100.0 {
         bail!("--extrude must be within (0, 100] m, got {}", args.extrude);
     }
+    if let Some(alt) = args.altitude_km {
+        if !alt.is_finite() || !(0.0..=1500.0).contains(&alt) {
+            bail!("--altitude-km must be finite and within [0, 1500] km, got {alt}");
+        }
+    }
+    if let Some(fluid_code) = &args.fluid {
+        if FluidPreset::from_code(fluid_code).is_none() {
+            bail!(
+                "Unknown --fluid `{fluid_code}` (supported: air, water, water-glycol, dielectric-oil, helium, argon, mars-co2, methane, custom)"
+            );
+        }
+    }
+    if let Some(rho) = args.density {
+        if !rho.is_finite() || rho <= 0.0 || rho > 50_000.0 {
+            bail!("--density must be finite and within (0, 50000] kg/m^3, got {rho}");
+        }
+    }
+    if let Some(mdot) = args.mass_flow {
+        if !mdot.is_finite() || mdot <= 0.0 || mdot > 10_000.0 {
+            bail!("--mass-flow must be finite and within (0, 10000] kg/s, got {mdot}");
+        }
+    }
+    for &xp in &args.flux_plane {
+        if !xp.is_finite() || xp <= 0.0 || xp >= 1.0 {
+            bail!("--flux-plane must be finite and strictly within (0, 1), got {xp}");
+        }
+    }
     let custom_sources = [
         args.stl.is_some(),
         args.obj.is_some(),
+        args.threemf.is_some(),
         args.dxf.is_some(),
         args.svg.is_some(),
+        args.project.is_some(),
     ]
     .into_iter()
     .filter(|&b| b)
     .count();
     if custom_sources > 1 {
-        bail!("Specify only one of --stl, --obj, --dxf, or --svg");
+        bail!("Specify only one of --stl, --obj, --3mf, --dxf, --svg, or --project");
     }
-    if args.mode_2d && (args.stl.is_some() || args.obj.is_some()) {
-        bail!("--2d mode supports the default cylinder or --dxf / --svg, not --stl / --obj");
+    if args.mode_2d
+        && (args.stl.is_some()
+            || args.obj.is_some()
+            || args.threemf.is_some()
+            || args.project.is_some())
+    {
+        bail!(
+            "--2d mode supports the default cylinder or --dxf / --svg, not --stl / --obj / --3mf / --project"
+        );
     }
     if args.frame_every == 0 {
         bail!("--frame-every must be >= 1, got {}", args.frame_every);
@@ -778,6 +876,74 @@ struct ScreenshotInternalHints {
     default_cutaway_z: bool,
     default_cutaway_y: Option<f32>,
     default_y_slice: Option<f32>,
+    clip_box: ClipBox,
+}
+
+fn resolve_cli_fluid(args: &CliArgs) -> Result<FluidSpec> {
+    let preset = match args.fluid.as_deref() {
+        Some(raw) => FluidPreset::from_code(raw).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Unknown --fluid `{raw}` (supported: air, water, water-glycol, dielectric-oil, helium, argon, mars-co2, methane, custom)"
+            )
+        })?,
+        None => FluidPreset::AirAtmosphere,
+    };
+    let alt_km = args.altitude_km.unwrap_or(0.0);
+    let mut fluid = FluidSpec::from_preset(
+        preset,
+        alt_km,
+        SolarActivity::from(args.solar_activity),
+        20.0,
+    );
+    if let Some(rho) = args.density {
+        fluid.density_kg_m3 = rho;
+    }
+    Ok(fluid)
+}
+
+fn report_cli_fluid_and_probes(
+    gpu: &GpuContext,
+    solver: &Lbm3dSolver,
+    last_sample: &ForceSample,
+    flux_planes: &[FluxPlaneSpec],
+) -> Result<()> {
+    let cfg = solver.config();
+    let l_ref = f64::from(cfg.l_phys.max(1.0e-5));
+    let kn = cfg.fluid.knudsen_number(l_ref);
+    let regime = cfg.fluid.flow_regime(l_ref);
+    let ma = f64::from(cfg.u_phys) / cfg.fluid.speed_of_sound_ms.max(1.0e-6);
+    println!(
+        "FLUID name=\"{}\" rho={:.5} mu={:.3e} a={:.2} Kn={:.3e} regime=\"{}\" Ma={:.4}",
+        cfg.fluid.name,
+        cfg.fluid.density_kg_m3,
+        cfg.fluid.dynamic_viscosity_pa_s,
+        cfg.fluid.speed_of_sound_ms,
+        kn,
+        regime.label(),
+        ma.max(last_sample.mach),
+    );
+    if !flux_planes.is_empty() {
+        let mut eval = ProbeEvaluator::new(gpu);
+        let req = ProbeEvalRequest {
+            point: None,
+            rake: None,
+            flux_planes: flux_planes.to_vec(),
+        };
+        let res = eval.eval_batch_blocking(solver, &req)?;
+        for (spec, read) in flux_planes.iter().zip(res.flux_planes.iter()) {
+            println!(
+                "FLUX_PLANE name=\"{}\" x_norm={:.3} Q_cfm={:.3} m_dot_kg_s={:.6} v_n_ms={:.3} P0_pa={:.2} area_m2={:.6}",
+                spec.name,
+                spec.center_norm[0],
+                read.volumetric_flow_cfm,
+                read.mass_flow_kg_s,
+                read.mean_normal_vel_ms,
+                read.total_pressure_pa,
+                read.open_area_m2,
+            );
+        }
+    }
+    Ok(())
 }
 
 fn build_headless_scene_setup(
@@ -839,6 +1005,7 @@ fn build_headless_scene_setup(
         Vis3dScalarCli::Velocity => SliceScalarMode::Velocity,
         Vis3dScalarCli::Cp => SliceScalarMode::PressureCp,
         Vis3dScalarCli::Vorticity => SliceScalarMode::Vorticity,
+        Vis3dScalarCli::Scalar => SliceScalarMode::PassiveScalar,
     };
     let colormap = match args.colormap {
         ColormapCli::Turbo => Colormap::Turbo,
@@ -897,6 +1064,7 @@ fn build_headless_scene_setup(
             opacity: args.q_opacity,
             color_mode: QCriterionColorMode::StreamwiseVorticity,
         },
+        clip_box: hints.clip_box,
     };
     (camera, options)
 }
@@ -948,6 +1116,9 @@ impl HeadlessRecorder {
             particle_count,
         );
         scene.bind_scene(&gpu.device, &gpu.queue, solver, mesh);
+        if solver.passive_scalar_enabled() {
+            scene.rebind_scalar(&gpu.device, solver);
+        }
         let (camera, options) = build_headless_scene_setup(args, solver, is_ground_vehicle, hints);
         Ok(Self {
             dir: dir.map(Path::to_path_buf),
@@ -1101,14 +1272,21 @@ fn maybe_init_recorder(
 
 fn run_3d_headless(args: &CliArgs) -> Result<()> {
     let gpu = GpuContext::new_headless_blocking()?;
-    let grid_preset = GridPreset::from(args.grid);
+    let project_opt = if let Some(path) = &args.project {
+        Some(ProjectFile::load_file(path).map_err(|e| anyhow::anyhow!("{e}"))?)
+    } else {
+        None
+    };
+
+    let grid_preset = project_opt
+        .as_ref()
+        .map_or_else(|| GridPreset::from(args.grid), |p| p.grid_preset);
     if matches!(grid_preset, GridPreset::UltraPlus) && !gpu.supports_ultra_plus() {
         bail!(
             "Grid preset `ultra-plus` (768x384x352 F16) requires SHADER_F16 and >= 2076 MB max storage binding on this GPU"
         );
     }
 
-    let mesh = load_cli_mesh(args)?;
     let (nx, ny, nz) = grid_preset.dims();
     let geo_preset = GeometryPreset::from(args.preset);
     let preset_opt = if !args.has_custom_geometry() {
@@ -1116,14 +1294,81 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
     } else {
         None
     };
-    let sim_mode = args.mode.map(SimulationMode::from).unwrap_or_else(|| {
-        if preset_opt.is_some_and(|p| p.is_internal_preset()) {
-            SimulationMode::InternalFlow
-        } else {
-            SimulationMode::ExternalTunnel
-        }
-    });
+    let aoa_deg = project_opt.as_ref().map_or(args.aoa, |p| p.aoa_deg);
+    let u_phys = project_opt.as_ref().map_or(args.speed, |p| p.u_phys);
+    let l_phys_opt = project_opt.as_ref().map(|p| p.l_phys);
+
+    let sim_mode = args
+        .mode
+        .map(SimulationMode::from)
+        .or_else(|| project_opt.as_ref().map(|p| p.sim_mode))
+        .unwrap_or_else(|| {
+            if preset_opt.is_some_and(|p| p.is_internal_preset()) {
+                SimulationMode::InternalFlow
+            } else {
+                SimulationMode::ExternalTunnel
+            }
+        });
     let fan_override = resolve_cli_fan(args)?;
+
+    let mut fluid = if let Some(ref p) = project_opt {
+        if args.fluid.is_some() || args.altitude_km.is_some() {
+            resolve_cli_fluid(args)?
+        } else {
+            let mut f = p.fluid.clone();
+            if let Some(rho) = args.density {
+                f.density_kg_m3 = rho;
+            }
+            f
+        }
+    } else {
+        resolve_cli_fluid(args)?
+    };
+    let _ = &mut fluid;
+
+    let porous_zones: Vec<PorousZone> = project_opt
+        .as_ref()
+        .map(|p| p.porous_zones.clone())
+        .unwrap_or_default();
+    let mut duct_bc: DuctBoundaryConfig = project_opt
+        .as_ref()
+        .map(|p| p.duct_bc.clone())
+        .unwrap_or_default();
+    if let Some(mdot) = args.mass_flow {
+        duct_bc.inlet = DuctInletMode::MassFlow {
+            mass_flow_kg_s: mdot,
+        };
+    }
+
+    let mut passive_scalar: PassiveScalarConfig = project_opt
+        .as_ref()
+        .map(|p| p.passive_scalar)
+        .unwrap_or_default();
+    if matches!(args.vis_mode, Vis3dScalarCli::Scalar) {
+        passive_scalar.enabled = true;
+    }
+
+    let flux_planes: Vec<FluxPlaneSpec> = if !args.flux_plane.is_empty() {
+        args.flux_plane
+            .iter()
+            .map(|&x_norm| FluxPlaneSpec {
+                name: format!("Plane x={x_norm:.2}"),
+                center_norm: [x_norm, 0.5, 0.5],
+                normal: [1.0, 0.0, 0.0],
+                span_u: 1.0,
+                span_v: 1.0,
+            })
+            .collect()
+    } else {
+        project_opt
+            .as_ref()
+            .map(|p| p.flux_planes.clone())
+            .unwrap_or_default()
+    };
+    let clip_box = project_opt
+        .as_ref()
+        .map(|p| p.clip_box)
+        .unwrap_or_else(ClipBox::default);
 
     let is_ground_vehicle = sim_mode == SimulationMode::ExternalTunnel
         && preset_opt.is_some_and(|p| {
@@ -1135,38 +1380,79 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
     let ground_mode = args
         .ground
         .map(GroundMode::from)
+        .or_else(|| project_opt.as_ref().map(|p| p.ground_mode))
         .unwrap_or(if is_ground_vehicle {
             GroundMode::MovingBelt
         } else {
             GroundMode::FreeSlip
         });
 
-    let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
-        crate::internal::build_internal_transform(preset_opt, nx, ny, nz, args.aoa)
-    } else if is_ground_vehicle {
-        let l_lb = (nx as f32 * 0.36).min(ny as f32 * 0.78);
-        let scale = l_lb / mesh.extent().x.max(1.0e-6);
-        let y_off = if matches!(ground_mode, GroundMode::FreeSlip) {
-            1.0
-        } else {
-            -0.5
-        };
-        let cy = y_off + 0.5 * mesh.extent().y * scale;
-        TransformConfig {
-            pitch_aoa_deg: args.aoa,
-            target_length_lb: Some(l_lb),
-            center_lb: Some([nx as f32 * 0.32, cy, (nz as f32 - 1.0) * 0.5]),
-            ..Default::default()
-        }
-    } else {
-        TransformConfig {
-            pitch_aoa_deg: args.aoa,
-            ..Default::default()
-        }
-    };
-
     let vox_t0 = Instant::now();
-    let voxel = voxelize_mesh(&mesh, nx, ny, nz, &transform_cfg);
+    let voxel = if let Some(ref proj) = project_opt {
+        let tree = proj.into_scene_tree();
+        let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
+            crate::internal::build_internal_transform(None, nx, ny, nz, aoa_deg)
+        } else {
+            TransformConfig {
+                pitch_aoa_deg: aoa_deg,
+                ..Default::default()
+            }
+        };
+        let build = tree.build_voxel_grid(nx, ny, nz, Some(&transform_cfg));
+        if build.inlet_patch_bounds_lb.is_some() {
+            duct_bc.inlet_patch_bounds_lb = build.inlet_patch_bounds_lb;
+        }
+        if build.outlet_patch_bounds_lb.is_some() {
+            duct_bc.outlet_patch_bounds_lb = build.outlet_patch_bounds_lb;
+        }
+        build.grid
+    } else if let Some(path) = &args.threemf {
+        let parts = load_3mf_file(path)?;
+        let mut tree = SceneTree::default();
+        tree.add_3mf_parts(parts);
+        let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
+            crate::internal::build_internal_transform(None, nx, ny, nz, aoa_deg)
+        } else {
+            TransformConfig {
+                pitch_aoa_deg: aoa_deg,
+                ..Default::default()
+            }
+        };
+        let build = tree.build_voxel_grid(nx, ny, nz, Some(&transform_cfg));
+        if build.inlet_patch_bounds_lb.is_some() {
+            duct_bc.inlet_patch_bounds_lb = build.inlet_patch_bounds_lb;
+        }
+        if build.outlet_patch_bounds_lb.is_some() {
+            duct_bc.outlet_patch_bounds_lb = build.outlet_patch_bounds_lb;
+        }
+        build.grid
+    } else {
+        let mesh = load_cli_mesh(args)?;
+        let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
+            crate::internal::build_internal_transform(preset_opt, nx, ny, nz, aoa_deg)
+        } else if is_ground_vehicle {
+            let l_lb = (nx as f32 * 0.36).min(ny as f32 * 0.78);
+            let scale = l_lb / mesh.extent().x.max(1.0e-6);
+            let y_off = if matches!(ground_mode, GroundMode::FreeSlip) {
+                1.0
+            } else {
+                -0.5
+            };
+            let cy = y_off + 0.5 * mesh.extent().y * scale;
+            TransformConfig {
+                pitch_aoa_deg: aoa_deg,
+                target_length_lb: Some(l_lb),
+                center_lb: Some([nx as f32 * 0.32, cy, (nz as f32 - 1.0) * 0.5]),
+                ..Default::default()
+            }
+        } else {
+            TransformConfig {
+                pitch_aoa_deg: aoa_deg,
+                ..Default::default()
+            }
+        };
+        voxelize_mesh(&mesh, nx, ny, nz, &transform_cfg)
+    };
     let vox_ms = vox_t0.elapsed().as_secs_f64() * 1000.0;
 
     let area_mode = match args.area_mode {
@@ -1187,19 +1473,23 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
 
     let precision = if matches!(grid_preset, GridPreset::UltraPlus) {
         StoragePrecision::F16
+    } else if let Some(ref p) = project_opt {
+        p.precision
     } else {
         match args.precision {
             PrecisionCli::F32 => StoragePrecision::F32,
             PrecisionCli::F16 => StoragePrecision::F16,
         }
     };
-    let turbulence = TurbulenceModel::from(args.turbulence);
+    let turbulence = project_opt
+        .as_ref()
+        .map_or_else(|| TurbulenceModel::from(args.turbulence), |p| p.turbulence);
     let use_nested = args.nested
         && !matches!(grid_preset, GridPreset::UltraPlus)
         && sim_mode != SimulationMode::InternalFlow;
 
     if sim_mode == SimulationMode::InternalFlow {
-        let setup = crate::internal::build_internal_flow_setup(
+        let mut setup = crate::internal::build_internal_flow_setup(
             preset_opt,
             &voxel,
             fan_override,
@@ -1207,6 +1497,11 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             args.fan_axis.map(FlowAxis::from),
             None,
         );
+        if let Some(ref proj) = project_opt {
+            if !proj.ports.is_empty() {
+                setup.internal_flow.ports = proj.ports.clone();
+            }
+        }
         let turb = if matches!(turbulence, TurbulenceModel::Auto) {
             TurbulenceModel::Wale
         } else {
@@ -1217,7 +1512,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             ny,
             nz,
             u_phys: setup.u_phys,
-            l_phys: setup.l_phys,
+            l_phys: l_phys_opt.unwrap_or(setup.l_phys),
             u_lb: setup.u_lb,
             re_override: args.re,
             char_length_lb: voxel.char_length_lb as f32,
@@ -1227,6 +1522,10 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             precision,
             simulation_mode: SimulationMode::InternalFlow,
             internal_flow: setup.internal_flow,
+            fluid,
+            porous_zones,
+            duct_bc,
+            passive_scalar,
             ..Default::default()
         };
         let mut solver = Lbm3dSolver::new(gpu.clone(), sim_cfg, &voxel.sdf)?;
@@ -1235,6 +1534,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             default_cutaway_z: setup.default_cutaway_z,
             default_cutaway_y: setup.default_cutaway_y,
             default_y_slice: setup.default_y_slice,
+            clip_box,
         };
         let mut recorder =
             maybe_init_recorder(args, &gpu, &solver, &voxel.transformed_mesh, false, hints)?;
@@ -1299,6 +1599,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             crate::internal::write_internal_telemetry_csv(csv_path, &internal_samples)?;
             println!("Saved internal telemetry CSV to {}", csv_path.display());
         }
+        report_cli_fluid_and_probes(&gpu, &solver, &last_sample, &flux_planes)?;
         if let Some(path) = &args.screenshot {
             render_headless_screenshot(
                 args,
@@ -1311,6 +1612,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
                     default_cutaway_z: setup.default_cutaway_z,
                     default_cutaway_y: setup.default_cutaway_y,
                     default_y_slice: setup.default_y_slice,
+                    clip_box,
                 },
                 path,
             )?;
@@ -1318,6 +1620,10 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         return Ok(());
     }
 
+    let ext_hints = ScreenshotInternalHints {
+        clip_box,
+        ..Default::default()
+    };
     let mut samples = Vec::new();
     let t0 = Instant::now();
     let (vram_bytes, mlups, render_data): (u64, f64, Result<()>) = if use_nested {
@@ -1327,7 +1633,8 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             nx,
             ny,
             nz,
-            u_phys: args.speed,
+            u_phys,
+            l_phys: l_phys_opt.unwrap_or(Lbm3dConfig::default().l_phys),
             re_override: args.re,
             char_length_lb: voxel.char_length_lb as f32,
             frontal_area_lb: fine_voxel.frontal_area_lb / 4.0,
@@ -1336,6 +1643,10 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             turbulence,
             precision,
             area_mode,
+            fluid,
+            porous_zones,
+            duct_bc,
+            passive_scalar,
             ..Default::default()
         };
         let mut nested = NestedGridSolver::new(gpu.clone(), sim_cfg, &voxel.sdf, &[spec])?;
@@ -1345,7 +1656,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             nested.finest(),
             &fine_voxel.transformed_mesh,
             is_ground_vehicle,
-            ScreenshotInternalHints::default(),
+            ext_hints,
         )?;
         let coarse_total = if args.steps == 0 {
             0
@@ -1386,6 +1697,8 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         } else {
             0.0
         };
+        let last_nested = samples.last().copied().unwrap_or_default();
+        report_cli_fluid_and_probes(&gpu, nested.finest(), &last_nested, &flux_planes)?;
         let render_res = if let Some(path) = &args.screenshot {
             render_headless_screenshot(
                 args,
@@ -1393,7 +1706,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
                 nested.finest(),
                 &fine_voxel.transformed_mesh,
                 is_ground_vehicle,
-                ScreenshotInternalHints::default(),
+                ext_hints,
                 path,
             )
         } else {
@@ -1405,7 +1718,8 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             nx,
             ny,
             nz,
-            u_phys: args.speed,
+            u_phys,
+            l_phys: l_phys_opt.unwrap_or(Lbm3dConfig::default().l_phys),
             re_override: args.re,
             char_length_lb: voxel.char_length_lb as f32,
             frontal_area_lb: voxel.frontal_area_lb,
@@ -1414,6 +1728,10 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             turbulence,
             precision,
             area_mode,
+            fluid,
+            porous_zones,
+            duct_bc,
+            passive_scalar,
             ..Default::default()
         };
         let mut solver = Lbm3dSolver::new(gpu.clone(), sim_cfg, &voxel.sdf)?;
@@ -1423,7 +1741,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             &solver,
             &voxel.transformed_mesh,
             is_ground_vehicle,
-            ScreenshotInternalHints::default(),
+            ext_hints,
         )?;
         let sample_interval = if recorder.is_some() {
             args.frame_every.max(1)
@@ -1456,6 +1774,8 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         } else {
             0.0
         };
+        let last_single = samples.last().copied().unwrap_or_default();
+        report_cli_fluid_and_probes(&gpu, &solver, &last_single, &flux_planes)?;
         let render_res = if let Some(path) = &args.screenshot {
             render_headless_screenshot(
                 args,
@@ -1463,7 +1783,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
                 &solver,
                 &voxel.transformed_mesh,
                 is_ground_vehicle,
-                ScreenshotInternalHints::default(),
+                ext_hints,
                 path,
             )
         } else {
@@ -1878,6 +2198,59 @@ mod tests {
         }
         let bad_lang = CliArgs::parse_from(["galecfd", "--lang", "xx-INVALID"]);
         assert!(validate_cli_args(&bad_lang).is_err());
+
+        // Stage 1 flags parsing & validation
+        let stage1_ok = CliArgs::try_parse_from([
+            "galecfd",
+            "--fluid",
+            "water",
+            "--altitude-km",
+            "120",
+            "--solar-activity",
+            "high",
+            "--density",
+            "998.2",
+            "--mass-flow",
+            "0.25",
+            "--flux-plane",
+            "0.25",
+            "--flux-plane",
+            "0.75",
+            "--vis-mode",
+            "scalar",
+        ])
+        .expect("stage1 valid args parse");
+        assert!(validate_cli_args(&stage1_ok).is_ok());
+        assert!(stage1_ok.is_headless());
+
+        let bad_alt =
+            CliArgs::try_parse_from(["galecfd", "--altitude-km", "1600"]).expect("bad alt parse");
+        assert!(validate_cli_args(&bad_alt).is_err());
+
+        let bad_fluid = CliArgs::try_parse_from(["galecfd", "--fluid", "unobtainium"])
+            .expect("bad fluid parse");
+        assert!(validate_cli_args(&bad_fluid).is_err());
+
+        let bad_rho =
+            CliArgs::try_parse_from(["galecfd", "--density=-1.0"]).expect("bad rho parse");
+        assert!(validate_cli_args(&bad_rho).is_err());
+
+        let bad_mdot =
+            CliArgs::try_parse_from(["galecfd", "--mass-flow", "0"]).expect("bad mdot parse");
+        assert!(validate_cli_args(&bad_mdot).is_err());
+
+        let bad_fp =
+            CliArgs::try_parse_from(["galecfd", "--flux-plane", "1.0"]).expect("bad fp parse");
+        assert!(validate_cli_args(&bad_fp).is_err());
+
+        let conflict_3mf = CliArgs::try_parse_from(["galecfd", "--3mf", "a.3mf", "--2d"])
+            .expect("conflict 3mf parse");
+        assert!(validate_cli_args(&conflict_3mf).is_err());
+
+        let conflict_proj =
+            CliArgs::try_parse_from(["galecfd", "--project", "p.galecfd", "--stl", "a.stl"])
+                .expect("conflict proj parse");
+        assert!(validate_cli_args(&conflict_proj).is_err());
 
         // CSV headers must stay invariant and English regardless of UI locale.
         let pid = std::process::id();

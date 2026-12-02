@@ -19,6 +19,7 @@ pub struct MeshDrawConfig {
     pub mode: MeshSurfaceMode,
     pub clip_z_max: f32,
     pub clip_y_max: f32,
+    pub clip_box: crate::ClipBox,
 }
 
 #[repr(C)]
@@ -41,6 +42,8 @@ struct MeshUniforms {
     clip_z_max: f32,
     clip_y_max: f32,
     _pad2: f32,
+    clip_min_lat: [f32; 4],
+    clip_max_lat: [f32; 4],
 }
 
 pub struct MeshRenderer {
@@ -228,6 +231,7 @@ impl MeshRenderer {
         let cfg = solver.config();
         let view_proj = camera.view_proj(draw.aspect);
         let eye = camera.eye();
+        let (clip_min_lat, clip_max_lat) = draw.clip_box.lattice_bounds(cfg.nx, cfg.ny, cfg.nz);
         let u = MeshUniforms {
             view_proj: view_proj.to_cols_array_2d(),
             eye_pos: [eye.x, eye.y, eye.z, 1.0],
@@ -239,6 +243,8 @@ impl MeshRenderer {
             clip_z_max: draw.clip_z_max,
             clip_y_max: draw.clip_y_max,
             _pad2: 0.0,
+            clip_min_lat,
+            clip_max_lat,
         };
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
 

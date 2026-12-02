@@ -64,6 +64,8 @@ struct ParticleUniforms {
     dt_adv: f32,
     trail_scale: f32,
     opacity: f32,
+    clip_min_lat: [f32; 4],
+    clip_max_lat: [f32; 4],
 }
 
 #[repr(C)]
@@ -432,8 +434,10 @@ impl ParticleRenderer {
         view_proj: Mat4,
         eye: [f32; 3],
         settings: &ParticleSettings,
+        clip_box: crate::ClipBox,
     ) {
         let cfg = solver.config();
+        let (clip_min_lat, clip_max_lat) = clip_box.lattice_bounds(cfg.nx, cfg.ny, cfg.nz);
         self.step_seed = self.step_seed.wrapping_add(1);
         let u = ParticleUniforms {
             view_proj: view_proj.to_cols_array_2d(),
@@ -452,6 +456,8 @@ impl ParticleRenderer {
             dt_adv: settings.dt_adv,
             trail_scale: settings.trail_scale,
             opacity: settings.opacity,
+            clip_min_lat,
+            clip_max_lat,
         };
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
     }
@@ -471,7 +477,14 @@ impl ParticleRenderer {
         {
             return;
         }
-        self.write_uniforms(queue, solver, Mat4::IDENTITY, [0.0; 3], settings);
+        self.write_uniforms(
+            queue,
+            solver,
+            Mat4::IDENTITY,
+            [0.0; 3],
+            settings,
+            crate::ClipBox::default(),
+        );
         let Some(common_bg) = &self.common_bg else {
             return;
         };
@@ -488,6 +501,7 @@ impl ParticleRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render<'a>(
         &'a mut self,
         queue: &wgpu::Queue,
@@ -496,13 +510,14 @@ impl ParticleRenderer {
         camera: &crate::OrbitCamera,
         aspect: f32,
         settings: &ParticleSettings,
+        clip_box: crate::ClipBox,
     ) {
         if !settings.enabled || self.particle_count == 0 || self.common_bg.is_none() {
             return;
         }
         let view_proj = camera.view_proj(aspect);
         let eye = camera.eye().to_array();
-        self.write_uniforms(queue, solver, view_proj, eye, settings);
+        self.write_uniforms(queue, solver, view_proj, eye, settings, clip_box);
         let Some(common_bg) = &self.common_bg else {
             return;
         };

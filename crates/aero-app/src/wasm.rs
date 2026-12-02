@@ -131,6 +131,14 @@ pub(crate) fn download_csv(csv_text: &str) {
     download_text_file("galecfd_telemetry.csv", "text/csv;charset=utf-8;", csv_text);
 }
 
+pub(crate) fn download_project_json(filename: &str, json: &str) {
+    download_text_file(filename, "application/json;charset=utf-8;", json);
+}
+
+pub(crate) fn download_rake_csv(csv_text: &str) {
+    download_text_file("galecfd_line_rake.csv", "text/csv;charset=utf-8;", csv_text);
+}
+
 #[wasm_bindgen]
 pub fn get_web_diagnostics() -> String {
     let err = LAST_WEB_ERROR.lock().map(|g| g.clone()).unwrap_or_default();

@@ -7,6 +7,8 @@ pub mod i18n;
 pub mod internal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod physics_audit;
+pub mod project;
+pub mod scene_tree;
 pub mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod validation;

@@ -344,6 +344,7 @@ impl QCriterionRenderer {
         }));
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn compute_volume(
         &self,
         queue: &wgpu::Queue,
@@ -352,6 +353,7 @@ impl QCriterionRenderer {
         camera: &OrbitCamera,
         viewport_rect: [f32; 4],
         settings: &QCriterionSettings,
+        clip_box: crate::ClipBox,
     ) {
         if !settings.enabled || viewport_rect[2] <= 0.0 || viewport_rect[3] <= 0.0 {
             return;
@@ -374,13 +376,22 @@ impl QCriterionRenderer {
         let hy = 0.5;
         let hz = 0.5 * (cfg.nz as f32) / ny_f;
         let dx_w = 1.0 / ny_f;
-        let box_min = [-hx + 2.0 * dx_w, -hy + 2.0 * dx_w, -hz + dx_w, 0.0];
-        let box_max = [
+        let mut box_min = [-hx + 2.0 * dx_w, -hy + 2.0 * dx_w, -hz + dx_w, 0.0];
+        let mut box_max = [
             hx - (17.0 * dx_w).min(hx * 0.25),
             hy - 2.0 * dx_w,
             hz - dx_w,
             0.0,
         ];
+        if clip_box.enabled {
+            let (c_min, c_max) = clip_box.world_bounds(cfg.nx, cfg.ny, cfg.nz);
+            box_min[0] = box_min[0].max(c_min.x);
+            box_min[1] = box_min[1].max(c_min.y);
+            box_min[2] = box_min[2].max(c_min.z);
+            box_max[0] = box_max[0].min(c_max.x).max(box_min[0] + 1e-4);
+            box_max[1] = box_max[1].min(c_max.y).max(box_min[1] + 1e-4);
+            box_max[2] = box_max[2].min(c_max.z).max(box_min[2] + 1e-4);
+        }
 
         let uniform = QUniforms {
             inv_view_proj: inv_vp.to_cols_array_2d(),

@@ -1,24 +1,31 @@
 //! Interactive desktop & WebGPU wind-tunnel UI (`winit` + `wgpu` + `egui` + `egui-wgpu`).
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::cli::{write_telemetry_csv, CliArgs, PrecisionCli};
+use crate::cli::{write_telemetry_csv, CliArgs, PrecisionCli, Vis3dScalarCli};
 use crate::i18n::{
     detect_initial_lang, fmt1, fmt2, fmt3, fmt5, install_i18n_fonts, save_preferred_lang, Lang,
     TextKey,
 };
+use crate::project::{preset_to_code, ProjectFile};
+use crate::scene_tree::{BodyRole, ObjectTransform, SceneTree};
 use aero_core::{
-    fan_presets_in_category, find_fan_preset, AreaMode, FanCategory, FanShape, FanSpec, FlowAxis,
-    ForceSample, GpuContext, GridPreset, GroundMode, InternalFlowTelemetry, Lbm2dConfig,
-    Lbm2dSolver, Lbm3dConfig, Lbm3dSolver, NestedGridSolver, NestedLevelSpec, SimulationMode,
-    StoragePrecision, TurbulenceModel,
+    fan_presets_in_category, find_fan_preset, AreaMode, DuctBoundaryConfig, DuctInletMode,
+    DuctOutletMode, FanCategory, FanPort, FanPortRole, FanShape, FanSpec, FlowAxis, FlowRegime,
+    FluidPreset, FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset, GroundMode,
+    InternalFlowTelemetry, Lbm2dConfig, Lbm2dSolver, Lbm3dConfig, Lbm3dSolver, LineRakeSpec,
+    NestedGridSolver, NestedLevelSpec, PassiveScalarConfig, PointProbeSpec, PorousPreset,
+    PorousShape, PorousZone, ProbeEvalRequest, ProbeEvalResults, ProbeEvaluator, ScalarSourceMode,
+    SimulationMode, SolarActivity, StoragePrecision, TurbulenceModel, MAX_FAN_PORTS,
+    MAX_POROUS_ZONES,
 };
 use aero_geo::{
-    load_mesh_bytes, load_vector2d_bytes, map_mesh_to_nested_level, voxelize_mesh,
+    load_3mf_bytes, load_mesh_bytes, load_vector2d_bytes, map_mesh_to_nested_level, voxelize_mesh,
     voxelize_transformed_mesh, GeometryPreset, Mesh, TransformConfig, Vector2D, VoxelGrid,
 };
 use aero_render::{
-    Colormap, EmitterMode, MeshSurfaceMode, OrbitCamera, ParticleColorMode, QCriterionColorMode,
-    RenderTarget, SceneOptions, SceneRenderer, SliceScalarMode, Vis2dMode, Vis2dRenderer,
+    ClipBox, Colormap, EmitterMode, MeshSurfaceMode, OrbitCamera, ParticleColorMode,
+    QCriterionColorMode, RenderTarget, SceneOptions, SceneRenderer, SliceScalarMode, Vis2dMode,
+    Vis2dRenderer,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use aero_render::{GifRecorder, OffscreenTarget};
@@ -161,6 +168,50 @@ impl TunnelBackend {
         match self {
             Self::Single(s) => s.last_internal_telemetry(),
             Self::Nested { .. } => None,
+        }
+    }
+
+    fn set_fluid(&mut self, fluid: FluidSpec) {
+        match self {
+            Self::Single(s) => s.set_fluid(fluid),
+            Self::Nested { solver, .. } => {
+                for lvl in solver.levels_mut() {
+                    lvl.set_fluid(fluid.clone());
+                }
+            }
+        }
+    }
+
+    fn set_porous_zones(&mut self, zones: Vec<PorousZone>) {
+        match self {
+            Self::Single(s) => s.set_porous_zones(zones),
+            Self::Nested { solver, .. } => {
+                for lvl in solver.levels_mut() {
+                    lvl.set_porous_zones(zones.clone());
+                }
+            }
+        }
+    }
+
+    fn set_duct_bc(&mut self, bc: DuctBoundaryConfig, sdf: Option<&[f32]>) {
+        if let Self::Single(s) = self {
+            s.set_duct_bc(bc, sdf);
+        }
+    }
+
+    fn set_passive_scalar_config(
+        &mut self,
+        cfg: PassiveScalarConfig,
+    ) -> std::result::Result<(), aero_core::GpuError> {
+        if let Self::Single(s) = self {
+            s.set_passive_scalar_config(cfg)?;
+        }
+        Ok(())
+    }
+
+    fn reset_passive_scalar(&mut self) {
+        if let Self::Single(s) = self {
+            s.reset_passive_scalar();
         }
     }
 }
@@ -396,6 +447,33 @@ pub(crate) struct RenderState {
     custom_p_pa: f32,
     custom_swirl: f32,
 
+    // Stage 1: Multi-body assembly, real fluids, multi-fans, porous media, scalar, probes
+    scene_tree: SceneTree,
+    selected_object_id: Option<u16>,
+    append_next_mesh: bool,
+    fluid_preset: FluidPreset,
+    altitude_km: f64,
+    solar_activity: SolarActivity,
+    fluid_temp_c: f64,
+    fluid: FluidSpec,
+    fan_ports: Vec<FanPort>,
+    use_custom_fan_array: bool,
+    selected_fan_idx: usize,
+    duct_bc: DuctBoundaryConfig,
+    duct_mass_flow_val: f64,
+    duct_inlet_p_val: f64,
+    duct_outlet_p_val: f64,
+    porous_zones: Vec<PorousZone>,
+    selected_porous_idx: usize,
+    passive_scalar: PassiveScalarConfig,
+    probe_eval: ProbeEvaluator,
+    point_probe_enabled: bool,
+    point_probe: PointProbeSpec,
+    line_rake_enabled: bool,
+    line_rake: LineRakeSpec,
+    flux_planes: Vec<FluxPlaneSpec>,
+    probe_results: ProbeEvalResults,
+
     error_banner: Option<String>,
     status_banner: Option<String>,
     lang: Lang,
@@ -433,12 +511,23 @@ struct SidebarActions {
     selected_preset: Option<GeometryPreset>,
     selected_grid: Option<GridPreset>,
     open_file_clicked: bool,
+    add_body_clicked: bool,
+    save_project_clicked: bool,
+    load_project_clicked: bool,
     export_csv_clicked: bool,
+    export_rake_csv_clicked: bool,
     save_png_clicked: bool,
     toggle_gif_clicked: bool,
     save_log_clicked: bool,
     new_lang: Option<Lang>,
     paint_2d: Option<(f32, f32, bool)>,
+    fluid_changed: bool,
+    fan_ports_changed: bool,
+    duct_bc_changed: bool,
+    porous_changed: bool,
+    scalar_changed: bool,
+    scalar_reset_clicked: bool,
+    remove_object_id: Option<u16>,
 }
 
 struct SidebarModel<'a> {
@@ -499,6 +588,31 @@ struct SidebarModel<'a> {
     u_lb_2d: &'a mut f32,
     vis2d_mode: &'a mut Vis2dMode,
     brush_radius: &'a mut f32,
+    // Stage 1 fields
+    scene_tree: &'a mut SceneTree,
+    selected_object_id: &'a mut Option<u16>,
+    fluid_preset: &'a mut FluidPreset,
+    altitude_km: &'a mut f64,
+    solar_activity: &'a mut SolarActivity,
+    fluid_temp_c: &'a mut f64,
+    fluid: &'a mut FluidSpec,
+    l_phys: f32,
+    fan_ports: &'a mut Vec<FanPort>,
+    use_custom_fan_array: &'a mut bool,
+    selected_fan_idx: &'a mut usize,
+    duct_bc: &'a mut DuctBoundaryConfig,
+    duct_mass_flow_val: &'a mut f64,
+    duct_inlet_p_val: &'a mut f64,
+    duct_outlet_p_val: &'a mut f64,
+    porous_zones: &'a mut Vec<PorousZone>,
+    selected_porous_idx: &'a mut usize,
+    passive_scalar: &'a mut PassiveScalarConfig,
+    point_probe_enabled: &'a mut bool,
+    point_probe: &'a mut PointProbeSpec,
+    line_rake_enabled: &'a mut bool,
+    line_rake: &'a mut LineRakeSpec,
+    flux_planes: &'a mut Vec<FluxPlaneSpec>,
+    probe_results: &'a ProbeEvalResults,
 }
 
 fn labeled_combo(
@@ -515,6 +629,1188 @@ fn labeled_combo(
             .truncate()
             .selected_text(selected_text)
             .show_ui(ui, add_contents);
+    });
+}
+
+fn format_role_label(lang: Lang, role: BodyRole) -> String {
+    match role {
+        BodyRole::Solid => lang.tr(TextKey::RoleSolid).to_string(),
+        BodyRole::FanZone(i) => format!("{} #{i}", lang.tr(TextKey::RoleFan)),
+        BodyRole::PorousZone(i) => format!("{} #{i}", lang.tr(TextKey::RolePorous)),
+        BodyRole::InletPatch => lang.tr(TextKey::RoleInletPatch).to_string(),
+        BodyRole::OutletPatch => lang.tr(TextKey::RoleOutletPatch).to_string(),
+    }
+}
+
+fn draw_project_and_scene_tree_section(
+    ui: &mut egui::Ui,
+    m: &mut SidebarModel<'_>,
+    act: &mut SidebarActions,
+) {
+    let lang = m.lang;
+    ui.collapsing(lang.tr(TextKey::ProjectHeader), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(lang.tr(TextKey::SaveProjectBtn)).clicked() {
+                act.save_project_clicked = true;
+            }
+            if ui.button(lang.tr(TextKey::LoadProjectBtn)).clicked() {
+                act.load_project_clicked = true;
+            }
+        });
+    });
+
+    ui.collapsing(lang.tr(TextKey::SceneTreeHeader), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(fmt1(
+                lang.tr(TextKey::PartsCountFmt),
+                &m.scene_tree.objects.len().to_string(),
+            ));
+            if ui.button(lang.tr(TextKey::AddBodyBtn)).clicked() {
+                act.add_body_clicked = true;
+            }
+            if ui.button(lang.tr(TextKey::ApplyAssemblyBtn)).clicked() {
+                act.rebuild_3d = Some(true);
+            }
+        });
+
+        let mut remove_cand: Option<u16> = None;
+        let can_remove = m.scene_tree.objects.len() > 1;
+        for obj in &mut m.scene_tree.objects {
+            let is_sel = *m.selected_object_id == Some(obj.id);
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut obj.visible, "");
+                if ui
+                    .selectable_label(is_sel, format!("#{} {}", obj.id, obj.name))
+                    .clicked()
+                {
+                    *m.selected_object_id = Some(obj.id);
+                }
+                if can_remove && ui.small_button("×").clicked() {
+                    remove_cand = Some(obj.id);
+                }
+            });
+        }
+        if let Some(id) = remove_cand {
+            act.remove_object_id = Some(id);
+        }
+
+        if let Some(sel_id) = *m.selected_object_id {
+            if let Some(obj) = m.scene_tree.objects.iter_mut().find(|o| o.id == sel_id) {
+                ui.separator();
+                labeled_combo(
+                    ui,
+                    "body-role-combo",
+                    lang.tr(TextKey::BodyRoleLabel),
+                    &format_role_label(lang, obj.role),
+                    |ui| {
+                        let candidates = [
+                            BodyRole::Solid,
+                            BodyRole::FanZone(0),
+                            BodyRole::PorousZone(0),
+                            BodyRole::PorousZone(1),
+                            BodyRole::InletPatch,
+                            BodyRole::OutletPatch,
+                        ];
+                        for cand in candidates {
+                            ui.selectable_value(&mut obj.role, cand, format_role_label(lang, cand));
+                        }
+                    },
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(lang.tr(TextKey::TranslateLabel));
+                    ui.add(
+                        egui::DragValue::new(&mut obj.transform.translate[0])
+                            .speed(0.05)
+                            .prefix("x "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut obj.transform.translate[1])
+                            .speed(0.05)
+                            .prefix("y "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut obj.transform.translate[2])
+                            .speed(0.05)
+                            .prefix("z "),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(lang.tr(TextKey::RotateDegLabel));
+                    ui.add(
+                        egui::DragValue::new(&mut obj.transform.rotate_deg[0])
+                            .range(-360.0..=360.0)
+                            .speed(1.0)
+                            .prefix("rx "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut obj.transform.rotate_deg[1])
+                            .range(-360.0..=360.0)
+                            .speed(1.0)
+                            .prefix("ry "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut obj.transform.rotate_deg[2])
+                            .range(-360.0..=360.0)
+                            .speed(1.0)
+                            .prefix("rz "),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(lang.tr(TextKey::ScaleLabel));
+                    ui.add(
+                        egui::DragValue::new(&mut obj.transform.scale[0])
+                            .range(0.01..=100.0)
+                            .speed(0.02)
+                            .prefix("x "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut obj.transform.scale[1])
+                            .range(0.01..=100.0)
+                            .speed(0.02)
+                            .prefix("y "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut obj.transform.scale[2])
+                            .range(0.01..=100.0)
+                            .speed(0.02)
+                            .prefix("z "),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(lang.tr(TextKey::MirrorLabel));
+                    ui.checkbox(&mut obj.transform.mirror[0], "X");
+                    ui.checkbox(&mut obj.transform.mirror[1], "Y");
+                    ui.checkbox(&mut obj.transform.mirror[2], "Z");
+                });
+            }
+        }
+    });
+}
+
+fn draw_fluid_atmosphere_section(
+    ui: &mut egui::Ui,
+    m: &mut SidebarModel<'_>,
+    act: &mut SidebarActions,
+) {
+    let lang = m.lang;
+    ui.collapsing(lang.tr(TextKey::FluidMediumHeader), |ui| {
+        let mut recompute = false;
+        labeled_combo(
+            ui,
+            "fluid-preset-box",
+            lang.tr(TextKey::FluidPresetLabel),
+            lang.fluid_preset(*m.fluid_preset),
+            |ui| {
+                for &fp in FluidPreset::ALL {
+                    if ui
+                        .selectable_value(m.fluid_preset, fp, lang.fluid_preset(fp))
+                        .changed()
+                    {
+                        recompute = true;
+                    }
+                }
+            },
+        );
+
+        match *m.fluid_preset {
+            FluidPreset::AirAtmosphere => {
+                if ui
+                    .add(
+                        egui::Slider::new(m.altitude_km, 0.0..=1500.0)
+                            .step_by(0.5)
+                            .text(lang.tr(TextKey::AltitudeKmSlider)),
+                    )
+                    .changed()
+                {
+                    recompute = true;
+                }
+                if *m.altitude_km > 85.0 {
+                    labeled_combo(
+                        ui,
+                        "solar-activity-box",
+                        lang.tr(TextKey::SolarActivityLabel),
+                        lang.solar_activity(*m.solar_activity),
+                        |ui| {
+                            for &sa in SolarActivity::ALL {
+                                if ui
+                                    .selectable_value(m.solar_activity, sa, lang.solar_activity(sa))
+                                    .changed()
+                                {
+                                    recompute = true;
+                                }
+                            }
+                        },
+                    );
+                }
+            }
+            FluidPreset::Custom => {
+                if ui
+                    .horizontal_wrapped(|ui| {
+                        ui.label(lang.tr(TextKey::FluidDensityInput));
+                        ui.add(
+                            egui::DragValue::new(&mut m.fluid.density_kg_m3)
+                                .range(1.0e-15..=25_000.0)
+                                .speed(0.1),
+                        )
+                        .changed()
+                    })
+                    .inner
+                {
+                    act.fluid_changed = true;
+                }
+                if ui
+                    .horizontal_wrapped(|ui| {
+                        ui.label(lang.tr(TextKey::FluidViscosityInput));
+                        ui.add(
+                            egui::DragValue::new(&mut m.fluid.dynamic_viscosity_pa_s)
+                                .range(1.0e-8..=10.0)
+                                .speed(1.0e-6),
+                        )
+                        .changed()
+                    })
+                    .inner
+                {
+                    act.fluid_changed = true;
+                }
+                if ui
+                    .horizontal_wrapped(|ui| {
+                        ui.label(lang.tr(TextKey::FluidSoundSpeedInput));
+                        ui.add(
+                            egui::DragValue::new(&mut m.fluid.speed_of_sound_ms)
+                                .range(50.0..=5000.0)
+                                .speed(5.0),
+                        )
+                        .changed()
+                    })
+                    .inner
+                {
+                    act.fluid_changed = true;
+                }
+            }
+            _ => {
+                let (t_min, t_max) = match *m.fluid_preset {
+                    FluidPreset::Water => (0.0, 100.0),
+                    FluidPreset::WaterGlycol50 => (-35.0, 110.0),
+                    _ => (-100.0, 300.0),
+                };
+                *m.fluid_temp_c = m.fluid_temp_c.clamp(t_min, t_max);
+                if ui
+                    .add(
+                        egui::Slider::new(m.fluid_temp_c, t_min..=t_max)
+                            .text(lang.tr(TextKey::FluidTempSlider)),
+                    )
+                    .changed()
+                {
+                    recompute = true;
+                }
+            }
+        }
+
+        if recompute && *m.fluid_preset != FluidPreset::Custom {
+            *m.fluid = FluidSpec::from_preset(
+                *m.fluid_preset,
+                *m.altitude_km,
+                *m.solar_activity,
+                *m.fluid_temp_c,
+            );
+            act.fluid_changed = true;
+        }
+
+        ui.small(fmt3(
+            lang.tr(TextKey::FluidStatsFmt),
+            &format!("{:.4}", m.fluid.density_kg_m3),
+            &format!("{:.3e}", m.fluid.dynamic_viscosity_pa_s),
+            &format!("{:.1}", m.fluid.speed_of_sound_ms),
+        ));
+
+        let l_ref = f64::from(m.l_phys.max(1.0e-5));
+        let kn = m.fluid.knudsen_number(l_ref);
+        let regime = m.fluid.flow_regime(l_ref);
+        let ma = f64::from(*m.u_phys) / m.fluid.speed_of_sound_ms.max(1.0e-6);
+        ui.small(fmt3(
+            lang.tr(TextKey::KnudsenRegimeFmt),
+            &format!("{kn:.3e}"),
+            &format!("{ma:.3}"),
+            lang.flow_regime(regime),
+        ));
+        match regime {
+            FlowRegime::Continuum => {}
+            FlowRegime::SlipFlow => {
+                ui.colored_label(
+                    egui::Color32::from_rgb(245, 190, 65),
+                    lang.tr(TextKey::KnSlipWarning),
+                );
+            }
+            FlowRegime::Transitional | FlowRegime::FreeMolecular => {
+                ui.colored_label(
+                    egui::Color32::from_rgb(255, 95, 80),
+                    lang.tr(TextKey::KnRarefiedWarning),
+                );
+            }
+        }
+    });
+}
+
+fn draw_multifan_and_duct_section(
+    ui: &mut egui::Ui,
+    m: &mut SidebarModel<'_>,
+    act: &mut SidebarActions,
+) {
+    let lang = m.lang;
+    if *m.sim_mode == SimulationMode::InternalFlow {
+        ui.collapsing(lang.tr(TextKey::MultiFanHeader), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if m.fan_ports.len() < MAX_FAN_PORTS
+                    && ui.button(lang.tr(TextKey::AddFanBtn)).clicked()
+                {
+                    let mut fp = m
+                        .fan_ports
+                        .get(*m.selected_fan_idx)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            FanPort::new(
+                                m.current_fan.clone(),
+                                *m.fan_center_norm,
+                                *m.fan_axis,
+                                *m.fan_pwm_pct,
+                            )
+                        });
+                    fp.name = format!("Fan {}", m.fan_ports.len() + 1);
+                    m.fan_ports.push(fp);
+                    *m.selected_fan_idx = m.fan_ports.len().saturating_sub(1);
+                    *m.use_custom_fan_array = true;
+                    act.fan_ports_changed = true;
+                }
+                if m.fan_ports.len() > 1 && ui.button(lang.tr(TextKey::RemoveFanBtn)).clicked() {
+                    let idx = (*m.selected_fan_idx).min(m.fan_ports.len() - 1);
+                    m.fan_ports.remove(idx);
+                    *m.selected_fan_idx = idx.min(m.fan_ports.len().saturating_sub(1));
+                    *m.use_custom_fan_array = true;
+                    act.fan_ports_changed = true;
+                }
+            });
+
+            if !m.fan_ports.is_empty() {
+                *m.selected_fan_idx = (*m.selected_fan_idx).min(m.fan_ports.len() - 1);
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, p) in m.fan_ports.iter().enumerate() {
+                        let role_tag = match p.role {
+                            FanPortRole::Intake => "In",
+                            FanPortRole::Exhaust => "Ex",
+                        };
+                        if ui
+                            .selectable_label(
+                                *m.selected_fan_idx == idx,
+                                format!("#{idx} {} ({role_tag})", p.name),
+                            )
+                            .clicked()
+                        {
+                            *m.selected_fan_idx = idx;
+                        }
+                    }
+                });
+
+                if let Some(port) = m.fan_ports.get_mut(*m.selected_fan_idx) {
+                    let mut touched = false;
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.checkbox(&mut port.enabled, "On").changed() {
+                            touched = true;
+                        }
+                        ui.label(lang.tr(TextKey::FanRoleLabel));
+                        if ui
+                            .radio_value(
+                                &mut port.role,
+                                FanPortRole::Intake,
+                                lang.tr(TextKey::FanRoleIntake),
+                            )
+                            .changed()
+                        {
+                            touched = true;
+                        }
+                        if ui
+                            .radio_value(
+                                &mut port.role,
+                                FanPortRole::Exhaust,
+                                lang.tr(TextKey::FanRoleExhaust),
+                            )
+                            .changed()
+                        {
+                            touched = true;
+                        }
+                    });
+                    if ui
+                        .add(egui::Slider::new(&mut port.pwm_pct, 20.0..=100.0).text("PWM [%]"))
+                        .changed()
+                    {
+                        touched = true;
+                    }
+                    labeled_combo(
+                        ui,
+                        "multifan-axis",
+                        lang.tr(TextKey::FanPortAxisLabel),
+                        port.axis.label(),
+                        |ui| {
+                            for &ax in FlowAxis::ALL {
+                                if ui
+                                    .selectable_value(&mut port.axis, ax, ax.label())
+                                    .changed()
+                                {
+                                    touched = true;
+                                }
+                            }
+                        },
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(lang.tr(TextKey::FanPosLabel));
+                        touched |= ui
+                            .add(
+                                egui::DragValue::new(&mut port.center_norm[0])
+                                    .range(0.0..=1.0)
+                                    .speed(0.01)
+                                    .prefix("x "),
+                            )
+                            .changed();
+                        touched |= ui
+                            .add(
+                                egui::DragValue::new(&mut port.center_norm[1])
+                                    .range(0.0..=1.0)
+                                    .speed(0.01)
+                                    .prefix("y "),
+                            )
+                            .changed();
+                        touched |= ui
+                            .add(
+                                egui::DragValue::new(&mut port.center_norm[2])
+                                    .range(0.0..=1.0)
+                                    .speed(0.01)
+                                    .prefix("z "),
+                            )
+                            .changed();
+                    });
+
+                    ui.label(lang.tr(TextKey::PqEditorHeader));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button(lang.tr(TextKey::AddPqPointBtn)).clicked() {
+                            if port.fan.custom_pq_points.is_empty() {
+                                port.fan.set_custom_pq_points(vec![
+                                    [0.0, f64::from(port.fan.p_max_pa)],
+                                    [
+                                        f64::from(port.fan.q_max_cfm) * 0.5,
+                                        f64::from(port.fan.p_max_pa) * 0.6,
+                                    ],
+                                    [f64::from(port.fan.q_max_cfm), 0.0],
+                                ]);
+                            } else {
+                                let last_q =
+                                    port.fan.custom_pq_points.last().map_or(10.0, |p| p[0]);
+                                let mut pts = port.fan.custom_pq_points.clone();
+                                pts.push([last_q + 5.0, 0.0]);
+                                port.fan.set_custom_pq_points(pts);
+                            }
+                            touched = true;
+                        }
+                        if !port.fan.custom_pq_points.is_empty()
+                            && ui
+                                .small_button(lang.tr(TextKey::ClearPqPointsBtn))
+                                .clicked()
+                        {
+                            port.fan.custom_pq_points.clear();
+                            touched = true;
+                        }
+                    });
+                    if !port.fan.custom_pq_points.is_empty() {
+                        let mut pts = port.fan.custom_pq_points.clone();
+                        let mut pts_changed = false;
+                        for (pi, pt) in pts.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("#{pi}"));
+                                pts_changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut pt[0])
+                                            .range(0.0..=50_000.0)
+                                            .speed(0.5)
+                                            .prefix("Q "),
+                                    )
+                                    .changed();
+                                pts_changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut pt[1])
+                                            .range(0.0..=50_000.0)
+                                            .speed(1.0)
+                                            .prefix("P "),
+                                    )
+                                    .changed();
+                            });
+                        }
+                        if pts_changed {
+                            port.fan.set_custom_pq_points(pts);
+                            touched = true;
+                        }
+                    }
+
+                    if touched {
+                        *m.use_custom_fan_array = true;
+                    }
+                    if *m.use_custom_fan_array && ui.button(lang.tr(TextKey::Apply)).clicked() {
+                        act.fan_ports_changed = true;
+                    }
+                }
+            }
+        });
+    }
+
+    ui.collapsing(lang.tr(TextKey::DuctBcHeader), |ui| {
+        let in_tag = match m.duct_bc.inlet {
+            DuctInletMode::DefaultVelocity => lang.tr(TextKey::DuctModeDefault),
+            DuctInletMode::MassFlow { .. } => lang.tr(TextKey::DuctModeMassFlow),
+            DuctInletMode::Pressure { .. } => lang.tr(TextKey::DuctModePressure),
+        };
+        let mut in_kind = match m.duct_bc.inlet {
+            DuctInletMode::DefaultVelocity => 0_u8,
+            DuctInletMode::MassFlow { .. } => 1,
+            DuctInletMode::Pressure { .. } => 2,
+        };
+        labeled_combo(
+            ui,
+            "duct-inlet-box",
+            lang.tr(TextKey::DuctInletModeLabel),
+            in_tag,
+            |ui| {
+                if ui
+                    .selectable_value(&mut in_kind, 0, lang.tr(TextKey::DuctModeDefault))
+                    .changed()
+                {
+                    m.duct_bc.inlet = DuctInletMode::DefaultVelocity;
+                    act.duct_bc_changed = true;
+                }
+                if ui
+                    .selectable_value(&mut in_kind, 1, lang.tr(TextKey::DuctModeMassFlow))
+                    .changed()
+                {
+                    m.duct_bc.inlet = DuctInletMode::MassFlow {
+                        mass_flow_kg_s: *m.duct_mass_flow_val,
+                    };
+                    act.duct_bc_changed = true;
+                }
+                if ui
+                    .selectable_value(&mut in_kind, 2, lang.tr(TextKey::DuctModePressure))
+                    .changed()
+                {
+                    m.duct_bc.inlet = DuctInletMode::Pressure {
+                        gauge_pressure_pa: *m.duct_inlet_p_val,
+                    };
+                    act.duct_bc_changed = true;
+                }
+            },
+        );
+        match &mut m.duct_bc.inlet {
+            DuctInletMode::DefaultVelocity => {}
+            DuctInletMode::MassFlow { mass_flow_kg_s } => {
+                ui.horizontal(|ui| {
+                    ui.label(lang.tr(TextKey::MassFlowKgSLabel));
+                    if ui
+                        .add(
+                            egui::DragValue::new(mass_flow_kg_s)
+                                .range(1.0e-5..=10_000.0)
+                                .speed(0.005),
+                        )
+                        .changed()
+                    {
+                        *m.duct_mass_flow_val = *mass_flow_kg_s;
+                        act.duct_bc_changed = true;
+                    }
+                });
+            }
+            DuctInletMode::Pressure { gauge_pressure_pa } => {
+                ui.horizontal(|ui| {
+                    ui.label(lang.tr(TextKey::GaugePressurePaLabel));
+                    if ui
+                        .add(
+                            egui::DragValue::new(gauge_pressure_pa)
+                                .range(-50_000.0..=50_000.0)
+                                .speed(1.0),
+                        )
+                        .changed()
+                    {
+                        *m.duct_inlet_p_val = *gauge_pressure_pa;
+                        act.duct_bc_changed = true;
+                    }
+                });
+            }
+        }
+
+        let out_tag = match m.duct_bc.outlet {
+            DuctOutletMode::DefaultAmbient => lang.tr(TextKey::DuctModeDefault),
+            DuctOutletMode::Pressure { .. } => lang.tr(TextKey::DuctModePressure),
+        };
+        let mut out_kind = match m.duct_bc.outlet {
+            DuctOutletMode::DefaultAmbient => 0_u8,
+            DuctOutletMode::Pressure { .. } => 1,
+        };
+        labeled_combo(
+            ui,
+            "duct-outlet-box",
+            lang.tr(TextKey::DuctOutletModeLabel),
+            out_tag,
+            |ui| {
+                if ui
+                    .selectable_value(&mut out_kind, 0, lang.tr(TextKey::DuctModeDefault))
+                    .changed()
+                {
+                    m.duct_bc.outlet = DuctOutletMode::DefaultAmbient;
+                    act.duct_bc_changed = true;
+                }
+                if ui
+                    .selectable_value(&mut out_kind, 1, lang.tr(TextKey::DuctModePressure))
+                    .changed()
+                {
+                    m.duct_bc.outlet = DuctOutletMode::Pressure {
+                        gauge_pressure_pa: *m.duct_outlet_p_val,
+                    };
+                    act.duct_bc_changed = true;
+                }
+            },
+        );
+        if let DuctOutletMode::Pressure { gauge_pressure_pa } = &mut m.duct_bc.outlet {
+            ui.horizontal(|ui| {
+                ui.label(lang.tr(TextKey::GaugePressurePaLabel));
+                if ui
+                    .add(
+                        egui::DragValue::new(gauge_pressure_pa)
+                            .range(-50_000.0..=50_000.0)
+                            .speed(1.0),
+                    )
+                    .changed()
+                {
+                    *m.duct_outlet_p_val = *gauge_pressure_pa;
+                    act.duct_bc_changed = true;
+                }
+            });
+        }
+    });
+}
+
+fn draw_porous_section(ui: &mut egui::Ui, m: &mut SidebarModel<'_>, act: &mut SidebarActions) {
+    let lang = m.lang;
+    ui.collapsing(lang.tr(TextKey::PorousMediaHeader), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if m.porous_zones.len() < MAX_POROUS_ZONES
+                && ui.button(lang.tr(TextKey::AddPorousBtn)).clicked()
+            {
+                let pz = PorousZone::from_preset(PorousPreset::DustFilter);
+                m.porous_zones.push(pz);
+                *m.selected_porous_idx = m.porous_zones.len().saturating_sub(1);
+                act.porous_changed = true;
+            }
+            if !m.porous_zones.is_empty() && ui.button(lang.tr(TextKey::RemovePorousBtn)).clicked()
+            {
+                let idx = (*m.selected_porous_idx).min(m.porous_zones.len() - 1);
+                m.porous_zones.remove(idx);
+                *m.selected_porous_idx = idx.min(m.porous_zones.len().saturating_sub(1));
+                act.porous_changed = true;
+            }
+        });
+
+        if !m.porous_zones.is_empty() {
+            *m.selected_porous_idx = (*m.selected_porous_idx).min(m.porous_zones.len() - 1);
+            ui.horizontal_wrapped(|ui| {
+                for (i, pz) in m.porous_zones.iter().enumerate() {
+                    if ui
+                        .selectable_label(*m.selected_porous_idx == i, format!("#{i} {}", pz.name))
+                        .clicked()
+                    {
+                        *m.selected_porous_idx = i;
+                    }
+                }
+            });
+
+            if let Some(pz) = m.porous_zones.get_mut(*m.selected_porous_idx) {
+                let mut ch = false;
+                ui.horizontal_wrapped(|ui| {
+                    ch |= ui.checkbox(&mut pz.enabled, "On").changed();
+                    ch |= ui
+                        .radio_value(
+                            &mut pz.shape,
+                            PorousShape::Box,
+                            lang.tr(TextKey::PorousShapeBox),
+                        )
+                        .changed();
+                    ch |= ui
+                        .radio_value(
+                            &mut pz.shape,
+                            PorousShape::Cylinder,
+                            lang.tr(TextKey::PorousShapeCylinder),
+                        )
+                        .changed();
+                });
+
+                labeled_combo(
+                    ui,
+                    "porous-preset-box",
+                    lang.tr(TextKey::PorousPresetLabel),
+                    lang.porous_preset(pz.preset),
+                    |ui| {
+                        for &pp in PorousPreset::ALL {
+                            if ui
+                                .selectable_value(&mut pz.preset, pp, lang.porous_preset(pp))
+                                .changed()
+                            {
+                                let (d, f) = pp.default_coeffs();
+                                pz.viscous_d = d;
+                                pz.inertial_f = f;
+                                pz.name = pp.label().to_string();
+                                ch = true;
+                            }
+                        }
+                    },
+                );
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Center:");
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.center_norm[0])
+                                .range(0.05..=0.95)
+                                .speed(0.01)
+                                .prefix("x "),
+                        )
+                        .changed();
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.center_norm[1])
+                                .range(0.05..=0.95)
+                                .speed(0.01)
+                                .prefix("y "),
+                        )
+                        .changed();
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.center_norm[2])
+                                .range(0.05..=0.95)
+                                .speed(0.01)
+                                .prefix("z "),
+                        )
+                        .changed();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Half-Size:");
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.half_extents_norm[0])
+                                .range(0.01..=0.45)
+                                .speed(0.01)
+                                .prefix("hx "),
+                        )
+                        .changed();
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.half_extents_norm[1])
+                                .range(0.01..=0.45)
+                                .speed(0.01)
+                                .prefix("hy "),
+                        )
+                        .changed();
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.half_extents_norm[2])
+                                .range(0.01..=0.45)
+                                .speed(0.01)
+                                .prefix("hz "),
+                        )
+                        .changed();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(lang.tr(TextKey::RotateDegLabel));
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.rotation_deg[0])
+                                .range(-180.0..=180.0)
+                                .speed(1.0)
+                                .prefix("rx "),
+                        )
+                        .changed();
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.rotation_deg[1])
+                                .range(-180.0..=180.0)
+                                .speed(1.0)
+                                .prefix("ry "),
+                        )
+                        .changed();
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.rotation_deg[2])
+                                .range(-180.0..=180.0)
+                                .speed(1.0)
+                                .prefix("rz "),
+                        )
+                        .changed();
+                });
+                ui.small(lang.tr(TextKey::PorousAnisotropic));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("D [1/m²]:");
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.viscous_d[0])
+                                .range(0.0..=1.0e10)
+                                .speed(1.0e5),
+                        )
+                        .changed();
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.viscous_d[1])
+                                .range(0.0..=1.0e10)
+                                .speed(1.0e5),
+                        )
+                        .changed();
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.viscous_d[2])
+                                .range(0.0..=1.0e10)
+                                .speed(1.0e5),
+                        )
+                        .changed();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("F [1/m]:");
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.inertial_f[0])
+                                .range(0.0..=1.0e6)
+                                .speed(5.0),
+                        )
+                        .changed();
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.inertial_f[1])
+                                .range(0.0..=1.0e6)
+                                .speed(5.0),
+                        )
+                        .changed();
+                    ch |= ui
+                        .add(
+                            egui::DragValue::new(&mut pz.inertial_f[2])
+                                .range(0.0..=1.0e6)
+                                .speed(5.0),
+                        )
+                        .changed();
+                });
+
+                if ch {
+                    act.porous_changed = true;
+                }
+            }
+        }
+    });
+}
+
+fn draw_scalar_humidity_section(
+    ui: &mut egui::Ui,
+    m: &mut SidebarModel<'_>,
+    act: &mut SidebarActions,
+) {
+    let lang = m.lang;
+    ui.collapsing(lang.tr(TextKey::PassiveScalarHeader), |ui| {
+        let mut ch = ui
+            .checkbox(
+                &mut m.passive_scalar.enabled,
+                lang.tr(TextKey::EnablePassiveScalar),
+            )
+            .changed();
+        if m.passive_scalar.enabled {
+            ch |= ui
+                .add(
+                    egui::Slider::new(&mut m.passive_scalar.schmidt_number, 0.1..=5.0)
+                        .text(lang.tr(TextKey::SchmidtSlider)),
+                )
+                .changed();
+            let src_name = match m.passive_scalar.source_mode {
+                ScalarSourceMode::InletFace => lang.tr(TextKey::ScalarSourceInlet),
+                ScalarSourceMode::InletTopHalf => lang.tr(TextKey::ScalarSourceTopHalf),
+                ScalarSourceMode::FanPorts => lang.tr(TextKey::ScalarSourceFanPorts),
+                ScalarSourceMode::BoxRegion { .. } => lang.tr(TextKey::ScalarSourceBox),
+            };
+            let mut src_tag = match m.passive_scalar.source_mode {
+                ScalarSourceMode::InletFace => 0_u8,
+                ScalarSourceMode::InletTopHalf => 1,
+                ScalarSourceMode::FanPorts => 2,
+                ScalarSourceMode::BoxRegion { .. } => 3,
+            };
+            labeled_combo(
+                ui,
+                "scalar-source-box",
+                lang.tr(TextKey::ScalarSourceLabel),
+                src_name,
+                |ui| {
+                    if ui
+                        .selectable_value(&mut src_tag, 0, lang.tr(TextKey::ScalarSourceInlet))
+                        .changed()
+                    {
+                        m.passive_scalar.source_mode = ScalarSourceMode::InletFace;
+                        ch = true;
+                    }
+                    if ui
+                        .selectable_value(&mut src_tag, 1, lang.tr(TextKey::ScalarSourceTopHalf))
+                        .changed()
+                    {
+                        m.passive_scalar.source_mode = ScalarSourceMode::InletTopHalf;
+                        ch = true;
+                    }
+                    if ui
+                        .selectable_value(&mut src_tag, 2, lang.tr(TextKey::ScalarSourceFanPorts))
+                        .changed()
+                    {
+                        m.passive_scalar.source_mode = ScalarSourceMode::FanPorts;
+                        ch = true;
+                    }
+                    if ui
+                        .selectable_value(&mut src_tag, 3, lang.tr(TextKey::ScalarSourceBox))
+                        .changed()
+                    {
+                        m.passive_scalar.source_mode = ScalarSourceMode::BoxRegion {
+                            min_norm: [0.15, 0.35, 0.35],
+                            max_norm: [0.25, 0.65, 0.65],
+                        };
+                        ch = true;
+                    }
+                },
+            );
+            ch |= ui
+                .add(
+                    egui::Slider::new(&mut m.passive_scalar.ambient_rh_pct, 0.0..=100.0)
+                        .text(lang.tr(TextKey::AmbientRhSlider)),
+                )
+                .changed();
+            ch |= ui
+                .add(
+                    egui::Slider::new(&mut m.passive_scalar.source_rh_pct, 0.0..=100.0)
+                        .text(lang.tr(TextKey::SourceRhSlider)),
+                )
+                .changed();
+            if ui.button(lang.tr(TextKey::ResetScalarBtn)).clicked() {
+                act.scalar_reset_clicked = true;
+            }
+        }
+        if ch {
+            act.scalar_changed = true;
+        }
+    });
+}
+
+fn draw_probes_and_clipbox_section(
+    ui: &mut egui::Ui,
+    m: &mut SidebarModel<'_>,
+    act: &mut SidebarActions,
+) {
+    let lang = m.lang;
+    ui.collapsing(lang.tr(TextKey::ProbesHeader), |ui| {
+        ui.checkbox(m.point_probe_enabled, lang.tr(TextKey::PointProbeEnable));
+        if *m.point_probe_enabled {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut m.point_probe.pos_norm[0])
+                        .range(0.01..=0.99)
+                        .speed(0.01)
+                        .prefix("x "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut m.point_probe.pos_norm[1])
+                        .range(0.01..=0.99)
+                        .speed(0.01)
+                        .prefix("y "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut m.point_probe.pos_norm[2])
+                        .range(0.01..=0.99)
+                        .speed(0.01)
+                        .prefix("z "),
+                );
+            });
+            if let Some(pt) = m.probe_results.point {
+                if pt.in_fluid {
+                    ui.small(crate::i18n::fmt_args(
+                        lang.tr(TextKey::ProbeReadoutFmt),
+                        &[
+                            &format!("{:.2}", pt.speed_ms),
+                            &format!("{:.1}", pt.gauge_pressure_pa),
+                            &format!("{:.3}", pt.cp),
+                            &format!("{:.3}", pt.mach),
+                        ],
+                    ));
+                    if m.passive_scalar.enabled {
+                        let rh = FluidSpec::mixed_rh_pct(
+                            f64::from(m.passive_scalar.ambient_rh_pct),
+                            f64::from(m.passive_scalar.source_rh_pct),
+                            pt.scalar_c,
+                        );
+                        let dew = m.fluid.dew_point_c(rh);
+                        ui.small(fmt3(
+                            lang.tr(TextKey::HumidityReadoutFmt),
+                            &format!("{:.3}", pt.scalar_c),
+                            &format!("{rh:.1}"),
+                            &format!("{dew:.1}"),
+                        ));
+                    }
+                } else {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(245, 190, 65),
+                        lang.tr(TextKey::ProbeInSolid),
+                    );
+                }
+            }
+        }
+
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(m.line_rake_enabled, lang.tr(TextKey::LineRakeEnable));
+            if m.probe_results.rake.is_some()
+                && ui.button(lang.tr(TextKey::ExportRakeCsvBtn)).clicked()
+            {
+                act.export_rake_csv_clicked = true;
+            }
+        });
+        if *m.line_rake_enabled {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("A:");
+                ui.add(
+                    egui::DragValue::new(&mut m.line_rake.start_norm[0])
+                        .range(0.01..=0.99)
+                        .speed(0.01)
+                        .prefix("x "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut m.line_rake.start_norm[1])
+                        .range(0.01..=0.99)
+                        .speed(0.01)
+                        .prefix("y "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut m.line_rake.start_norm[2])
+                        .range(0.01..=0.99)
+                        .speed(0.01)
+                        .prefix("z "),
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("B:");
+                ui.add(
+                    egui::DragValue::new(&mut m.line_rake.end_norm[0])
+                        .range(0.01..=0.99)
+                        .speed(0.01)
+                        .prefix("x "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut m.line_rake.end_norm[1])
+                        .range(0.01..=0.99)
+                        .speed(0.01)
+                        .prefix("y "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut m.line_rake.end_norm[2])
+                        .range(0.01..=0.99)
+                        .speed(0.01)
+                        .prefix("z "),
+                );
+            });
+            if let Some(rake) = &m.probe_results.rake {
+                let pts: PlotPoints<'_> = rake.points.iter().map(|p| [p.t, p.speed_ms]).collect();
+                Plot::new("line_rake_plot")
+                    .height(95.0)
+                    .show(ui, |plot_ui| {
+                        plot_ui.line(
+                            Line::new("|u|", pts).color(egui::Color32::from_rgb(85, 220, 175)),
+                        );
+                    });
+            }
+        }
+
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.tr(TextKey::FluxPlanesHeader));
+            if m.flux_planes.len() < 4
+                && ui.small_button(lang.tr(TextKey::AddFluxPlaneBtn)).clicked()
+            {
+                let idx = m.flux_planes.len() + 1;
+                m.flux_planes.push(FluxPlaneSpec {
+                    name: format!("Plane {idx}"),
+                    center_norm: [(0.25 * idx as f32).clamp(0.1, 0.9), 0.5, 0.5],
+                    ..Default::default()
+                });
+            }
+            if !m.flux_planes.is_empty()
+                && ui
+                    .small_button(lang.tr(TextKey::RemoveFluxPlaneBtn))
+                    .clicked()
+            {
+                m.flux_planes.pop();
+            }
+        });
+        for (i, fp) in m.flux_planes.iter_mut().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("#{i}"));
+                ui.add(
+                    egui::DragValue::new(&mut fp.center_norm[0])
+                        .range(0.02..=0.98)
+                        .speed(0.01)
+                        .prefix("x "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut fp.span_u)
+                        .range(0.05..=1.0)
+                        .speed(0.02)
+                        .prefix("u "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut fp.span_v)
+                        .range(0.05..=1.0)
+                        .speed(0.02)
+                        .prefix("v "),
+                );
+            });
+            if let Some(read) = m.probe_results.flux_planes.get(i) {
+                ui.small(fmt3(
+                    lang.tr(TextKey::FluxReadoutFmt),
+                    &format!("{:.2}", read.volumetric_flow_cfm),
+                    &format!("{:.4}", read.mass_flow_kg_s),
+                    &format!("{:.1}", read.total_pressure_pa),
+                ));
+            }
+        }
+    });
+
+    ui.collapsing(lang.tr(TextKey::ClipBoxHeader), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut m.scene_opts.clip_box.enabled,
+                lang.tr(TextKey::EnableClipBox),
+            );
+            if ui.small_button(lang.tr(TextKey::ResetClipBoxBtn)).clicked() {
+                m.scene_opts.clip_box = ClipBox::default();
+            }
+        });
+        if m.scene_opts.clip_box.enabled {
+            let cb = &mut m.scene_opts.clip_box;
+            ui.horizontal(|ui| {
+                ui.label("X:");
+                ui.add(egui::Slider::new(&mut cb.min_frac[0], 0.0..=0.95));
+                ui.add(egui::Slider::new(&mut cb.max_frac[0], 0.05..=1.0));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Y:");
+                ui.add(egui::Slider::new(&mut cb.min_frac[1], 0.0..=0.95));
+                ui.add(egui::Slider::new(&mut cb.max_frac[1], 0.05..=1.0));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Z:");
+                ui.add(egui::Slider::new(&mut cb.min_frac[2], 0.0..=0.95));
+                ui.add(egui::Slider::new(&mut cb.max_frac[2], 0.05..=1.0));
+            });
+            for a in 0..3 {
+                if cb.min_frac[a] > cb.max_frac[a] - 0.02 {
+                    cb.max_frac[a] = (cb.min_frac[a] + 0.02).min(1.0);
+                }
+            }
+        }
     });
 }
 
@@ -648,6 +1944,7 @@ fn draw_controls_and_viewport(
                             ));
                         }
 
+                        draw_project_and_scene_tree_section(ui, m, &mut act);
                         ui.separator();
                         ui.label(lang.tr(TextKey::SimModeHeader));
                         ui.horizontal_wrapped(|ui| {
@@ -1025,6 +2322,11 @@ fn draw_controls_and_viewport(
                             );
                         });
 
+                        draw_fluid_atmosphere_section(ui, m, &mut act);
+                        draw_multifan_and_duct_section(ui, m, &mut act);
+                        draw_porous_section(ui, m, &mut act);
+                        draw_scalar_humidity_section(ui, m, &mut act);
+
                         ui.separator();
                         ui.label(lang.tr(TextKey::VisualizationHeader));
                         ui.horizontal_wrapped(|ui| {
@@ -1177,6 +2479,20 @@ fn draw_controls_and_viewport(
                                     SliceScalarMode::Vorticity,
                                     "|ω|",
                                 );
+                                if ui
+                                    .radio_value(
+                                        &mut m.scene_opts.slices.scalar_mode,
+                                        SliceScalarMode::PassiveScalar,
+                                        lang.tr(TextKey::VisScalarSmoke),
+                                    )
+                                    .changed()
+                                    && m.scene_opts.slices.scalar_mode
+                                        == SliceScalarMode::PassiveScalar
+                                    && !m.passive_scalar.enabled
+                                {
+                                    m.passive_scalar.enabled = true;
+                                    act.scalar_changed = true;
+                                }
                             });
                             ui.horizontal_wrapped(|ui| {
                                 ui.radio_value(
@@ -1196,6 +2512,8 @@ fn draw_controls_and_viewport(
                                 );
                             });
                         });
+
+                        draw_probes_and_clipbox_section(ui, m, &mut act);
 
                         ui.separator();
                         if *m.sim_mode == SimulationMode::InternalFlow {
@@ -1222,20 +2540,32 @@ fn draw_controls_and_viewport(
                                     &format!("{:.2}", t.peak_exit_vel_ms),
                                     &format!("{:.0}", t.channel_re),
                                 ));
+                                ui.label(fmt1(
+                                    lang.tr(TextKey::MassFlowFmt),
+                                    &format!("{:.5}", t.mass_flow_kg_s),
+                                ));
                             } else {
                                 ui.label(lang.tr(TextKey::InternalStatsNodata));
                             }
 
-                            let fan = m.current_fan;
-                            let curve_100: PlotPoints<'_> = fan
-                                .pq_curve_points(100.0, 48)
-                                .into_iter()
-                                .map(|[q, p]| [q * active_ports, p])
+                            let fan = m.fan_ports.first().map_or(m.current_fan, |p| &p.fan);
+                            let rho = m.fluid.density_kg_m3;
+                            let q100 = fan.q_max_cfm_at_pwm(100.0);
+                            let curve_100: PlotPoints<'_> = (0..=48)
+                                .map(|i| {
+                                    let q = q100 * (i as f64) / 48.0;
+                                    let dp = fan.pressure_at_flow_pa_density(q, 100.0, rho);
+                                    [q * active_ports, dp]
+                                })
                                 .collect();
-                            let curve_pwm: PlotPoints<'_> = fan
-                                .pq_curve_points(*m.fan_pwm_pct, 48)
-                                .into_iter()
-                                .map(|[q, p]| [q * active_ports, p])
+                            let qpwm = fan.q_max_cfm_at_pwm(*m.fan_pwm_pct);
+                            let curve_pwm: PlotPoints<'_> = (0..=48)
+                                .map(|i| {
+                                    let q = qpwm * (i as f64) / 48.0;
+                                    let dp =
+                                        fan.pressure_at_flow_pa_density(q, *m.fan_pwm_pct, rho);
+                                    [q * active_ports, dp]
+                                })
                                 .collect();
 
                             Plot::new("fan_pq_plot")
@@ -1265,8 +2595,10 @@ fn draw_controls_and_viewport(
                                                     let q = q_hi * (i as f64) / 35.0;
                                                     [
                                                         q,
-                                                        (k_sys * q * q)
-                                                            .min(fan.p_max_pa_at_pwm(100.0) * 1.25),
+                                                        (k_sys * q * q).min(
+                                                            fan.p_max_pa_at_pwm_density(100.0, rho)
+                                                                * 1.25,
+                                                        ),
                                                     ]
                                                 })
                                                 .collect();
@@ -1631,6 +2963,15 @@ impl RenderState {
 
         let mut scene_opts = SceneOptions::default();
         scene_opts.slices.z_enabled = false;
+        let mut scene_tree = SceneTree::default();
+        let init_obj_id = scene_tree.add_object(
+            &raw_mesh.name,
+            Some(preset_to_code(preset).to_string()),
+            raw_mesh.clone(),
+            BodyRole::Solid,
+            ObjectTransform::default(),
+        );
+        let probe_eval = ProbeEvaluator::new(&gpu);
 
         Ok(Self {
             egui_winit,
@@ -1678,6 +3019,31 @@ impl RenderState {
             custom_q_cfm: 45.0,
             custom_p_pa: 140.0,
             custom_swirl: 0.12,
+            scene_tree,
+            selected_object_id: Some(init_obj_id),
+            append_next_mesh: false,
+            fluid_preset: FluidPreset::AirAtmosphere,
+            altitude_km: 0.0,
+            solar_activity: SolarActivity::Nominal,
+            fluid_temp_c: 20.0,
+            fluid: FluidSpec::default(),
+            fan_ports: Vec::new(),
+            use_custom_fan_array: false,
+            selected_fan_idx: 0,
+            duct_bc: DuctBoundaryConfig::default(),
+            duct_mass_flow_val: 0.05,
+            duct_inlet_p_val: 50.0,
+            duct_outlet_p_val: 0.0,
+            porous_zones: Vec::new(),
+            selected_porous_idx: 0,
+            passive_scalar: PassiveScalarConfig::default(),
+            probe_eval,
+            point_probe_enabled: false,
+            point_probe: PointProbeSpec::default(),
+            line_rake_enabled: false,
+            line_rake: LineRakeSpec::default(),
+            flux_planes: Vec::new(),
+            probe_results: ProbeEvalResults::default(),
             error_banner: None,
             status_banner: None,
             lang,
@@ -1774,15 +3140,49 @@ impl RenderState {
                 ..Default::default()
             }
         };
-        let voxel = voxelize_mesh(&self.raw_mesh, nx, ny, nz, &transform_cfg);
+        let use_scene_tree = self.scene_tree.objects.len() > 1
+            || self.scene_tree.objects.first().is_some_and(|o| {
+                o.transform != ObjectTransform::default() || o.role != BodyRole::Solid
+            });
+        let voxel = if use_scene_tree && !self.scene_tree.objects.is_empty() {
+            let build = self
+                .scene_tree
+                .build_voxel_grid(nx, ny, nz, Some(&transform_cfg));
+            if build.inlet_patch_bounds_lb.is_some() {
+                self.duct_bc.inlet_patch_bounds_lb = build.inlet_patch_bounds_lb;
+            }
+            if build.outlet_patch_bounds_lb.is_some() {
+                self.duct_bc.outlet_patch_bounds_lb = build.outlet_patch_bounds_lb;
+            }
+            for (z_idx, bmin, bmax) in &build.porous_bounds_lb {
+                if let Some(pz) = self.porous_zones.get_mut(*z_idx) {
+                    pz.center_lb_override = Some([
+                        0.5 * (bmin[0] + bmax[0]),
+                        0.5 * (bmin[1] + bmax[1]),
+                        0.5 * (bmin[2] + bmax[2]),
+                    ]);
+                    pz.half_extents_lb_override = Some([
+                        (0.5 * (bmax[0] - bmin[0])).max(0.5),
+                        (0.5 * (bmax[1] - bmin[1])).max(0.5),
+                        (0.5 * (bmax[2] - bmin[2])).max(0.5),
+                    ]);
+                }
+            }
+            build.grid
+        } else {
+            voxelize_mesh(&self.raw_mesh, nx, ny, nz, &transform_cfg)
+        };
 
         self.telemetry_history.clear();
         self.all_telemetry.clear();
         self.internal_history.clear();
         self.all_internal_telemetry.clear();
+        if reallocate_grid {
+            self.probe_results = ProbeEvalResults::default();
+        }
 
         if self.sim_mode == SimulationMode::InternalFlow {
-            let setup = crate::internal::build_internal_flow_setup(
+            let mut setup = crate::internal::build_internal_flow_setup(
                 preset_opt,
                 &voxel,
                 Some(self.current_fan_spec()),
@@ -1790,6 +3190,11 @@ impl RenderState {
                 Some(self.fan_axis),
                 self.fan_center_overridden.then_some(self.fan_center_norm),
             );
+            if self.use_custom_fan_array && !self.fan_ports.is_empty() {
+                setup.internal_flow.ports = self.fan_ports.clone();
+            } else {
+                self.fan_ports = setup.internal_flow.ports.clone();
+            }
             if !self.fan_center_overridden {
                 if let Some(p0) = setup.internal_flow.ports.first() {
                     self.fan_center_norm = p0.center_norm;
@@ -1814,18 +3219,26 @@ impl RenderState {
                 precision: self.precision,
                 simulation_mode: SimulationMode::InternalFlow,
                 internal_flow: setup.internal_flow,
+                fluid: self.fluid.clone(),
+                porous_zones: self.porous_zones.clone(),
+                duct_bc: self.duct_bc.clone(),
+                passive_scalar: self.passive_scalar,
                 ..Default::default()
             };
             match Lbm3dSolver::new(self.gpu.clone(), cfg, &voxel.sdf) {
                 Ok(new_solver) => {
                     self.backend = TunnelBackend::Single(Box::new(new_solver));
                     self.voxel = voxel;
+                    let active = self.backend.active_solver(false);
                     self.scene.bind_scene(
                         &self.gpu.device,
                         &self.gpu.queue,
-                        self.backend.active_solver(false),
+                        active,
                         &self.voxel.transformed_mesh,
                     );
+                    if self.passive_scalar.enabled {
+                        self.scene.rebind_scalar(&self.gpu.device, active);
+                    }
                     self.error_banner = None;
                 }
                 Err(e) => {
@@ -1858,6 +3271,10 @@ impl RenderState {
                 turbulence: self.turbulence_mode,
                 precision: self.precision,
                 area_mode: self.area_mode,
+                fluid: self.fluid.clone(),
+                porous_zones: self.porous_zones.clone(),
+                duct_bc: self.duct_bc.clone(),
+                passive_scalar: self.passive_scalar,
                 ..Default::default()
             };
             match NestedGridSolver::new(self.gpu.clone(), cfg, &voxel.sdf, &[spec]) {
@@ -1867,12 +3284,16 @@ impl RenderState {
                         solver: Box::new(nested),
                         fine_voxel: Box::new(fine_voxel),
                     };
+                    let active = self.backend.active_solver(self.nested_view_fine);
                     self.scene.bind_scene(
                         &self.gpu.device,
                         &self.gpu.queue,
-                        self.backend.active_solver(self.nested_view_fine),
+                        active,
                         self.backend.active_mesh(&self.voxel, self.nested_view_fine),
                     );
+                    if self.passive_scalar.enabled {
+                        self.scene.rebind_scalar(&self.gpu.device, active);
+                    }
                     self.error_banner = None;
                     return;
                 }
@@ -1898,18 +3319,26 @@ impl RenderState {
                 turbulence: self.turbulence_mode,
                 precision: self.precision,
                 area_mode: self.area_mode,
+                fluid: self.fluid.clone(),
+                porous_zones: self.porous_zones.clone(),
+                duct_bc: self.duct_bc.clone(),
+                passive_scalar: self.passive_scalar,
                 ..Default::default()
             };
             match Lbm3dSolver::new(self.gpu.clone(), cfg, &voxel.sdf) {
                 Ok(new_solver) => {
                     self.backend = TunnelBackend::Single(Box::new(new_solver));
                     self.voxel = voxel;
+                    let active = self.backend.active_solver(self.nested_view_fine);
                     self.scene.bind_scene(
                         &self.gpu.device,
                         &self.gpu.queue,
-                        self.backend.active_solver(self.nested_view_fine),
+                        active,
                         &self.voxel.transformed_mesh,
                     );
+                    if self.passive_scalar.enabled {
+                        self.scene.rebind_scalar(&self.gpu.device, active);
+                    }
                     self.error_banner = None;
                 }
                 Err(e) => {
@@ -1928,6 +3357,10 @@ impl RenderState {
                     Some(fmt1(self.lang.tr(TextKey::ErrSolverReset), &e.to_string()));
                 return;
             }
+            solver.set_fluid(self.fluid.clone());
+            solver.set_porous_zones(self.porous_zones.clone());
+            solver.set_duct_bc(self.duct_bc.clone(), Some(&voxel.sdf));
+            let _ = solver.set_passive_scalar_config(self.passive_scalar);
             self.voxel = voxel;
             self.scene.bind_scene(
                 &self.gpu.device,
@@ -1935,6 +3368,9 @@ impl RenderState {
                 solver,
                 &self.voxel.transformed_mesh,
             );
+            if self.passive_scalar.enabled {
+                self.scene.rebind_scalar(&self.gpu.device, solver);
+            }
             self.error_banner = None;
         }
     }
@@ -2012,7 +3448,102 @@ impl RenderState {
         }
     }
 
+    pub(crate) fn apply_project(&mut self, proj: ProjectFile, source_name: &str) {
+        self.loaded_vector2d = None;
+        self.app_mode = AppMode::Tunnel3D;
+        self.is_custom_mesh = true;
+        self.scene_tree = proj.into_scene_tree();
+        self.selected_object_id = self.scene_tree.objects.first().map(|o| o.id);
+        if let Some(first) = self.scene_tree.objects.first() {
+            self.raw_mesh = first.source_mesh.clone();
+        }
+        self.sim_mode = proj.sim_mode;
+        self.grid_preset = proj.grid_preset;
+        self.u_phys = proj.u_phys;
+        self.aoa_deg = proj.aoa_deg;
+        self.ground_mode = proj.ground_mode;
+        self.turbulence_mode = proj.turbulence;
+        self.precision = proj.precision;
+        self.fluid = proj.fluid;
+        self.fluid_preset = self.fluid.preset;
+        self.fluid_temp_c = self.fluid.temperature_k - 273.15;
+        self.fan_ports = proj.ports;
+        self.use_custom_fan_array = !self.fan_ports.is_empty();
+        self.selected_fan_idx = 0;
+        self.duct_bc = proj.duct_bc;
+        self.porous_zones = proj.porous_zones;
+        self.selected_porous_idx = 0;
+        self.passive_scalar = proj.passive_scalar;
+        if let Some(pp) = proj.point_probe {
+            self.point_probe_enabled = true;
+            self.point_probe = pp;
+        } else {
+            self.point_probe_enabled = false;
+        }
+        if let Some(lr) = proj.line_rake {
+            self.line_rake_enabled = true;
+            self.line_rake = lr;
+        } else {
+            self.line_rake_enabled = false;
+        }
+        self.flux_planes = proj.flux_planes;
+        self.scene_opts.clip_box = proj.clip_box;
+        self.camera = proj.camera;
+        self.nested_enabled = false;
+        self.error_banner = None;
+        self.status_banner = Some(fmt1(
+            self.lang.tr(TextKey::StatusLoadedProject),
+            source_name,
+        ));
+        self.rebuild_3d_geometry(true);
+    }
+
     pub(crate) fn load_mesh_from_bytes(&mut self, name: &str, bytes: &[u8]) {
+        let lower = name.to_ascii_lowercase();
+        let append = std::mem::take(&mut self.append_next_mesh);
+
+        if lower.ends_with(".galecfd") {
+            match std::str::from_utf8(bytes)
+                .map_err(|e| e.to_string())
+                .and_then(ProjectFile::from_json)
+            {
+                Ok(proj) => self.apply_project(proj, name),
+                Err(e) => {
+                    self.error_banner = Some(fmt2(self.lang.tr(TextKey::ErrProjectLoad), name, &e));
+                }
+            }
+            return;
+        }
+
+        if lower.ends_with(".3mf") {
+            match load_3mf_bytes(bytes, name) {
+                Ok(parts) => {
+                    self.loaded_vector2d = None;
+                    self.app_mode = AppMode::Tunnel3D;
+                    self.is_custom_mesh = true;
+                    if !append {
+                        self.scene_tree.clear();
+                    }
+                    self.scene_tree.add_3mf_parts(parts);
+                    self.selected_object_id = self.scene_tree.objects.last().map(|o| o.id);
+                    if let Some(first) = self.scene_tree.objects.first() {
+                        self.raw_mesh = first.source_mesh.clone();
+                    }
+                    self.error_banner = None;
+                    self.status_banner = Some(fmt1(self.lang.tr(TextKey::StatusLoadedFile), name));
+                    self.rebuild_3d_geometry(true);
+                }
+                Err(e) => {
+                    self.error_banner = Some(fmt2(
+                        self.lang.tr(TextKey::ErrLoadFile),
+                        name,
+                        &e.to_string(),
+                    ));
+                }
+            }
+            return;
+        }
+
         if Self::is_vector2d_input(name, bytes) {
             match load_vector2d_bytes(bytes, name) {
                 Ok(vec2d) => {
@@ -2038,10 +3569,22 @@ impl RenderState {
                 self.loaded_vector2d = None;
                 self.app_mode = AppMode::Tunnel3D;
                 self.is_custom_mesh = true;
-                self.raw_mesh = mesh;
-                self.area_mode = AreaMode::Frontal;
-                self.ground_mode = GroundMode::FreeSlip;
-                self.backend.set_area_mode(AreaMode::Frontal);
+                if !append {
+                    self.scene_tree.clear();
+                    self.raw_mesh = mesh.clone();
+                    self.area_mode = AreaMode::Frontal;
+                    self.ground_mode = GroundMode::FreeSlip;
+                    self.backend.set_area_mode(AreaMode::Frontal);
+                }
+                let obj_name = mesh.name.clone();
+                let id = self.scene_tree.add_object(
+                    &obj_name,
+                    None,
+                    mesh,
+                    BodyRole::Solid,
+                    ObjectTransform::default(),
+                );
+                self.selected_object_id = Some(id);
                 self.error_banner = None;
                 self.status_banner = Some(fmt1(self.lang.tr(TextKey::StatusLoadedFile), name));
                 self.rebuild_3d_geometry(true);
@@ -2061,8 +3604,18 @@ impl RenderState {
         self.app_mode = AppMode::Tunnel3D;
         self.is_custom_mesh = false;
         self.fan_center_overridden = false;
+        self.use_custom_fan_array = false;
         self.preset = p;
         self.raw_mesh = p.build_mesh();
+        self.scene_tree.clear();
+        let obj_id = self.scene_tree.add_object(
+            &self.raw_mesh.name,
+            Some(preset_to_code(p).to_string()),
+            self.raw_mesh.clone(),
+            BodyRole::Solid,
+            ObjectTransform::default(),
+        );
+        self.selected_object_id = Some(obj_id);
         self.area_mode = if p.is_wing_planform() {
             AreaMode::Planform
         } else {
@@ -2518,6 +4071,9 @@ impl RenderState {
         self.last_frame = now;
         self.fps_ema = self.fps_ema * 0.9 + (1.0 / dt) * 0.1;
 
+        if let Some(res) = self.probe_eval.poll_eval(&self.gpu) {
+            self.probe_results = res;
+        }
         if let Some(sample) = self.backend.poll_force_sample() {
             if sample.bad_cells > 0 {
                 self.error_banner = Some(fmt1(
@@ -2552,6 +4108,7 @@ impl RenderState {
         let has_nested_backend = matches!(self.backend, TunnelBackend::Nested { .. });
         let cur_fan = self.current_fan_spec();
         let telem = self.backend.telemetry_solver();
+        let l_phys = telem.config().l_phys;
         let active_fan_ports = telem.config().internal_flow.ports.len();
         let step_count_3d = telem.step_count();
         let effective_re_3d = telem.config().effective_reynolds();
@@ -2632,9 +4189,73 @@ impl RenderState {
                 u_lb_2d: &mut self.u_lb_2d,
                 vis2d_mode: &mut self.vis2d_mode,
                 brush_radius: &mut self.brush_radius,
+                scene_tree: &mut self.scene_tree,
+                selected_object_id: &mut self.selected_object_id,
+                fluid_preset: &mut self.fluid_preset,
+                altitude_km: &mut self.altitude_km,
+                solar_activity: &mut self.solar_activity,
+                fluid_temp_c: &mut self.fluid_temp_c,
+                fluid: &mut self.fluid,
+                l_phys,
+                fan_ports: &mut self.fan_ports,
+                use_custom_fan_array: &mut self.use_custom_fan_array,
+                selected_fan_idx: &mut self.selected_fan_idx,
+                duct_bc: &mut self.duct_bc,
+                duct_mass_flow_val: &mut self.duct_mass_flow_val,
+                duct_inlet_p_val: &mut self.duct_inlet_p_val,
+                duct_outlet_p_val: &mut self.duct_outlet_p_val,
+                porous_zones: &mut self.porous_zones,
+                selected_porous_idx: &mut self.selected_porous_idx,
+                passive_scalar: &mut self.passive_scalar,
+                point_probe_enabled: &mut self.point_probe_enabled,
+                point_probe: &mut self.point_probe,
+                line_rake_enabled: &mut self.line_rake_enabled,
+                line_rake: &mut self.line_rake,
+                flux_planes: &mut self.flux_planes,
+                probe_results: &self.probe_results,
             };
             (viewport_rect, act) = draw_controls_and_viewport(ctx, &mut model);
         });
+
+        if act.fluid_changed {
+            self.backend.set_fluid(self.fluid.clone());
+        }
+        if act.duct_bc_changed {
+            self.backend
+                .set_duct_bc(self.duct_bc.clone(), Some(&self.voxel.sdf));
+        }
+        if act.porous_changed {
+            self.backend.set_porous_zones(self.porous_zones.clone());
+        }
+        if act.scalar_changed {
+            match self.backend.set_passive_scalar_config(self.passive_scalar) {
+                Ok(()) => {
+                    if self.passive_scalar.enabled {
+                        self.scene.rebind_scalar(
+                            &self.gpu.device,
+                            self.backend.active_solver(self.nested_view_fine),
+                        );
+                    }
+                }
+                Err(e) => {
+                    self.passive_scalar.enabled = false;
+                    self.error_banner = Some(e.to_string());
+                }
+            }
+        }
+        if act.scalar_reset_clicked {
+            self.backend.reset_passive_scalar();
+        }
+        if act.fan_ports_changed {
+            act.rebuild_3d = Some(true);
+        }
+        if let Some(rm_id) = act.remove_object_id {
+            self.scene_tree.remove(rm_id);
+            if self.selected_object_id == Some(rm_id) {
+                self.selected_object_id = self.scene_tree.objects.first().map(|o| o.id);
+            }
+            act.rebuild_3d = Some(true);
+        }
 
         if (self.u_phys - prev_u_phys).abs() > f32::EPSILON {
             self.backend.set_u_phys(self.u_phys);
@@ -2673,7 +4294,11 @@ impl RenderState {
         let selected_preset = act.selected_preset;
         let selected_grid = act.selected_grid;
         let open_file_clicked = act.open_file_clicked;
+        let add_body_clicked = act.add_body_clicked;
+        let save_project_clicked = act.save_project_clicked;
+        let load_project_clicked = act.load_project_clicked;
         let export_csv_clicked = act.export_csv_clicked;
+        let export_rake_csv_clicked = act.export_rake_csv_clicked;
         let save_png_clicked = act.save_png_clicked;
         #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
         let toggle_gif_clicked = act.toggle_gif_clicked;
@@ -2700,15 +4325,83 @@ impl RenderState {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if open_file_clicked {
+            if open_file_clicked || add_body_clicked {
+                self.append_next_mesh = add_body_clicked;
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter(
                         self.lang.tr(TextKey::FilterCadModels),
-                        &["stl", "obj", "dxf", "svg", "STL", "OBJ", "DXF", "SVG"],
+                        &[
+                            "stl", "obj", "3mf", "dxf", "svg", "STL", "OBJ", "3MF", "DXF", "SVG",
+                        ],
                     )
                     .pick_file()
                 {
                     self.load_mesh_from_path(&path);
+                } else {
+                    self.append_next_mesh = false;
+                }
+            }
+            if save_project_clicked {
+                let proj = ProjectFile::from_runtime(
+                    self.backend.telemetry_solver().config(),
+                    self.grid_preset,
+                    self.aoa_deg,
+                    &self.scene_tree,
+                    self.point_probe_enabled.then(|| self.point_probe.clone()),
+                    self.line_rake_enabled.then(|| self.line_rake.clone()),
+                    self.flux_planes.clone(),
+                    self.scene_opts.clip_box,
+                    &self.camera,
+                );
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("project.galecfd")
+                    .add_filter(self.lang.tr(TextKey::FilterProjectFiles), &["galecfd"])
+                    .save_file()
+                {
+                    match proj.save_file(&path) {
+                        Ok(()) => {
+                            self.status_banner = Some(fmt1(
+                                self.lang.tr(TextKey::StatusSavedProject),
+                                &path.display().to_string(),
+                            ));
+                        }
+                        Err(e) => {
+                            self.error_banner =
+                                Some(fmt1(self.lang.tr(TextKey::ErrProjectSave), &e));
+                        }
+                    }
+                }
+            }
+            if load_project_clicked {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter(self.lang.tr(TextKey::FilterProjectFiles), &["galecfd"])
+                    .pick_file()
+                {
+                    self.load_mesh_from_path(&path);
+                }
+            }
+            if export_rake_csv_clicked {
+                if let Some(rake) = &self.probe_results.rake {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("galecfd_line_rake.csv")
+                        .add_filter("CSV", &["csv"])
+                        .save_file()
+                    {
+                        match std::fs::write(&path, rake.to_csv()) {
+                            Ok(()) => {
+                                self.status_banner = Some(fmt1(
+                                    self.lang.tr(TextKey::StatusExportedFile),
+                                    &path.display().to_string(),
+                                ));
+                            }
+                            Err(e) => {
+                                self.error_banner = Some(fmt1(
+                                    self.lang.tr(TextKey::ErrCsvExportFailed),
+                                    &e.to_string(),
+                                ));
+                            }
+                        }
+                    }
                 }
             }
             if export_csv_clicked {
@@ -2798,8 +4491,32 @@ impl RenderState {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            if open_file_clicked {
+            if open_file_clicked || load_project_clicked {
+                self.append_next_mesh = false;
                 crate::wasm::trigger_file_input();
+            }
+            if add_body_clicked {
+                self.append_next_mesh = true;
+                crate::wasm::trigger_file_input();
+            }
+            if save_project_clicked {
+                let proj = ProjectFile::from_runtime(
+                    self.backend.telemetry_solver().config(),
+                    self.grid_preset,
+                    self.aoa_deg,
+                    &self.scene_tree,
+                    self.point_probe_enabled.then(|| self.point_probe.clone()),
+                    self.line_rake_enabled.then(|| self.line_rake.clone()),
+                    self.flux_planes.clone(),
+                    self.scene_opts.clip_box,
+                    &self.camera,
+                );
+                crate::wasm::download_project_json("project.galecfd", &proj.to_json());
+            }
+            if export_rake_csv_clicked {
+                if let Some(rake) = &self.probe_results.rake {
+                    crate::wasm::download_rake_csv(&rake.to_csv());
+                }
             }
             if export_csv_clicked {
                 crate::wasm::download_csv(&self.format_csv());
@@ -2996,6 +4713,19 @@ impl RenderState {
         if !self.paused && self.app_mode == AppMode::Tunnel3D && sample_this_frame {
             self.backend.schedule_force_readback();
         }
+        if !self.paused
+            && self.app_mode == AppMode::Tunnel3D
+            && self.frame_counter.is_multiple_of(8)
+            && (self.point_probe_enabled || self.line_rake_enabled || !self.flux_planes.is_empty())
+        {
+            let req = ProbeEvalRequest {
+                point: self.point_probe_enabled.then(|| self.point_probe.clone()),
+                rake: self.line_rake_enabled.then(|| self.line_rake.clone()),
+                flux_planes: self.flux_planes.clone(),
+            };
+            self.probe_eval
+                .schedule_eval(self.backend.telemetry_solver(), &req);
+        }
         frame.present();
         self.window.request_redraw();
     }
@@ -3096,6 +4826,54 @@ impl RenderState {
             self.scene_opts.cutaway_at_z_slice = true;
         }
         self.scene_opts.slices.z_enabled = args.z_slice;
+        if let Some(alt) = args.altitude_km {
+            self.altitude_km = alt;
+        }
+        self.solar_activity = SolarActivity::from(args.solar_activity);
+        if let Some(raw_fluid) = &args.fluid {
+            if let Some(fp) = FluidPreset::from_code(raw_fluid) {
+                self.fluid_preset = fp;
+            }
+        }
+        self.fluid = FluidSpec::from_preset(
+            self.fluid_preset,
+            self.altitude_km,
+            self.solar_activity,
+            self.fluid_temp_c,
+        );
+        if let Some(rho) = args.density {
+            self.fluid.density_kg_m3 = rho;
+        }
+        if let Some(mdot) = args.mass_flow {
+            self.duct_mass_flow_val = mdot;
+            self.duct_bc.inlet = DuctInletMode::MassFlow {
+                mass_flow_kg_s: mdot,
+            };
+        }
+        if !args.flux_plane.is_empty() {
+            self.flux_planes = args
+                .flux_plane
+                .iter()
+                .map(|&xp| FluxPlaneSpec {
+                    name: format!("Plane x={xp:.2}"),
+                    center_norm: [xp, 0.5, 0.5],
+                    ..Default::default()
+                })
+                .collect();
+        }
+        match args.vis_mode {
+            Vis3dScalarCli::Velocity => {
+                self.scene_opts.slices.scalar_mode = SliceScalarMode::Velocity
+            }
+            Vis3dScalarCli::Cp => self.scene_opts.slices.scalar_mode = SliceScalarMode::PressureCp,
+            Vis3dScalarCli::Vorticity => {
+                self.scene_opts.slices.scalar_mode = SliceScalarMode::Vorticity
+            }
+            Vis3dScalarCli::Scalar => {
+                self.scene_opts.slices.scalar_mode = SliceScalarMode::PassiveScalar;
+                self.passive_scalar.enabled = true;
+            }
+        }
 
         if args.mode_2d || args.demo_2d {
             if let Some(re) = args.re {
@@ -3110,8 +4888,10 @@ impl RenderState {
         }
 
         if let Some(path) = args
-            .stl
+            .project
             .as_ref()
+            .or(args.threemf.as_ref())
+            .or(args.stl.as_ref())
             .or(args.obj.as_ref())
             .or(args.dxf.as_ref())
             .or(args.svg.as_ref())
@@ -3302,6 +5082,36 @@ mod tests {
             let mut u_lb_2d = 0.08_f32;
             let mut vis2d = Vis2dMode::Vorticity;
             let mut brush = 8.0_f32;
+            let mut scene_tree = SceneTree::default();
+            scene_tree.add_object(
+                "slotted_flap",
+                Some("slotted-flap".to_string()),
+                GeometryPreset::SlottedFlap.build_mesh(),
+                BodyRole::Solid,
+                ObjectTransform::default(),
+            );
+            let mut selected_obj_id = scene_tree.objects.first().map(|o| o.id);
+            let mut fluid_preset = FluidPreset::AirAtmosphere;
+            let mut altitude_km = 0.0_f64;
+            let mut solar_activity = SolarActivity::Nominal;
+            let mut fluid_temp_c = 20.0_f64;
+            let mut fluid = FluidSpec::default();
+            let mut fan_ports = vec![aero_core::FanPort::default_blower_5015()];
+            let mut use_custom_fan_array = false;
+            let mut selected_fan_idx = 0_usize;
+            let mut duct_bc = DuctBoundaryConfig::default();
+            let mut duct_mass_flow_val = 0.05_f64;
+            let mut duct_inlet_p_val = 50.0_f64;
+            let mut duct_outlet_p_val = 0.0_f64;
+            let mut porous_zones = vec![PorousZone::default()];
+            let mut selected_porous_idx = 0_usize;
+            let mut passive_scalar = PassiveScalarConfig::default();
+            let mut point_probe_enabled = false;
+            let mut point_probe = PointProbeSpec::default();
+            let mut line_rake_enabled = false;
+            let mut line_rake = LineRakeSpec::default();
+            let mut flux_planes = Vec::new();
+            let probe_results = ProbeEvalResults::default();
 
             let raw_input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -3369,6 +5179,30 @@ mod tests {
                     u_lb_2d: &mut u_lb_2d,
                     vis2d_mode: &mut vis2d,
                     brush_radius: &mut brush,
+                    scene_tree: &mut scene_tree,
+                    selected_object_id: &mut selected_obj_id,
+                    fluid_preset: &mut fluid_preset,
+                    altitude_km: &mut altitude_km,
+                    solar_activity: &mut solar_activity,
+                    fluid_temp_c: &mut fluid_temp_c,
+                    fluid: &mut fluid,
+                    l_phys: 0.25,
+                    fan_ports: &mut fan_ports,
+                    use_custom_fan_array: &mut use_custom_fan_array,
+                    selected_fan_idx: &mut selected_fan_idx,
+                    duct_bc: &mut duct_bc,
+                    duct_mass_flow_val: &mut duct_mass_flow_val,
+                    duct_inlet_p_val: &mut duct_inlet_p_val,
+                    duct_outlet_p_val: &mut duct_outlet_p_val,
+                    porous_zones: &mut porous_zones,
+                    selected_porous_idx: &mut selected_porous_idx,
+                    passive_scalar: &mut passive_scalar,
+                    point_probe_enabled: &mut point_probe_enabled,
+                    point_probe: &mut point_probe,
+                    line_rake_enabled: &mut line_rake_enabled,
+                    line_rake: &mut line_rake,
+                    flux_planes: &mut flux_planes,
+                    probe_results: &probe_results,
                 };
                 let (_vp, _act) = draw_controls_and_viewport(ctx, &mut model);
             });

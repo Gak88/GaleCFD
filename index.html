@@ -160,8 +160,8 @@
       <option value="sphere">Sphere</option>
       <option value="cube">Cube (Sharp Edges)</option>
     </select>
-    <label id="stl-upload-label" for="stl-upload">Load STL/OBJ/DXF/SVG</label>
-    <input id="stl-upload" type="file" accept=".stl,.obj,.dxf,.svg,.STL,.OBJ,.DXF,.SVG" />
+    <label id="stl-upload-label" for="stl-upload">Load STL/OBJ/3MF/DXF/SVG</label>
+    <input id="stl-upload" type="file" accept=".stl,.obj,.3mf,.dxf,.svg,.galecfd,.STL,.OBJ,.3MF,.DXF,.SVG,.GALECFD" />
   </div>
 
   <div id="loading-overlay">
@@ -221,7 +221,7 @@
     const WEB_I18N = {
       en: {
         presets: 'Presets:',
-        loadCad: 'Load STL/OBJ/DXF/SVG',
+        loadCad: 'Load STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Loading GaleCFD WebGPU…',
         loadingSub: 'Initializing WebAssembly & GPU wind tunnel',
         title: 'WebGPU Adapter Unavailable',
@@ -238,7 +238,7 @@
       },
       'zh-CN': {
         presets: '预设模型:',
-        loadCad: '加载 STL/OBJ/DXF/SVG',
+        loadCad: '加载 STL/OBJ/3MF/DXF/SVG',
         loadingTitle: '正在加载 GaleCFD WebGPU…',
         loadingSub: '正在初始化 WebAssembly 与 GPU 虚拟风洞',
         title: 'WebGPU 适配器不可用',
@@ -255,7 +255,7 @@
       },
       'zh-TW': {
         presets: '預設模型:',
-        loadCad: '載入 STL/OBJ/DXF/SVG',
+        loadCad: '載入 STL/OBJ/3MF/DXF/SVG',
         loadingTitle: '正在載入 GaleCFD WebGPU…',
         loadingSub: '正在初始化 WebAssembly 與 GPU 虛擬風洞',
         title: 'WebGPU 介面卡無法使用',
@@ -272,7 +272,7 @@
       },
       es: {
         presets: 'Preajustes:',
-        loadCad: 'Cargar STL/OBJ/DXF/SVG',
+        loadCad: 'Cargar STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Cargando GaleCFD WebGPU…',
         loadingSub: 'Inicializando WebAssembly y túnel de viento GPU',
         title: 'Adaptador WebGPU no disponible',
@@ -289,7 +289,7 @@
       },
       ru: {
         presets: 'Пресеты:',
-        loadCad: 'Загрузить STL/OBJ/DXF/SVG',
+        loadCad: 'Загрузить STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Загрузка GaleCFD WebGPU…',
         loadingSub: 'Инициализация WebAssembly и GPU-аэротрубы',
         title: 'Адаптер WebGPU недоступен',
@@ -306,7 +306,7 @@
       },
       fr: {
         presets: 'Préréglages :',
-        loadCad: 'Charger STL/OBJ/DXF/SVG',
+        loadCad: 'Charger STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Chargement de GaleCFD WebGPU…',
         loadingSub: 'Initialisation de WebAssembly et de la soufflerie GPU',
         title: 'Adaptateur WebGPU indisponible',
@@ -323,7 +323,7 @@
       },
       de: {
         presets: 'Vorlagen:',
-        loadCad: 'STL/OBJ/DXF/SVG laden',
+        loadCad: 'STL/OBJ/3MF/DXF/SVG laden',
         loadingTitle: 'GaleCFD WebGPU wird geladen…',
         loadingSub: 'WebAssembly & GPU-Windkanal werden initialisiert',
         title: 'WebGPU-Adapter nicht verfügbar',
@@ -340,7 +340,7 @@
       },
       pt: {
         presets: 'Predefinições:',
-        loadCad: 'Carregar STL/OBJ/DXF/SVG',
+        loadCad: 'Carregar STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Carregando GaleCFD WebGPU…',
         loadingSub: 'Inicializando WebAssembly e túnel de vento GPU',
         title: 'Adaptador WebGPU indisponível',
@@ -357,7 +357,7 @@
       },
       ja: {
         presets: 'プリセット:',
-        loadCad: 'STL/OBJ/DXF/SVG 読込',
+        loadCad: 'STL/OBJ/3MF/DXF/SVG 読込',
         loadingTitle: 'GaleCFD WebGPU を読み込み中…',
         loadingSub: 'WebAssembly と GPU 風洞を初期化しています',
         title: 'WebGPU アダプターを利用できません',
@@ -374,7 +374,7 @@
       },
       ko: {
         presets: '프리셋:',
-        loadCad: 'STL/OBJ/DXF/SVG 열기',
+        loadCad: 'STL/OBJ/3MF/DXF/SVG 열기',
         loadingTitle: 'GaleCFD WebGPU 로딩 중…',
         loadingSub: 'WebAssembly 및 GPU 가상 풍동을 초기화하는 중입니다',
         title: 'WebGPU 어댑터를 사용할 수 없음',
@@ -391,7 +391,7 @@
       },
       it: {
         presets: 'Preset:',
-        loadCad: 'Carica STL/OBJ/DXF/SVG',
+        loadCad: 'Carica STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Caricamento di GaleCFD WebGPU…',
         loadingSub: 'Inizializzazione WebAssembly e galleria del vento GPU',
         title: 'Adattatore WebGPU non disponibile',
@@ -408,7 +408,7 @@
       },
       tr: {
         presets: 'Modeller:',
-        loadCad: 'STL/OBJ/DXF/SVG Yükle',
+        loadCad: 'STL/OBJ/3MF/DXF/SVG Yükle',
         loadingTitle: 'GaleCFD WebGPU Yükleniyor…',
         loadingSub: 'WebAssembly ve GPU rüzgar tüneli başlatılıyor',
         title: 'WebGPU Bağdaştırıcısı Kullanılamıyor',
@@ -425,7 +425,7 @@
       },
       pl: {
         presets: 'Presety:',
-        loadCad: 'Wczytaj STL/OBJ/DXF/SVG',
+        loadCad: 'Wczytaj STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Ładowanie GaleCFD WebGPU…',
         loadingSub: 'Inicjalizacja WebAssembly i tunelu GPU',
         title: 'Adapter WebGPU niedostępny',
@@ -442,7 +442,7 @@
       },
       nl: {
         presets: 'Presets:',
-        loadCad: 'STL/OBJ/DXF/SVG laden',
+        loadCad: 'STL/OBJ/3MF/DXF/SVG laden',
         loadingTitle: 'GaleCFD WebGPU wordt geladen…',
         loadingSub: 'WebAssembly & GPU-windtunnel initialiseren',
         title: 'WebGPU-adapter niet beschikbaar',
@@ -459,7 +459,7 @@
       },
       id: {
         presets: 'Preset:',
-        loadCad: 'Muat STL/OBJ/DXF/SVG',
+        loadCad: 'Muat STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Memuat GaleCFD WebGPU…',
         loadingSub: 'Menginisialisasi WebAssembly & terowongan angin GPU',
         title: 'Adaptor WebGPU Tidak Tersedia',
@@ -476,7 +476,7 @@
       },
       vi: {
         presets: 'Mẫu dựng sẵn:',
-        loadCad: 'Tải STL/OBJ/DXF/SVG',
+        loadCad: 'Tải STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Đang tải GaleCFD WebGPU…',
         loadingSub: 'Đang khởi tạo WebAssembly & hầm gió GPU',
         title: 'Không có bộ điều hợp WebGPU',
@@ -493,7 +493,7 @@
       },
       uk: {
         presets: 'Пресети:',
-        loadCad: 'Завантажити STL/OBJ/DXF/SVG',
+        loadCad: 'Завантажити STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Завантаження GaleCFD WebGPU…',
         loadingSub: 'Ініціалізація WebAssembly та GPU-аеротруби',
         title: 'Адаптер WebGPU недоступний',
@@ -510,7 +510,7 @@
       },
       cs: {
         presets: 'Předvolby:',
-        loadCad: 'Načíst STL/OBJ/DXF/SVG',
+        loadCad: 'Načíst STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Načítání GaleCFD WebGPU…',
         loadingSub: 'Inicializace WebAssembly a GPU aerotunelu',
         title: 'Adaptér WebGPU není dostupný',
@@ -527,7 +527,7 @@
       },
       sv: {
         presets: 'Förval:',
-        loadCad: 'Ladda STL/OBJ/DXF/SVG',
+        loadCad: 'Ladda STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Läser in GaleCFD WebGPU…',
         loadingSub: 'Initierar WebAssembly & GPU-vindtunnel',
         title: 'WebGPU-adapter ej tillgänglig',
@@ -544,7 +544,7 @@
       },
       ro: {
         presets: 'Presetări:',
-        loadCad: 'Încarcă STL/OBJ/DXF/SVG',
+        loadCad: 'Încarcă STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Se încarcă GaleCFD WebGPU…',
         loadingSub: 'Inițializare WebAssembly și tunel aerodinamic GPU',
         title: 'Adaptor WebGPU indisponibil',
@@ -561,7 +561,7 @@
       },
       el: {
         presets: 'Προεπιλογές:',
-        loadCad: 'Φόρτωση STL/OBJ/DXF/SVG',
+        loadCad: 'Φόρτωση STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Φόρτωση GaleCFD WebGPU…',
         loadingSub: 'Αρχικοποίηση WebAssembly & αεροσήραγγας GPU',
         title: 'Μη διαθέσιμος προσαρμογέας WebGPU',
@@ -578,7 +578,7 @@
       },
       hu: {
         presets: 'Előbeállítások:',
-        loadCad: 'STL/OBJ/DXF/SVG betöltése',
+        loadCad: 'STL/OBJ/3MF/DXF/SVG betöltése',
         loadingTitle: 'GaleCFD WebGPU betöltése…',
         loadingSub: 'WebAssembly és GPU-szélcsatorna inicializálása',
         title: 'WebGPU adapter nem érhető el',
@@ -595,7 +595,7 @@
       },
       fi: {
         presets: 'Esiasetukset:',
-        loadCad: 'Lataa STL/OBJ/DXF/SVG',
+        loadCad: 'Lataa STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Ladataan GaleCFD WebGPU…',
         loadingSub: 'Alustetaan WebAssembly- ja GPU-tuulitunneli',
         title: 'WebGPU-sovitinta ei ole saatavilla',
@@ -612,7 +612,7 @@
       },
       nb: {
         presets: 'Modeller:',
-        loadCad: 'Last STL/OBJ/DXF/SVG',
+        loadCad: 'Last STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Laster GaleCFD WebGPU…',
         loadingSub: 'Initialiserer WebAssembly og GPU-vindtunnel',
         title: 'WebGPU-adapter utilgjengelig',
@@ -629,7 +629,7 @@
       },
       da: {
         presets: 'Modeller:',
-        loadCad: 'Indlæs STL/OBJ/DXF/SVG',
+        loadCad: 'Indlæs STL/OBJ/3MF/DXF/SVG',
         loadingTitle: 'Indlæser GaleCFD WebGPU…',
         loadingSub: 'Initialiserer WebAssembly og GPU-vindtunnel',
         title: 'WebGPU-adapter ikke tilgængelig',
