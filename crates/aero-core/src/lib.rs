@@ -32,9 +32,10 @@ pub use lattice::{
 };
 pub use lbm2d::{Lbm2dConfig, Lbm2dSolver, Lbm2dStats};
 pub use lbm3d::{
-    AreaMode, CollisionModel, DomainWallMode, FanPort, FanPortRole, FlowAxis, ForceSample,
-    GridPreset, GroundMode, InternalFlowConfig, InternalFlowTelemetry, Lbm3dConfig, Lbm3dSolver,
-    Lbm3dStats, SimulationMode, StoragePrecision, TurbulenceModel, MAX_FAN_PORTS,
+    fluid_density_extrema, AreaMode, CollisionModel, DomainWallMode, FanPort, FanPortRole,
+    FlowAxis, ForceSample, GridPreset, GroundMode, InternalFlowConfig, InternalFlowTelemetry,
+    Lbm3dConfig, Lbm3dSolver, Lbm3dStats, SimulationMode, StoragePrecision, TurbulenceModel,
+    MAX_FAN_PORTS,
 };
 pub use nested::{NestedGridSolver, NestedLevelSpec};
 pub use porous::{

@@ -3848,7 +3848,7 @@ impl Lbm3dSolver {
         Ok((sample, telem))
     }
 
-    fn raw_to_force_sample(&self, step: u64, raw: TotalReduceRaw) -> ForceSample {
+    fn raw_to_force_sample(&mut self, step: u64, raw: TotalReduceRaw) -> ForceSample {
         let fx_lb = f64::from(raw.fx);
         let fy_lb = f64::from(raw.fy);
         let fz_lb = f64::from(raw.fz);
@@ -3873,6 +3873,18 @@ impl Lbm3dSolver {
         } else {
             0.0
         };
+
+        if self.config.fluid.is_liquid
+            && !self.warned_liquid_compressibility
+            && mass_drift_pct > 5.0
+        {
+            log::warn!(
+                "Liquid fluid `{}` domain mass drift {:.2}% exceeds +/-5% weakly-compressible LBM density bound; reduce u_lb/dP — cavitation and liquid compressibility are not modeled.",
+                self.config.fluid.name,
+                mass_drift_pct
+            );
+            self.warned_liquid_compressibility = true;
+        }
 
         ForceSample {
             step,
@@ -4064,6 +4076,12 @@ impl Lbm3dSolver {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_fluid_density_extrema(&self, sdf: &[f32]) -> Result<Option<(f32, f32)>, GpuError> {
+        let data = self.read_macro_field()?;
+        Ok(fluid_density_extrema(&data, sdf))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_stats(&self, sdf: &[f32]) -> Result<Lbm3dStats, GpuError> {
         let data = self.read_macro_field()?;
         if sdf.len() != data.len() {
@@ -4109,6 +4127,29 @@ impl Lbm3dSolver {
     #[must_use]
     pub fn num_partials(&self) -> u32 {
         self.num_partials
+    }
+}
+
+/// Compute `(min_rho_lb, max_rho_lb)` across all valid fluid cells (`sdf[i] >= 0.0`)
+/// from a downloaded macroscopic field `[ux, uy, uz, rho]`.
+#[must_use]
+pub fn fluid_density_extrema(macro_field: &[[f32; 4]], sdf: &[f32]) -> Option<(f32, f32)> {
+    if macro_field.len() != sdf.len() {
+        return None;
+    }
+    let mut min_rho = f32::INFINITY;
+    let mut max_rho = f32::NEG_INFINITY;
+    for (cell, &d) in macro_field.iter().zip(sdf.iter()) {
+        let rho = cell[3];
+        if d >= 0.0 && rho.is_finite() && rho > 0.0 {
+            min_rho = min_rho.min(rho);
+            max_rho = max_rho.max(rho);
+        }
+    }
+    if min_rho.is_finite() && max_rho.is_finite() {
+        Some((min_rho, max_rho))
+    } else {
+        None
     }
 }
 
@@ -5532,5 +5573,23 @@ mod tests {
             cl.abs() < 0.02,
             "Expected symmetric NACA 0012 |Cl| < 0.02, got {cl:.4}"
         );
+    }
+
+    #[test]
+    fn fluid_density_extrema_ignores_solid_cells_and_finds_min_max() {
+        let field = [
+            [0.0, 0.0, 0.0, 0.40], // solid cell (sdf < 0) — ignored
+            [0.0, 0.0, 0.0, 0.96], // min valid fluid cell
+            [0.0, 0.0, 0.0, 1.00], // boundary fluid cell (sdf == 0)
+            [0.0, 0.0, 0.0, 1.29], // max valid fluid cell
+            [0.0, 0.0, 0.0, f32::NAN],
+            [0.0, 0.0, 0.0, 0.0],
+        ];
+        let sdf = [-0.5, 1.0, 0.0, 0.25, 0.5, 0.5];
+        let extrema = fluid_density_extrema(&field, &sdf).expect("valid fluid cells");
+        assert!((extrema.0 - 0.96).abs() < 1e-6);
+        assert!((extrema.1 - 1.29).abs() < 1e-6);
+        assert!(fluid_density_extrema(&field[..2], &sdf).is_none());
+        assert!(fluid_density_extrema(&[[0.0, 0.0, 0.0, 1.0]], &[-1.0]).is_none());
     }
 }

@@ -979,6 +979,8 @@ fn collect_physics_warnings(
     ma_eff: f64,
     external_blockage_pct: Option<f64>,
     external_avg_cd: Option<f64>,
+    liquid_rho_extrema: Option<(f32, f32)>,
+    mass_drift_pct: f64,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
     let l_ref = f64::from(cfg.l_phys.max(1.0e-5));
@@ -1015,7 +1017,29 @@ fn collect_physics_warnings(
             }
         }
     }
+    if cfg.fluid.is_liquid {
+        let field_dev_pct = liquid_rho_extrema
+            .map(|(lo, hi)| (f64::from(lo) - 1.0).abs().max((f64::from(hi) - 1.0).abs()) * 100.0);
+        let max_dev_pct = field_dev_pct.map_or(mass_drift_pct, |d| d.max(mass_drift_pct));
+        if max_dev_pct > 5.0 {
+            let field_detail = liquid_rho_extrema.map_or_else(String::new, |(lo, hi)| {
+                format!("rho_lb in [{lo:.4}, {hi:.4}], ")
+            });
+            warnings.push(format!(
+                "Liquid fluid \"{}\" exceeds +/-5% weakly-compressible LBM density bound ({field_detail}mass_drift={mass_drift_pct:.2}%, max_dev={max_dev_pct:.2}%); reduce u_lb/dP — cavitation and liquid compressibility are not modeled.",
+                cfg.fluid.name
+            ));
+        }
+    }
     warnings
+}
+
+fn merge_rho_extrema(a: Option<(f32, f32)>, b: Option<(f32, f32)>) -> Option<(f32, f32)> {
+    match (a, b) {
+        (Some((la, ha)), Some((lb, hb))) => Some((la.min(lb), ha.max(hb))),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
 }
 
 fn emit_physics_warnings(
@@ -1023,10 +1047,18 @@ fn emit_physics_warnings(
     last_sample: &ForceSample,
     external_blockage_pct: Option<f64>,
     external_avg_cd: Option<f64>,
+    liquid_rho_extrema: Option<(f32, f32)>,
 ) {
     let ma = f64::from(cfg.u_phys) / cfg.fluid.speed_of_sound_ms.max(1.0e-6);
     let ma_eff = ma.max(last_sample.mach);
-    for w in collect_physics_warnings(cfg, ma_eff, external_blockage_pct, external_avg_cd) {
+    for w in collect_physics_warnings(
+        cfg,
+        ma_eff,
+        external_blockage_pct,
+        external_avg_cd,
+        liquid_rho_extrema,
+        last_sample.mass_drift_pct,
+    ) {
         eprintln!("PHYSICS_WARNING: {w}");
     }
 }
@@ -1754,7 +1786,12 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             println!("Saved internal telemetry CSV to {}", csv_path.display());
         }
         report_cli_fluid_and_probes(&gpu, &solver, &last_sample, &flux_planes)?;
-        emit_physics_warnings(solver.config(), &last_sample, None, None);
+        let liquid_extrema = if solver.config().fluid.is_liquid {
+            solver.read_fluid_density_extrema(&voxel.sdf).ok().flatten()
+        } else {
+            None
+        };
+        emit_physics_warnings(solver.config(), &last_sample, None, None, liquid_extrema);
         if let Some(path) = &args.screenshot {
             render_headless_screenshot(
                 args,
@@ -1781,13 +1818,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
     };
     let mut samples = Vec::new();
     let t0 = Instant::now();
-    let (vram_bytes, mlups, render_data, final_sample, final_cfg): (
-        u64,
-        f64,
-        Result<()>,
-        ForceSample,
-        Lbm3dConfig,
-    ) = if use_nested {
+    let (vram_bytes, mlups, render_data, final_sample, final_cfg, liquid_extrema) = if use_nested {
         let (spec, fine_voxel) =
             crate::ui::build_auto_nested_patch(&voxel, ground_mode, false, 16_000_000);
         let sim_cfg = Lbm3dConfig {
@@ -1859,6 +1890,21 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             0.0
         };
         let last_nested = samples.last().copied().unwrap_or_default();
+        let liquid_extrema = if nested.finest().config().fluid.is_liquid {
+            let coarse_extrema = nested
+                .coarsest()
+                .read_fluid_density_extrema(&voxel.sdf)
+                .ok()
+                .flatten();
+            let fine_extrema = nested
+                .finest()
+                .read_fluid_density_extrema(&fine_voxel.sdf)
+                .ok()
+                .flatten();
+            merge_rho_extrema(coarse_extrema, fine_extrema)
+        } else {
+            None
+        };
         report_cli_fluid_and_probes(&gpu, nested.finest(), &last_nested, &flux_planes)?;
         let render_res = if let Some(path) = &args.screenshot {
             render_headless_screenshot(
@@ -1879,6 +1925,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             render_res,
             last_nested,
             nested.finest().config().clone(),
+            liquid_extrema,
         )
     } else {
         let sim_cfg = Lbm3dConfig {
@@ -1942,6 +1989,11 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             0.0
         };
         let last_single = samples.last().copied().unwrap_or_default();
+        let liquid_extrema = if solver.config().fluid.is_liquid {
+            solver.read_fluid_density_extrema(&voxel.sdf).ok().flatten()
+        } else {
+            None
+        };
         report_cli_fluid_and_probes(&gpu, &solver, &last_single, &flux_planes)?;
         let render_res = if let Some(path) = &args.screenshot {
             render_headless_screenshot(
@@ -1962,6 +2014,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             render_res,
             last_single,
             solver.config().clone(),
+            liquid_extrema,
         )
     };
 
@@ -2011,6 +2064,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         &final_sample,
         Some(voxel.blockage_ratio * 100.0),
         Some(avg_cd),
+        liquid_extrema,
     );
 
     if let Some(csv_path) = &args.csv {
@@ -2455,29 +2509,83 @@ mod tests {
     #[test]
     fn cli_physics_warnings_trigger_for_mach_kn_blockage_and_f16() {
         let base = Lbm3dConfig::default();
-        assert!(collect_physics_warnings(&base, 0.044, Some(2.0), Some(0.45)).is_empty());
+        assert!(
+            collect_physics_warnings(&base, 0.044, Some(2.0), Some(0.45), None, 0.0).is_empty()
+        );
 
-        let high_ma = collect_physics_warnings(&base, 0.35, Some(2.0), Some(0.45));
+        let high_ma = collect_physics_warnings(&base, 0.35, Some(2.0), Some(0.45), None, 0.0);
         assert!(high_ma.iter().any(|w| w.contains("Mach")));
 
         let rarefied = Lbm3dConfig {
             fluid: FluidSpec::from_atmosphere(200.0, SolarActivity::Nominal),
             ..Default::default()
         };
-        let rare_w = collect_physics_warnings(&rarefied, 0.05, Some(2.0), Some(0.45));
+        let rare_w = collect_physics_warnings(&rarefied, 0.05, Some(2.0), Some(0.45), None, 0.0);
         assert!(rare_w
             .iter()
             .any(|w| w.contains("Continuum") && w.contains("Kn=")));
 
-        let blocked = collect_physics_warnings(&base, 0.044, Some(11.5), Some(0.45));
+        let blocked = collect_physics_warnings(&base, 0.044, Some(11.5), Some(0.45), None, 0.0);
         assert!(blocked.iter().any(|w| w.contains("blockage")));
 
         let f16_cfg = Lbm3dConfig {
             precision: StoragePrecision::F16,
             ..Default::default()
         };
-        let f16_low_cd = collect_physics_warnings(&f16_cfg, 0.044, Some(2.0), Some(0.015));
+        let f16_low_cd =
+            collect_physics_warnings(&f16_cfg, 0.044, Some(2.0), Some(0.015), None, 0.0);
         assert!(f16_low_cd.iter().any(|w| w.contains("F16")));
+
+        let gas_high_drift =
+            collect_physics_warnings(&base, 0.044, Some(2.0), Some(0.45), None, 10.0);
+        assert!(
+            !gas_high_drift.iter().any(|w| w.contains("Liquid fluid")),
+            "air should not emit liquid compressibility warnings: {gas_high_drift:?}"
+        );
+
+        let water_cfg = Lbm3dConfig {
+            fluid: FluidSpec::from_preset(FluidPreset::Water, 0.0, SolarActivity::Nominal, 20.0),
+            ..Default::default()
+        };
+        let water_ok = collect_physics_warnings(
+            &water_cfg,
+            0.0013,
+            Some(2.0),
+            Some(0.45),
+            Some((0.99, 1.01)),
+            0.02,
+        );
+        assert!(water_ok.is_empty(), "expected no warnings: {water_ok:?}");
+
+        let water_massflow_dev = collect_physics_warnings(
+            &water_cfg,
+            0.0013,
+            Some(2.0),
+            Some(0.45),
+            Some((0.995, 1.292)),
+            14.69,
+        );
+        assert!(
+            water_massflow_dev
+                .iter()
+                .any(|w| w.contains("Liquid fluid") && w.contains("14.69%")),
+            "expected liquid excursion warning: {water_massflow_dev:?}"
+        );
+
+        let water_sym_field = collect_physics_warnings(
+            &water_cfg,
+            0.0013,
+            Some(2.0),
+            Some(0.45),
+            Some((0.92, 1.08)),
+            0.0,
+        );
+        assert!(
+            water_sym_field
+                .iter()
+                .any(|w| w.contains("Liquid fluid") && w.contains("rho_lb in")),
+            "symmetric liquid excursion should still warn even with 0% net drift: {water_sym_field:?}"
+        );
     }
 
     #[test]
