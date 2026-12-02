@@ -5,12 +5,15 @@
 use crate::fans::{
     cfm_to_lpm, cfm_to_m3h, cfm_to_m3s, find_fan_preset, m3s_to_cfm, pa_to_mmh2o, FanShape, FanSpec,
 };
+use crate::fluid::FluidSpec;
 use crate::gpu::{GpuContext, GpuError};
-use crate::lattice::{
-    d3q19_feq, physical_to_lattice_viscosity, reynolds_number, AIR_DENSITY_KG_M3,
-    AIR_KINEMATIC_VISCOSITY_M2_S, D3Q19_E, D3Q19_OPP, D3Q19_W,
-};
+use crate::lattice::{d3q19_feq, physical_to_lattice_viscosity, D3Q19_E, D3Q19_OPP, D3Q19_W};
 use crate::lbm3d_packed::PackedF16Backend;
+use crate::porous::{
+    DuctBoundaryConfig, DuctInletMode, DuctOutletMode, MultiZoneUniform, PorousShape, PorousZone,
+    PorousZoneGpu, MAX_POROUS_ZONES,
+};
+use crate::scalar::{PassiveScalarConfig, PassiveScalarState};
 use bytemuck::{Pod, Zeroable};
 use std::sync::mpsc;
 use web_time::Instant;
@@ -226,9 +229,20 @@ pub enum DomainWallMode {
     AmbientOutlet,
 }
 
+/// Role of an internal flow port (`Intake` supplies air into enclosure; `Exhaust` extracts it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FanPortRole {
+    #[default]
+    Intake,
+    Exhaust,
+}
+
 /// Single fan or radial-blower port inside or attached to an enclosure/duct.
 #[derive(Clone, Debug)]
 pub struct FanPort {
+    pub name: String,
+    pub enabled: bool,
+    pub role: FanPortRole,
     pub fan: FanSpec,
     /// Normalized domain position `[0.0..=1.0]^3`.
     pub center_norm: [f32; 3],
@@ -255,6 +269,9 @@ impl FanPort {
         };
         let u_lb = fan.recommended_u_lb(pwm);
         Self {
+            name: fan.name.clone(),
+            enabled: true,
+            role: FanPortRole::Intake,
             fan,
             center_norm,
             axis,
@@ -319,6 +336,7 @@ pub struct InternalFlowTelemetry {
     pub flow_cfm: f64,
     pub flow_m3h: f64,
     pub flow_lpm: f64,
+    pub mass_flow_kg_s: f64,
     pub flow_pct_qmax: f64,
     pub delta_p_pa: f64,
     pub delta_p_mmh2o: f64,
@@ -362,6 +380,10 @@ pub struct Lbm3dConfig {
     pub area_mode: AreaMode,
     pub simulation_mode: SimulationMode,
     pub internal_flow: InternalFlowConfig,
+    pub fluid: FluidSpec,
+    pub porous_zones: Vec<PorousZone>,
+    pub duct_bc: DuctBoundaryConfig,
+    pub passive_scalar: PassiveScalarConfig,
 }
 
 impl Default for Lbm3dConfig {
@@ -395,6 +417,10 @@ impl Default for Lbm3dConfig {
             area_mode: AreaMode::Frontal,
             simulation_mode: SimulationMode::ExternalTunnel,
             internal_flow: InternalFlowConfig::default(),
+            fluid: FluidSpec::default(),
+            porous_zones: Vec::new(),
+            duct_bc: DuctBoundaryConfig::default(),
+            passive_scalar: PassiveScalarConfig::default(),
         }
     }
 }
@@ -402,17 +428,18 @@ impl Default for Lbm3dConfig {
 impl Lbm3dConfig {
     #[must_use]
     pub fn effective_reynolds(&self) -> f64 {
+        let nu = self.fluid.kinematic_viscosity_m2_s();
         if let Some(re) = self.re_override {
             f64::from(re.max(1.0))
         } else if self.simulation_mode == SimulationMode::InternalFlow {
-            if let Some(dx_m) = self.internal_flow.dx_phys_override {
-                let l_eff = dx_m.max(1.0e-6) * f64::from(self.char_length_lb.max(2.0));
-                return (f64::from(self.u_phys.max(0.05)) * l_eff / AIR_KINEMATIC_VISCOSITY_M2_S)
-                    .max(1.0);
-            }
-            reynolds_number(f64::from(self.u_phys), f64::from(self.l_phys)).max(1.0)
+            let l_eff = if let Some(dx_m) = self.internal_flow.dx_phys_override {
+                dx_m.max(1.0e-6) * f64::from(self.char_length_lb.max(2.0))
+            } else {
+                f64::from(self.l_phys.max(1.0e-4))
+            };
+            (f64::from(self.u_phys.max(0.05)) * l_eff / nu).max(1.0)
         } else {
-            reynolds_number(f64::from(self.u_phys), f64::from(self.l_phys)).max(1.0)
+            (f64::from(self.u_phys) * f64::from(self.l_phys) / nu).max(1.0)
         }
     }
 
@@ -469,7 +496,7 @@ impl Lbm3dConfig {
             f64::from(self.l_phys.max(1e-4)) / f64::from(self.char_length_lb.max(1.0))
         };
         let dt = dx * (f64::from(self.u_lb) / f64::from(self.u_phys.max(0.05)));
-        let force_scale_n = AIR_DENSITY_KG_M3 * dx.powi(4) / (dt * dt);
+        let force_scale_n = self.fluid.density_kg_m3 * dx.powi(4) / (dt * dt);
         (dx, dt, force_scale_n)
     }
 }
@@ -606,6 +633,7 @@ pub struct ForceSample {
     pub cs_side: f64,
     pub l_over_d: f64,
     pub reynolds: f64,
+    pub mach: f64,
     pub mass_drift_pct: f64,
     pub bad_cells: u32,
 }
@@ -632,6 +660,7 @@ struct AaGpuState {
     dummy_vel_buffers: [wgpu::Buffer; 2],
     uniform_buffer: wgpu::Buffer,
     fan_ports_buffer: wgpu::Buffer,
+    zones_buffer: wgpu::Buffer,
     even_pipeline: wgpu::ComputePipeline,
     odd_pipeline: wgpu::ComputePipeline,
     macro_stats_pipeline: wgpu::ComputePipeline,
@@ -667,9 +696,13 @@ pub struct Lbm3dSolver {
     fan_ramp_len: u32,
     fan_next_pq_step: u64,
     last_internal_telemetry: Option<InternalFlowTelemetry>,
+    inlet_open_cells: u32,
+    zones_uniform: MultiZoneUniform,
 
     sdf_buffer: wgpu::Buffer,
     macro_buffer: wgpu::Buffer,
+    dummy_scalar_buffer: wgpu::Buffer,
+    passive_scalar: Option<PassiveScalarState>,
     partial_reduce_buffer: wgpu::Buffer,
     total_reduce_buffer: wgpu::Buffer,
     force_staging: [wgpu::Buffer; 2],
@@ -723,17 +756,14 @@ impl Lbm3dSolver {
             ));
         }
 
+        let force_aa_features = config.simulation_mode == SimulationMode::InternalFlow
+            || !config.porous_zones.is_empty()
+            || config.duct_bc.inlet != DuctInletMode::DefaultVelocity
+            || config.duct_bc.outlet != DuctOutletMode::DefaultAmbient;
         let use_aa_f16 = config.precision == StoragePrecision::F16 && gpu.has_shader_f16;
-        let use_aa = config.precision == StoragePrecision::F32 || use_aa_f16;
+        let use_aa = config.precision == StoragePrecision::F32 || use_aa_f16 || force_aa_features;
 
-        let elem_bytes = if config.precision == StoragePrecision::F32 {
-            4usize
-        } else if use_aa_f16 {
-            2usize
-        } else {
-            // packed u32 fallback takes 10 * 4 bytes per cell per ping-pong buffer
-            4usize
-        };
+        let elem_bytes = if use_aa_f16 { 2usize } else { 4usize };
         let f_bytes = if use_aa {
             let a = (10_usize * n * elem_bytes) as u64;
             let b = (((9_usize * n).div_ceil(2) * 2) * elem_bytes) as u64;
@@ -824,14 +854,22 @@ impl Lbm3dSolver {
         let mut initial_mass = 0.0_f64;
         let mut macro_init = vec![[0.0_f32; 4]; n];
 
+        let inlet_open_cells = Self::count_inlet_open_cells(&config, sdf);
+        let zones_uniform = Self::build_multi_zone_uniform_from_parts(&config, inlet_open_cells);
+        let u_init_lb = if matches!(config.duct_bc.inlet, DuctInletMode::MassFlow { .. }) {
+            zones_uniform.inlet_u_lb
+        } else {
+            config.u_lb
+        };
+
         let u_rest: [f32; 19] = std::array::from_fn(|q| d3q19_feq(q, 1.0, [0.0, 0.0, 0.0]) as f32);
         let u_free: [f32; 19] =
-            std::array::from_fn(|q| d3q19_feq(q, 1.0, [config.u_lb as f64, 0.0, 0.0]) as f32);
+            std::array::from_fn(|q| d3q19_feq(q, 1.0, [f64::from(u_init_lb), 0.0, 0.0]) as f32);
 
-        // If force/moving-wall/internal-flow rest initialization is requested, start from quiescence
+        // If force/moving-wall/internal-flow/pressure-inlet rest initialization is requested, start from quiescence
         let rest_start = config.x_periodic
-            || config.y_periodic
             || config.simulation_mode == SimulationMode::InternalFlow
+            || matches!(config.duct_bc.inlet, DuctInletMode::Pressure { .. })
             || config.top_wall_velocity.iter().any(|&v| v.abs() > 0.0);
 
         let f_init = if use_aa {
@@ -847,9 +885,9 @@ impl Lbm3dSolver {
                         let ux = if rest_start {
                             0.0
                         } else if d >= 2.0 {
-                            config.u_lb
+                            u_init_lb
                         } else {
-                            config.u_lb * (d / 2.0).clamp(0.0, 1.0)
+                            u_init_lb * (d / 2.0).clamp(0.0, 1.0)
                         };
                         macro_init[idx] = [ux, 0.0, 0.0, 1.0];
                         for q in 0..19 {
@@ -878,9 +916,9 @@ impl Lbm3dSolver {
                         let ux = if rest_start {
                             0.0
                         } else if d >= 2.0 {
-                            config.u_lb
+                            u_init_lb
                         } else {
-                            config.u_lb * (d / 2.0).clamp(0.0, 1.0)
+                            u_init_lb * (d / 2.0).clamp(0.0, 1.0)
                         };
                         macro_init[idx] = [ux, 0.0, 0.0, 1.0];
                         for q in 0..19 {
@@ -919,9 +957,9 @@ impl Lbm3dSolver {
                     let ux = if rest_start {
                         0.0
                     } else if d >= 2.0 {
-                        config.u_lb
+                        u_init_lb
                     } else {
-                        config.u_lb * (d / 2.0).clamp(0.0, 1.0)
+                        u_init_lb * (d / 2.0).clamp(0.0, 1.0)
                     };
                     macro_init[idx] = [ux, 0.0, 0.0, 1.0];
                     if d >= 2.0 && !rest_start {
@@ -946,6 +984,36 @@ impl Lbm3dSolver {
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::COPY_DST,
             });
+
+        let dummy_scalar_init = [0.0_f32; 4];
+        let dummy_scalar_buffer =
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("d3q19-scalar-dummy"),
+                    contents: bytemuck::cast_slice(&dummy_scalar_init),
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+
+        let passive_scalar = if config.passive_scalar.enabled {
+            let nu_lb = (config.tau_0() - 0.5).max(1.0e-5) / 3.0;
+            let sbox = Self::passive_scalar_source_box(&config);
+            Some(PassiveScalarState::new(
+                &gpu,
+                config.nx,
+                config.ny,
+                config.nz,
+                &macro_buffer,
+                &sdf_buffer,
+                &config.passive_scalar,
+                sbox,
+                nu_lb,
+            )?)
+        } else {
+            None
+        };
+        let scalar_vram = passive_scalar
+            .as_ref()
+            .map_or(0, PassiveScalarState::vram_bytes);
 
         if use_aa {
             let tiles = Self::build_active_tiles(&config, sdf);
@@ -1123,6 +1191,13 @@ impl Lbm3dSolver {
                         contents: bytemuck::bytes_of(&fan_ports_init),
                         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     });
+            let zones_buffer = gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("d3q19-zones-uniform"),
+                    contents: bytemuck::bytes_of(&zones_uniform),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                });
 
             let (step_src, bnd_src) = if use_aa_f16 {
                 (SHADER_AA_F16, SHADER_BOUNDARY_AA_F16)
@@ -1177,6 +1252,18 @@ impl Lbm3dSolver {
                 },
                 count: None,
             };
+            let uniform_zones = wgpu::BindGroupLayoutEntry {
+                binding: 10,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: std::num::NonZeroU64::new(
+                        std::mem::size_of::<MultiZoneUniform>() as u64,
+                    ),
+                },
+                count: None,
+            };
 
             let step_bgl = gpu
                 .device
@@ -1193,6 +1280,7 @@ impl Lbm3dSolver {
                         b_entry(7, storage_rw),
                         b_entry(8, storage_rw),
                         uniform_fan,
+                        uniform_zones,
                     ],
                 });
             let step_layout = gpu
@@ -1273,6 +1361,7 @@ impl Lbm3dSolver {
                 &dummy_vel_buffers,
                 &partial_reduce_buffer,
                 &fan_ports_buffer,
+                &zones_buffer,
             );
             let boundary_bgs = Self::build_aa_boundary_bgs(
                 &gpu.device,
@@ -1294,10 +1383,12 @@ impl Lbm3dSolver {
                 + macro_bytes
                 + partial_bytes
                 + vel_bytes
+                + scalar_vram
                 + (active_tiles_cap * 4) as u64
                 + (links_cap * std::mem::size_of::<BoundaryLinkRaw>()) as u64
                 + (links_cap * 4) as u64
-                + (64 * 256) as u64;
+                + (64 * 256) as u64
+                + std::mem::size_of::<MultiZoneUniform>() as u64;
 
             let aa = AaGpuState {
                 is_f16: use_aa_f16,
@@ -1315,6 +1406,7 @@ impl Lbm3dSolver {
                 dummy_vel_buffers,
                 uniform_buffer,
                 fan_ports_buffer,
+                zones_buffer,
                 even_pipeline,
                 odd_pipeline,
                 macro_stats_pipeline,
@@ -1346,8 +1438,12 @@ impl Lbm3dSolver {
                 fan_ramp_len,
                 fan_next_pq_step,
                 last_internal_telemetry: None,
+                inlet_open_cells,
+                zones_uniform,
                 sdf_buffer,
                 macro_buffer,
+                dummy_scalar_buffer,
+                passive_scalar,
                 partial_reduce_buffer,
                 total_reduce_buffer,
                 force_staging,
@@ -1409,8 +1505,12 @@ impl Lbm3dSolver {
                 &macro_buffer,
                 &partial_reduce_buffer,
             )?;
-            let vram_bytes =
-                packed_backend.vram_bytes + sdf_bytes + macro_bytes + partial_bytes + 256;
+            let vram_bytes = packed_backend.vram_bytes
+                + sdf_bytes
+                + macro_bytes
+                + partial_bytes
+                + scalar_vram
+                + 256;
             let u_prev_lb = config.u_lb;
             Ok(Self {
                 gpu,
@@ -1431,8 +1531,12 @@ impl Lbm3dSolver {
                 fan_ramp_len: 240,
                 fan_next_pq_step: 400,
                 last_internal_telemetry: None,
+                inlet_open_cells,
+                zones_uniform,
                 sdf_buffer,
                 macro_buffer,
+                dummy_scalar_buffer,
+                passive_scalar,
                 partial_reduce_buffer,
                 total_reduce_buffer,
                 force_staging,
@@ -1461,6 +1565,7 @@ impl Lbm3dSolver {
         dummy_vels: &[wgpu::Buffer; 2],
         partial_reduce_buffer: &wgpu::Buffer,
         fan_ports_buffer: &wgpu::Buffer,
+        zones_buffer: &wgpu::Buffer,
     ) -> [wgpu::BindGroup; 2] {
         let u_size = std::num::NonZeroU64::new(std::mem::size_of::<AaUniforms>() as u64);
         let mk = |label, v_in: &wgpu::Buffer, v_out: &wgpu::Buffer| {
@@ -1511,6 +1616,10 @@ impl Lbm3dSolver {
                     wgpu::BindGroupEntry {
                         binding: 9,
                         resource: fan_ports_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: zones_buffer.as_entire_binding(),
                     },
                 ],
             })
@@ -1865,6 +1974,9 @@ impl Lbm3dSolver {
         if self.config.simulation_mode == SimulationMode::InternalFlow {
             flags |= 1 << 16;
         }
+        if self.zones_uniform.num_porous > 0 {
+            flags |= 1 << 17;
+        }
 
         AaUniforms {
             nx: self.config.nx,
@@ -1911,12 +2023,18 @@ impl Lbm3dSolver {
         } else {
             per_step_count as usize
         };
+        let always_macro = self.config.passive_scalar.enabled;
         let mut buf = vec![0_u8; used_slots * 256];
         for i in 0..per_step_count {
             let step_val = self.step_count + u64::from(i);
             let parity = (step_val & 1) as u32;
             let is_last = i + 1 == steps;
-            let u = self.build_aa_uniform(step_val, parity, is_last, collect_forces && is_last);
+            let u = self.build_aa_uniform(
+                step_val,
+                parity,
+                is_last || always_macro,
+                collect_forces && is_last,
+            );
             let off = (i as usize) * 256;
             buf[off..off + u_sz].copy_from_slice(bytemuck::bytes_of(&u));
         }
@@ -1924,8 +2042,8 @@ impl Lbm3dSolver {
             let tail_step = self.step_count + u64::from(steps.saturating_sub(2));
             let last_step = self.step_count + u64::from(steps - 1);
             let extra = [
-                self.build_aa_uniform(tail_step, 0, false, false),
-                self.build_aa_uniform(tail_step, 1, false, false),
+                self.build_aa_uniform(tail_step, 0, always_macro, false),
+                self.build_aa_uniform(tail_step, 1, always_macro, false),
                 self.build_aa_uniform(last_step, 0, true, collect_forces),
                 self.build_aa_uniform(last_step, 1, true, collect_forces),
             ];
@@ -1987,6 +2105,316 @@ impl Lbm3dSolver {
         &self.gpu
     }
 
+    #[must_use]
+    pub fn effective_dx_m(&self) -> f64 {
+        self.config.physical_scales().0
+    }
+
+    #[must_use]
+    pub fn passive_scalar_enabled(&self) -> bool {
+        self.config.passive_scalar.enabled && self.passive_scalar.is_some()
+    }
+
+    #[must_use]
+    pub fn scalar_buffer(&self) -> &wgpu::Buffer {
+        self.passive_scalar
+            .as_ref()
+            .filter(|_| self.config.passive_scalar.enabled)
+            .map_or(&self.dummy_scalar_buffer, |ps| ps.active_buffer())
+    }
+
+    pub fn set_passive_scalar_config(&mut self, cfg: PassiveScalarConfig) -> Result<(), GpuError> {
+        let was_enabled = self.config.passive_scalar.enabled;
+        self.config.passive_scalar = cfg;
+        if !cfg.enabled {
+            return Ok(());
+        }
+        let nu_lb = (self.config.tau_0() - 0.5).max(1.0e-5) / 3.0;
+        let sbox = Self::passive_scalar_source_box(&self.config);
+        if let Some(ps) = &mut self.passive_scalar {
+            ps.update_uniforms(
+                &self.gpu.queue,
+                self.config.nx,
+                self.config.ny,
+                self.config.nz,
+                &self.config.passive_scalar,
+                sbox,
+                nu_lb,
+            );
+            if !was_enabled {
+                let n = (self.config.nx as usize)
+                    * (self.config.ny as usize)
+                    * (self.config.nz as usize);
+                ps.reset(&self.gpu.queue, n);
+            }
+        } else {
+            let ps = PassiveScalarState::new(
+                &self.gpu,
+                self.config.nx,
+                self.config.ny,
+                self.config.nz,
+                &self.macro_buffer,
+                &self.sdf_buffer,
+                &self.config.passive_scalar,
+                sbox,
+                nu_lb,
+            )?;
+            self.vram_bytes += ps.vram_bytes();
+            self.passive_scalar = Some(ps);
+        }
+        Ok(())
+    }
+
+    pub fn reset_passive_scalar(&mut self) {
+        if let Some(ps) = &mut self.passive_scalar {
+            let n =
+                (self.config.nx as usize) * (self.config.ny as usize) * (self.config.nz as usize);
+            ps.reset(&self.gpu.queue, n);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_scalar_field(&self) -> Result<Vec<f32>, GpuError> {
+        let n = (self.config.nx as usize) * (self.config.ny as usize) * (self.config.nz as usize);
+        let Some(ps) = &self.passive_scalar else {
+            return Ok(vec![0.0_f32; n]);
+        };
+        let bytes = (n * std::mem::size_of::<f32>()) as u64;
+        let staging = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("d3q19-scalar-staging"),
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("d3q19-scalar-readback"),
+            });
+        encoder.copy_buffer_to_buffer(ps.active_buffer(), 0, &staging, 0, bytes);
+        self.gpu.queue.submit(Some(encoder.finish()));
+        self.gpu.read_buffer_blocking(&staging, n)
+    }
+
+    fn passive_scalar_source_box(config: &Lbm3dConfig) -> ([f32; 3], [f32; 3]) {
+        let fx = config.nx.saturating_sub(1) as f32;
+        let fy = config.ny.saturating_sub(1) as f32;
+        let fz = config.nz.saturating_sub(1) as f32;
+        let mut bmin = [f32::INFINITY; 3];
+        let mut bmax = [f32::NEG_INFINITY; 3];
+        for port in config
+            .internal_flow
+            .ports
+            .iter()
+            .filter(|p| p.enabled)
+            .take(MAX_FAN_PORTS)
+        {
+            let (c, ra, rb, _, shape_kind, _, _) = Self::compute_port_geometry(config, port);
+            let pair = port.axis.pair_index();
+            let rad_b = if shape_kind == 0 { ra } else { rb };
+            let (hx, hy, hz) = match pair {
+                0 => (1.5, ra.max(2.0), rad_b.max(2.0)),
+                1 => (ra.max(2.0), 1.5, rad_b.max(2.0)),
+                _ => (ra.max(2.0), rad_b.max(2.0), 1.5),
+            };
+            bmin[0] = bmin[0].min((c[0] - hx).clamp(0.0, fx));
+            bmin[1] = bmin[1].min((c[1] - hy).clamp(0.0, fy));
+            bmin[2] = bmin[2].min((c[2] - hz).clamp(0.0, fz));
+            bmax[0] = bmax[0].max((c[0] + hx).clamp(0.0, fx));
+            bmax[1] = bmax[1].max((c[1] + hy).clamp(0.0, fy));
+            bmax[2] = bmax[2].max((c[2] + hz).clamp(0.0, fz));
+        }
+        if bmin[0].is_finite() {
+            (bmin, bmax)
+        } else {
+            (
+                [1.0, 0.25 * fy, 0.25 * fz],
+                [4.0_f32.min(fx), 0.75 * fy, 0.75 * fz],
+            )
+        }
+    }
+
+    fn count_inlet_open_cells(config: &Lbm3dConfig, sdf: &[f32]) -> u32 {
+        let (nx, ny, nz) = (config.nx, config.ny, config.nz);
+        let patch = config.duct_bc.inlet_patch_bounds_lb;
+        let mut cnt = 0_u32;
+        for z in 0..nz {
+            for y in 0..ny {
+                if let Some((bmin, bmax)) = patch {
+                    let fy = y as f32;
+                    let fz = z as f32;
+                    if fy < bmin[1] || fy > bmax[1] || fz < bmin[2] || fz > bmax[2] {
+                        continue;
+                    }
+                }
+                let idx = (nx * (y + ny * z)) as usize;
+                if sdf.get(idx).copied().unwrap_or(-1.0) >= 0.0 {
+                    cnt += 1;
+                }
+            }
+        }
+        cnt
+    }
+
+    fn build_multi_zone_uniform_from_parts(
+        config: &Lbm3dConfig,
+        inlet_open_cells: u32,
+    ) -> MultiZoneUniform {
+        let dx_m = config.physical_scales().0.max(1.0e-6);
+        let c_u = f64::from(config.u_phys.max(0.05)) / f64::from(config.u_lb.max(1.0e-5));
+        let dt_s = dx_m / c_u;
+        let rho_phys = config.fluid.density_kg_m3.max(1.0e-12);
+        let c_p = rho_phys * c_u * c_u;
+        let d_scale = config.fluid.kinematic_viscosity_m2_s() * dt_s;
+        let f_scale = 0.5 * dx_m;
+
+        let mut zones = [PorousZoneGpu::zeroed(); MAX_POROUS_ZONES];
+        let mut num_porous = 0_u32;
+        let fx = config.nx.saturating_sub(1) as f32;
+        let fy = config.ny.saturating_sub(1) as f32;
+        let fz = config.nz.saturating_sub(1) as f32;
+        for zone in config
+            .porous_zones
+            .iter()
+            .filter(|z| z.enabled)
+            .take(MAX_POROUS_ZONES)
+        {
+            let c = zone.center_lb_override.unwrap_or([
+                zone.center_norm[0].clamp(0.0, 1.0) * fx,
+                zone.center_norm[1].clamp(0.0, 1.0) * fy,
+                zone.center_norm[2].clamp(0.0, 1.0) * fz,
+            ]);
+            let he = zone.half_extents_lb_override.unwrap_or([
+                zone.half_extents_norm[0].clamp(0.001, 0.5) * config.nx as f32,
+                zone.half_extents_norm[1].clamp(0.001, 0.5) * config.ny as f32,
+                zone.half_extents_norm[2].clamp(0.001, 0.5) * config.nz as f32,
+            ]);
+            let [e1, e2, e3] = zone.local_basis();
+            let shape_f = match zone.shape {
+                PorousShape::Box => 0.0_f32,
+                PorousShape::Cylinder => 1.0_f32,
+            };
+            zones[num_porous as usize] = PorousZoneGpu {
+                center_shape: [c[0], c[1], c[2], shape_f],
+                half_extents: [he[0], he[1], he[2], 1.0],
+                e1: [e1[0], e1[1], e1[2], 0.0],
+                e2: [e2[0], e2[1], e2[2], 0.0],
+                e3: [e3[0], e3[1], e3[2], 0.0],
+                d_lb: [
+                    (d_scale * zone.viscous_d[0].max(0.0)) as f32,
+                    (d_scale * zone.viscous_d[1].max(0.0)) as f32,
+                    (d_scale * zone.viscous_d[2].max(0.0)) as f32,
+                    0.0,
+                ],
+                f_lb: [
+                    (f_scale * zone.inertial_f[0].max(0.0)) as f32,
+                    (f_scale * zone.inertial_f[1].max(0.0)) as f32,
+                    (f_scale * zone.inertial_f[2].max(0.0)) as f32,
+                    0.0,
+                ],
+            };
+            num_porous += 1;
+        }
+
+        let (duct_inlet_mode, inlet_rho_lb, inlet_u_lb) = match config.duct_bc.inlet {
+            DuctInletMode::DefaultVelocity => (0_u32, 1.0_f32, 0.0_f32),
+            DuctInletMode::MassFlow { mass_flow_kg_s } => {
+                let area_m2 = config
+                    .duct_bc
+                    .inlet_area_m2_override
+                    .unwrap_or_else(|| f64::from(inlet_open_cells.max(1)) * dx_m * dx_m)
+                    .max(1.0e-12);
+                let u_phys = mass_flow_kg_s / (rho_phys * area_m2);
+                let u_lb = (u_phys / c_u).clamp(-0.22, 0.22) as f32;
+                (1_u32, 1.0_f32, u_lb)
+            }
+            DuctInletMode::Pressure { gauge_pressure_pa } => {
+                let rho_lb = (1.0 + 3.0 * gauge_pressure_pa / c_p).clamp(0.65, 1.35) as f32;
+                (2_u32, rho_lb, 0.0_f32)
+            }
+        };
+        let (duct_outlet_mode, outlet_rho_lb) = match config.duct_bc.outlet {
+            DuctOutletMode::DefaultAmbient => (0_u32, 1.0_f32),
+            DuctOutletMode::Pressure { gauge_pressure_pa } => {
+                let rho_lb = (1.0 + 3.0 * gauge_pressure_pa / c_p).clamp(0.65, 1.35) as f32;
+                (1_u32, rho_lb)
+            }
+        };
+        let (inlet_box_min, inlet_box_max) = config
+            .duct_bc
+            .inlet_patch_bounds_lb
+            .map_or(([0.0; 4], [0.0; 4]), |(mn, mx)| {
+                ([mn[0], mn[1], mn[2], 1.0], [mx[0], mx[1], mx[2], 1.0])
+            });
+        let (outlet_box_min, outlet_box_max) = config
+            .duct_bc
+            .outlet_patch_bounds_lb
+            .map_or(([0.0; 4], [0.0; 4]), |(mn, mx)| {
+                ([mn[0], mn[1], mn[2], 1.0], [mx[0], mx[1], mx[2], 1.0])
+            });
+
+        MultiZoneUniform {
+            num_porous,
+            duct_inlet_mode,
+            duct_outlet_mode,
+            _pad0: 0,
+            inlet_rho_lb,
+            outlet_rho_lb,
+            inlet_u_lb,
+            _pad1: 0.0,
+            inlet_box_min,
+            inlet_box_max,
+            outlet_box_min,
+            outlet_box_max,
+            zones,
+        }
+    }
+
+    fn upload_zones_uniform(&mut self) {
+        self.zones_uniform =
+            Self::build_multi_zone_uniform_from_parts(&self.config, self.inlet_open_cells);
+        if let SolverBackend::Aa(aa) = &self.backend {
+            self.gpu.queue.write_buffer(
+                &aa.zones_buffer,
+                0,
+                bytemuck::bytes_of(&self.zones_uniform),
+            );
+        }
+    }
+
+    pub fn set_porous_zones(&mut self, zones: Vec<PorousZone>) {
+        self.config.porous_zones = zones;
+        self.upload_zones_uniform();
+    }
+
+    pub fn set_duct_bc(&mut self, bc: DuctBoundaryConfig, sdf: Option<&[f32]>) {
+        self.config.duct_bc = bc;
+        if let Some(s) = sdf {
+            self.inlet_open_cells = Self::count_inlet_open_cells(&self.config, s);
+        }
+        self.upload_zones_uniform();
+    }
+
+    pub fn set_fluid(&mut self, fluid: FluidSpec) {
+        self.config.fluid = fluid;
+        self.upload_zones_uniform();
+        self.upload_fan_ports();
+        if let Some(ps) = &self.passive_scalar {
+            let nu_lb = (self.config.tau_0() - 0.5).max(1.0e-5) / 3.0;
+            let sbox = Self::passive_scalar_source_box(&self.config);
+            ps.update_uniforms(
+                &self.gpu.queue,
+                self.config.nx,
+                self.config.ny,
+                self.config.nz,
+                &self.config.passive_scalar,
+                sbox,
+                nu_lb,
+            );
+        }
+    }
+
     pub(crate) fn aa_f_buffers(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer, bool)> {
         match &self.backend {
             SolverBackend::Aa(aa) => Some((&aa.f_buf_a, &aa.f_buf_b, aa.is_f16)),
@@ -2002,6 +2430,7 @@ impl Lbm3dSolver {
                 .internal_flow
                 .ports
                 .iter()
+                .filter(|p| p.enabled)
                 .map(|p| p.u_fan_lb)
                 .fold(0.0_f32, f32::max);
             if max_u > 1.0e-4 {
@@ -2099,6 +2528,9 @@ impl Lbm3dSolver {
             .iter()
             .take(MAX_FAN_PORTS)
             .map(|port| {
+                if !port.enabled {
+                    return 0_u32;
+                }
                 let (c, ra, rb, r_hub, shape_kind, plane, _) =
                     Self::compute_port_geometry(config, port);
                 let mut count = 0_u32;
@@ -2185,7 +2617,7 @@ impl Lbm3dSolver {
             .iter_mut()
             .zip(port_counts.iter())
         {
-            if cnt == 0 {
+            if !port.enabled || cnt == 0 {
                 port.u_fan_lb = 0.0;
                 port.rho_op_lb = 1.0;
                 continue;
@@ -2212,29 +2644,56 @@ impl Lbm3dSolver {
             }
         }
         let mut gpu_ports = [FanPortGpu::zeroed(); MAX_FAN_PORTS];
-        let count = if config.simulation_mode == SimulationMode::InternalFlow {
-            config.internal_flow.ports.len().min(MAX_FAN_PORTS)
-        } else {
-            0
-        };
-        for (idx, (dst, port)) in gpu_ports
-            .iter_mut()
-            .zip(config.internal_flow.ports.iter().take(count))
-            .enumerate()
-        {
-            let (c, ra, rb, r_hub, shape_kind, plane, has_suction) =
-                Self::compute_port_geometry(config, port);
-            let u0 = prev_u.get(idx).copied().unwrap_or(0.0);
-            let rho0 = prev_rho.get(idx).copied().unwrap_or(1.0);
-            *dst = FanPortGpu {
-                center_ra: [c[0], c[1], c[2], ra],
-                rb_hub_u_swirl: [rb, r_hub, port.u_fan_lb, port.fan.swirl_ratio],
-                u_ramp: [u0, port.rho_op_lb, rho0, 0.0],
-                port_cfg: [port.axis.index(), shape_kind, plane, u32::from(has_suction)],
-            };
+        let mut active_count = 0_usize;
+        if config.simulation_mode == SimulationMode::InternalFlow {
+            let has_intake = config
+                .internal_flow
+                .ports
+                .iter()
+                .take(MAX_FAN_PORTS)
+                .any(|p| p.enabled && p.role == FanPortRole::Intake);
+            let has_exhaust = config
+                .internal_flow
+                .ports
+                .iter()
+                .take(MAX_FAN_PORTS)
+                .any(|p| p.enabled && p.role == FanPortRole::Exhaust);
+            for (idx, port) in config
+                .internal_flow
+                .ports
+                .iter()
+                .take(MAX_FAN_PORTS)
+                .enumerate()
+            {
+                if !port.enabled {
+                    continue;
+                }
+                let (c, ra, rb, r_hub, shape_kind, plane, has_suction) =
+                    Self::compute_port_geometry(config, port);
+                let u0 = prev_u.get(idx).copied().unwrap_or(0.0);
+                let rho0 = prev_rho.get(idx).copied().unwrap_or(1.0);
+                let exclude_flow = if has_intake && has_exhaust && port.role == FanPortRole::Exhaust
+                {
+                    2_u32
+                } else {
+                    0_u32
+                };
+                gpu_ports[active_count] = FanPortGpu {
+                    center_ra: [c[0], c[1], c[2], ra],
+                    rb_hub_u_swirl: [rb, r_hub, port.u_fan_lb, port.fan.swirl_ratio],
+                    u_ramp: [u0, port.rho_op_lb, rho0, 0.0],
+                    port_cfg: [
+                        port.axis.index(),
+                        shape_kind,
+                        plane,
+                        u32::from(has_suction) | exclude_flow,
+                    ],
+                };
+                active_count += 1;
+            }
         }
         FanPortsUniform {
-            num_ports: count as u32,
+            num_ports: active_count as u32,
             ambient_face_mask: ambient_mask,
             ramp_start: ramp_start.min(u32::MAX as u64) as u32,
             ramp_len: ramp_len.max(1),
@@ -2320,7 +2779,9 @@ impl Lbm3dSolver {
     ) -> InternalFlowTelemetry {
         let dx_m = Self::internal_dx_m_from_config(&self.config);
         let c_u = f64::from(self.config.u_phys.max(0.05)) / f64::from(self.config.u_lb.max(1.0e-4));
-        let c_p = AIR_DENSITY_KG_M3 * c_u * c_u;
+        let rho_phys = self.config.fluid.density_kg_m3.max(1.0e-12);
+        let nu_phys = self.config.fluid.kinematic_viscosity_m2_s();
+        let c_p = rho_phys * c_u * c_u;
 
         let fan_rho_mean = if raw.fan_p_cell_count > 0 {
             f64::from(raw.fan_rho_sum) / f64::from(raw.fan_p_cell_count)
@@ -2335,13 +2796,32 @@ impl Lbm3dSolver {
         let delta_p_pa = ((fan_rho_mean - amb_rho_mean) / 3.0) * c_p;
         let q_m3s = f64::from(raw.fan_u_sum) * c_u * dx_m * dx_m;
         let flow_cfm = m3s_to_cfm(q_m3s);
+        let mass_flow_kg_s = q_m3s * rho_phys;
+
+        let n_ports = self.config.internal_flow.ports.len().min(MAX_FAN_PORTS);
+        let has_intake = self
+            .config
+            .internal_flow
+            .ports
+            .iter()
+            .take(n_ports)
+            .any(|p| p.enabled && p.role == FanPortRole::Intake);
+        let has_exhaust = self
+            .config
+            .internal_flow
+            .ports
+            .iter()
+            .take(n_ports)
+            .any(|p| p.enabled && p.role == FanPortRole::Exhaust);
+        let has_both_roles = has_intake && has_exhaust;
 
         let q_max_total: f64 = self
             .config
             .internal_flow
             .ports
             .iter()
-            .take(MAX_FAN_PORTS)
+            .take(n_ports)
+            .filter(|p| p.enabled && !(has_both_roles && p.role == FanPortRole::Exhaust))
             .map(|p| p.fan.q_max_cfm_at_pwm(p.pwm_pct))
             .sum();
         let p_max_max: f64 = self
@@ -2349,8 +2829,9 @@ impl Lbm3dSolver {
             .internal_flow
             .ports
             .iter()
-            .take(MAX_FAN_PORTS)
-            .map(|p| p.fan.p_max_pa_at_pwm(p.pwm_pct))
+            .take(n_ports)
+            .filter(|p| p.enabled)
+            .map(|p| p.fan.p_max_pa_at_pwm_density(p.pwm_pct, rho_phys))
             .fold(0.0_f64, f64::max);
         let flow_pct_qmax = if q_max_total > 1.0e-9 {
             (flow_cfm / q_max_total) * 100.0
@@ -2370,21 +2851,28 @@ impl Lbm3dSolver {
         };
         let peak_exit_vel_ms = f64::from(raw.peak_u_lb).max(0.0) * c_u;
 
-        let n_ports = self.config.internal_flow.ports.len().min(MAX_FAN_PORTS);
-        let mean_dh_m = if n_ports > 0 {
+        let active_ports: usize = self
+            .config
+            .internal_flow
+            .ports
+            .iter()
+            .take(n_ports)
+            .filter(|p| p.enabled)
+            .count();
+        let mean_dh_m = if active_ports > 0 {
             self.config
                 .internal_flow
                 .ports
                 .iter()
                 .take(n_ports)
+                .filter(|p| p.enabled)
                 .map(|p| p.fan.shape.hydraulic_diameter_m())
                 .sum::<f64>()
-                / (n_ports as f64)
+                / (active_ports as f64)
         } else {
             f64::from(self.config.l_phys)
         };
-        let channel_re = mean_exit_vel_ms.abs().max(mean_fan_vel_ms.abs()) * mean_dh_m
-            / AIR_KINEMATIC_VISCOSITY_M2_S;
+        let channel_re = mean_exit_vel_ms.abs().max(mean_fan_vel_ms.abs()) * mean_dh_m / nu_phys;
 
         if step >= self.fan_next_pq_step && n_ports > 0 && raw.fan_cell_count > 0 {
             let gamma = f64::from(self.config.internal_flow.pq_relaxation.clamp(0.05, 0.45));
@@ -2398,12 +2886,26 @@ impl Lbm3dSolver {
             self.port_prev_u_lb = cur_u.clone();
             self.port_prev_rho_op = cur_rho.clone();
 
-            let total_area_u: f64 = (0..n_ports)
-                .map(|i| {
-                    f64::from(self.port_cell_counts.get(i).copied().unwrap_or(0))
-                        * f64::from(cur_u[i].max(1.0e-5))
-                })
-                .sum();
+            let mut area_u_intake = 0.0_f64;
+            let mut area_u_exhaust = 0.0_f64;
+            for (i, port) in self
+                .config
+                .internal_flow
+                .ports
+                .iter()
+                .take(n_ports)
+                .enumerate()
+            {
+                if !port.enabled {
+                    continue;
+                }
+                let term = f64::from(self.port_cell_counts.get(i).copied().unwrap_or(0))
+                    * f64::from(cur_u[i].max(1.0e-5));
+                match port.role {
+                    FanPortRole::Intake => area_u_intake += term,
+                    FanPortRole::Exhaust => area_u_exhaust += term,
+                }
+            }
 
             for (i, port) in self
                 .config
@@ -2414,22 +2916,37 @@ impl Lbm3dSolver {
                 .enumerate()
             {
                 let cnt = self.port_cell_counts.get(i).copied().unwrap_or(0);
-                if cnt == 0 {
+                if !port.enabled || cnt == 0 {
                     port.u_fan_lb = 0.0;
                     port.rho_op_lb = 1.0;
                     continue;
                 }
                 let a_grid_m2 = f64::from(cnt) * dx_m * dx_m;
-                let share = if total_area_u > 1.0e-9 {
-                    (f64::from(cnt) * f64::from(cur_u[i].max(1.0e-5))) / total_area_u
+                let total_role_area_u = match port.role {
+                    FanPortRole::Intake => area_u_intake,
+                    FanPortRole::Exhaust => area_u_exhaust,
+                };
+                let share = if total_role_area_u > 1.0e-9 {
+                    (f64::from(cnt) * f64::from(cur_u[i].max(1.0e-5))) / total_role_area_u
                 } else {
-                    1.0 / (n_ports as f64)
+                    1.0
                 };
                 let q_i_cfm = (flow_cfm * share).max(0.0);
-                let p_fan_i = port.fan.pressure_at_flow_pa(q_i_cfm, port.pwm_pct);
-                let rho_target_i = (amb_rho_mean + 3.0 * p_fan_i / c_p).clamp(0.95, 1.08);
+                let p_fan_i = port
+                    .fan
+                    .pressure_at_flow_pa_density(q_i_cfm, port.pwm_pct, rho_phys);
+                let role_dp = if has_both_roles {
+                    0.5 * delta_p_pa
+                } else {
+                    delta_p_pa
+                };
+                let rho_target_i = if port.role == FanPortRole::Exhaust && port.has_suction {
+                    amb_rho_mean.clamp(0.95, 1.08)
+                } else {
+                    (amb_rho_mean + 3.0 * p_fan_i / c_p).clamp(0.95, 1.08)
+                };
                 // Zero-lag instantaneous characteristic impedance update guarantees passive acoustic damping (R = 0)
-                let e_p = p_fan_i - delta_p_pa;
+                let e_p = p_fan_i - role_dp;
                 let du_char = 3.0_f64.sqrt() * e_p / c_p;
                 let du_step = (gamma * du_char).clamp(-0.0015, 0.0015);
                 let q_cap_m3s = cfm_to_m3s(1.05 * port.fan.q_max_cfm_at_pwm(port.pwm_pct));
@@ -2452,6 +2969,7 @@ impl Lbm3dSolver {
             flow_cfm,
             flow_m3h: cfm_to_m3h(flow_cfm),
             flow_lpm: cfm_to_lpm(flow_cfm),
+            mass_flow_kg_s,
             flow_pct_qmax,
             delta_p_pa,
             delta_p_mmh2o: pa_to_mmh2o(delta_p_pa),
@@ -2689,13 +3207,6 @@ impl Lbm3dSolver {
 
         let mut macro_init = vec![[0.0_f32; 4]; n];
         let mut fluid_count = 0usize;
-        let u_rest: [f32; 19] = std::array::from_fn(|q| d3q19_feq(q, 1.0, [0.0, 0.0, 0.0]) as f32);
-        let u_free: [f32; 19] =
-            std::array::from_fn(|q| d3q19_feq(q, 1.0, [self.config.u_lb as f64, 0.0, 0.0]) as f32);
-        let rest_start = self.config.x_periodic
-            || self.config.y_periodic
-            || self.config.simulation_mode == SimulationMode::InternalFlow
-            || self.config.top_wall_velocity.iter().any(|&v| v.abs() > 0.0);
 
         self.port_cell_counts = Self::count_port_open_cells(&self.config, sdf);
         Self::seed_internal_port_velocities(&mut self.config, &self.port_cell_counts);
@@ -2707,7 +3218,22 @@ impl Lbm3dSolver {
         self.fan_ramp_len = 24;
         self.fan_next_pq_step = 20;
         self.last_internal_telemetry = None;
+        self.inlet_open_cells = Self::count_inlet_open_cells(&self.config, sdf);
         self.upload_fan_ports();
+        self.upload_zones_uniform();
+
+        let u_init_lb = if matches!(self.config.duct_bc.inlet, DuctInletMode::MassFlow { .. }) {
+            self.zones_uniform.inlet_u_lb
+        } else {
+            self.config.u_lb
+        };
+        let u_rest: [f32; 19] = std::array::from_fn(|q| d3q19_feq(q, 1.0, [0.0, 0.0, 0.0]) as f32);
+        let u_free: [f32; 19] =
+            std::array::from_fn(|q| d3q19_feq(q, 1.0, [f64::from(u_init_lb), 0.0, 0.0]) as f32);
+        let rest_start = self.config.x_periodic
+            || self.config.simulation_mode == SimulationMode::InternalFlow
+            || matches!(self.config.duct_bc.inlet, DuctInletMode::Pressure { .. })
+            || self.config.top_wall_velocity.iter().any(|&v| v.abs() > 0.0);
 
         self.gpu
             .queue
@@ -2726,9 +3252,9 @@ impl Lbm3dSolver {
                             let ux = if rest_start {
                                 0.0
                             } else if d >= 2.0 {
-                                self.config.u_lb
+                                u_init_lb
                             } else {
-                                self.config.u_lb * (d / 2.0).clamp(0.0, 1.0)
+                                u_init_lb * (d / 2.0).clamp(0.0, 1.0)
                             };
                             macro_init[idx] = [ux, 0.0, 0.0, 1.0];
                             for q in 0..19 {
@@ -2757,9 +3283,9 @@ impl Lbm3dSolver {
                             let ux = if rest_start {
                                 0.0
                             } else if d >= 2.0 {
-                                self.config.u_lb
+                                u_init_lb
                             } else {
-                                self.config.u_lb * (d / 2.0).clamp(0.0, 1.0)
+                                u_init_lb * (d / 2.0).clamp(0.0, 1.0)
                             };
                             macro_init[idx] = [ux, 0.0, 0.0, 1.0];
                             for q in 0..19 {
@@ -2915,6 +3441,7 @@ impl Lbm3dSolver {
                         &aa.dummy_vel_buffers,
                         &self.partial_reduce_buffer,
                         &aa.fan_ports_buffer,
+                        &aa.zones_buffer,
                     );
                     aa.boundary_bgs = Self::build_aa_boundary_bgs(
                         &self.gpu.device,
@@ -2983,6 +3510,7 @@ impl Lbm3dSolver {
         self.gpu
             .queue
             .write_buffer(&self.macro_buffer, 0, bytemuck::cast_slice(&macro_init));
+        self.reset_passive_scalar();
         Ok(())
     }
 
@@ -3011,20 +3539,27 @@ impl Lbm3dSolver {
                     reduce_forces,
                 );
             }
+            if self.config.passive_scalar.enabled {
+                if let Some(ps) = &mut self.passive_scalar {
+                    for _ in 0..steps {
+                        ps.step_in_encoder(encoder, self.config.nx, self.config.ny, self.config.nz);
+                    }
+                }
+            }
             return;
         }
 
         self.write_aa_uniform_slots(steps, reduce_forces);
-        let SolverBackend::Aa(aa) = &self.backend else {
-            return;
-        };
-
-        let dispatch_tiles = dispatch_2d_for_wgs(aa.num_active_tiles);
-        let dispatch_bnd = dispatch_2d_for_wgs(aa.num_boundary_wgs);
-        let n_cells = (self.config.nx * self.config.ny * self.config.nz).max(1);
-        let dispatch_macro = dispatch_2d_for_wgs(n_cells.div_ceil(64));
-
         {
+            let SolverBackend::Aa(aa) = &self.backend else {
+                return;
+            };
+
+            let dispatch_tiles = dispatch_2d_for_wgs(aa.num_active_tiles);
+            let dispatch_bnd = dispatch_2d_for_wgs(aa.num_boundary_wgs);
+            let n_cells = (self.config.nx * self.config.ny * self.config.nz).max(1);
+            let dispatch_macro = dispatch_2d_for_wgs(n_cells.div_ceil(64));
+
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("d3q19-aa-pass"),
                 timestamp_writes: None,
@@ -3072,6 +3607,14 @@ impl Lbm3dSolver {
                 }
 
                 self.step_count += 1;
+            }
+        }
+
+        if self.config.passive_scalar.enabled {
+            if let Some(ps) = &mut self.passive_scalar {
+                for _ in 0..steps {
+                    ps.step_in_encoder(encoder, self.config.nx, self.config.ny, self.config.nz);
+                }
             }
         }
     }
@@ -3224,6 +3767,8 @@ impl Lbm3dSolver {
             cs_side,
             l_over_d,
             reynolds: self.config.effective_reynolds(),
+            mach: f64::from(self.config.u_phys.abs())
+                / self.config.fluid.speed_of_sound_ms.max(1.0e-6),
             mass_drift_pct,
             bad_cells: raw.bad_count,
         }
@@ -4212,5 +4757,451 @@ mod tests {
             pq_open_err * 100.0,
             pq_orif_err * 100.0
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn darcy_forchheimer_linear_quadratic_and_anisotropic_gpu() {
+        use crate::porous::{analytical_darcy_forchheimer_dp, PorousPreset};
+
+        let gpu = GpuContext::new_headless_blocking().expect("GPU context");
+        let (nx, ny, nz) = (64_u32, 12_u32, 12_u32);
+        let sdf = vec![4.0_f32; (nx * ny * nz) as usize];
+        let slab_len_cells = 20.0_f64;
+        let dx_m = 0.001_f64;
+        let length_m = slab_len_cells * dx_m;
+        let fluid = FluidSpec::default();
+        let mean_comp_slice =
+            |macro_f: &[[f32; 4]], xs: std::ops::Range<u32>, comp: usize| -> f64 {
+                let mut sum = 0.0_f64;
+                let mut cnt = 0usize;
+                for z in 0..nz {
+                    for y in 0..ny {
+                        for x in xs.clone() {
+                            let idx = (x + nx * (y + ny * z)) as usize;
+                            sum += f64::from(macro_f[idx][comp]);
+                            cnt += 1;
+                        }
+                    }
+                }
+                sum / (cnt.max(1) as f64)
+            };
+
+        // 1. Linear Darcy test (F = 0)
+        let mut pz_lin = PorousZone::from_preset(PorousPreset::Custom);
+        pz_lin.center_lb_override = Some([31.5, 5.5, 5.5]);
+        pz_lin.half_extents_lb_override = Some([9.99, 6.0, 6.0]);
+        pz_lin.viscous_d = [1.5e7; 3];
+        pz_lin.inertial_f = [0.0; 3];
+
+        let cfg_lin = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_phys: 1.0,
+            u_lb: 0.02,
+            l_phys: length_m as f32,
+            char_length_lb: slab_len_cells as f32,
+            z_periodic: true,
+            y_periodic: true,
+            turbulence: TurbulenceModel::None,
+            disable_sponges: true,
+            precision: StoragePrecision::F32,
+            fluid: fluid.clone(),
+            porous_zones: vec![pz_lin],
+            ..Default::default()
+        };
+        let mut solver_lin = Lbm3dSolver::new(gpu.clone(), cfg_lin, &sdf).expect("linear porous");
+        solver_lin
+            .step_batch(2000, true)
+            .expect("warmup linear porous");
+        let c_u_lin = f64::from(solver_lin.config().u_phys) / f64::from(solver_lin.config().u_lb);
+        let c_p_lin = fluid.density_kg_m3 * c_u_lin * c_u_lin;
+        let mut dp_sum_lin = 0.0_f64;
+        let mut u_sum_lin = 0.0_f64;
+        for _ in 0..8 {
+            solver_lin.step_batch(56, true).expect("avg linear porous");
+            let mf = solver_lin.read_macro_field().expect("readback lin");
+            let rho_up = mean_comp_slice(&mf, 8..14, 3);
+            let rho_dn = mean_comp_slice(&mf, 50..56, 3);
+            dp_sum_lin += ((rho_up - rho_dn) / 3.0) * c_p_lin;
+            u_sum_lin += mean_comp_slice(&mf, 22..42, 0) * c_u_lin;
+        }
+        let dp_gpu_lin = dp_sum_lin / 8.0;
+        let u_slab_lin = u_sum_lin / 8.0;
+        let dp_ana_lin = analytical_darcy_forchheimer_dp(
+            fluid.dynamic_viscosity_pa_s,
+            fluid.density_kg_m3,
+            1.5e7,
+            0.0,
+            u_slab_lin,
+            length_m,
+        );
+        let err_lin = ((dp_gpu_lin - dp_ana_lin) / dp_ana_lin.abs().max(1e-9)).abs();
+        println!(
+            "POROUS_DARCY_LINEAR: dp_gpu={dp_gpu_lin:.4} Pa dp_ana={dp_ana_lin:.4} Pa u_slab={u_slab_lin:.4} m/s err={:.3}%",
+            err_lin * 100.0
+        );
+        assert!(
+            err_lin < 0.01,
+            "Linear Darcy error {:.3}% >= 1%",
+            err_lin * 100.0
+        );
+
+        // 2. Quadratic Forchheimer test (D = 0)
+        let mut pz_quad = PorousZone::from_preset(PorousPreset::Custom);
+        pz_quad.center_lb_override = Some([31.5, 5.5, 5.5]);
+        pz_quad.half_extents_lb_override = Some([9.99, 6.0, 6.0]);
+        pz_quad.viscous_d = [0.0; 3];
+        pz_quad.inertial_f = [80.0; 3];
+
+        let cfg_quad = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_phys: 4.0,
+            u_lb: 0.04,
+            l_phys: length_m as f32,
+            char_length_lb: slab_len_cells as f32,
+            z_periodic: true,
+            y_periodic: true,
+            turbulence: TurbulenceModel::None,
+            disable_sponges: true,
+            precision: StoragePrecision::F32,
+            fluid: fluid.clone(),
+            porous_zones: vec![pz_quad],
+            ..Default::default()
+        };
+        let mut solver_quad = Lbm3dSolver::new(gpu.clone(), cfg_quad, &sdf).expect("quad porous");
+        solver_quad
+            .step_batch(2000, true)
+            .expect("warmup quad porous");
+        let c_u_q = f64::from(solver_quad.config().u_phys) / f64::from(solver_quad.config().u_lb);
+        let c_p_q = fluid.density_kg_m3 * c_u_q * c_u_q;
+        let mut dp_sum_quad = 0.0_f64;
+        let mut u_sum_quad = 0.0_f64;
+        for _ in 0..8 {
+            solver_quad.step_batch(56, true).expect("avg quad porous");
+            let mf = solver_quad.read_macro_field().expect("readback quad");
+            dp_sum_quad +=
+                ((mean_comp_slice(&mf, 8..14, 3) - mean_comp_slice(&mf, 50..56, 3)) / 3.0) * c_p_q;
+            u_sum_quad += mean_comp_slice(&mf, 22..42, 0) * c_u_q;
+        }
+        let dp_gpu_quad = dp_sum_quad / 8.0;
+        let u_slab_quad = u_sum_quad / 8.0;
+        let dp_ana_quad = analytical_darcy_forchheimer_dp(
+            fluid.dynamic_viscosity_pa_s,
+            fluid.density_kg_m3,
+            0.0,
+            80.0,
+            u_slab_quad,
+            length_m,
+        );
+        let err_quad = ((dp_gpu_quad - dp_ana_quad) / dp_ana_quad.abs().max(1e-9)).abs();
+        println!(
+            "POROUS_FORCHHEIMER_QUAD: dp_gpu={dp_gpu_quad:.4} Pa dp_ana={dp_ana_quad:.4} Pa u_slab={u_slab_quad:.4} m/s err={:.3}%",
+            err_quad * 100.0
+        );
+        assert!(
+            err_quad < 0.01,
+            "Quadratic Forchheimer error {:.3}% >= 1%",
+            err_quad * 100.0
+        );
+
+        // 3. 45-degree rotated anisotropic vane deflection + ultra-stiff stability check
+        let mut pz_rot = PorousZone::from_preset(PorousPreset::Custom);
+        pz_rot.center_lb_override = Some([31.5, 5.5, 5.5]);
+        pz_rot.half_extents_lb_override = Some([9.99, 6.0, 6.0]);
+        pz_rot.rotation_deg = [0.0, 0.0, 45.0];
+        pz_rot.viscous_d = [5.0e4, 5.0e8, 5.0e4];
+        pz_rot.inertial_f = [0.0; 3];
+
+        let cfg_rot = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_phys: 2.0,
+            u_lb: 0.03,
+            l_phys: length_m as f32,
+            char_length_lb: slab_len_cells as f32,
+            z_periodic: true,
+            y_periodic: true,
+            turbulence: TurbulenceModel::None,
+            disable_sponges: true,
+            precision: StoragePrecision::F32,
+            fluid,
+            porous_zones: vec![pz_rot],
+            ..Default::default()
+        };
+        let mut solver_rot = Lbm3dSolver::new(gpu, cfg_rot, &sdf).expect("aniso porous");
+        solver_rot.step_batch(500, true).expect("run aniso porous");
+        let mf_rot = solver_rot.read_macro_field().expect("readback rot");
+        let mut sum_ux = 0.0_f64;
+        let mut sum_uy = 0.0_f64;
+        for z in 0..nz {
+            for y in 0..ny {
+                let idx = (32 + nx * (y + ny * z)) as usize;
+                sum_ux += f64::from(mf_rot[idx][0]);
+                sum_uy += f64::from(mf_rot[idx][1]);
+            }
+        }
+        let ratio = (sum_uy / sum_ux.abs().max(1e-9)).abs();
+        println!("POROUS_ANISO_45_DEFLECTION: |uy/ux|={ratio:.3}");
+        assert!(
+            ratio > 0.20,
+            "45-deg anisotropic porous vane failed to deflect flow: ratio={ratio:.3}"
+        );
+
+        // Ultra-stiff resistance stability test (D = 1e10)
+        let mut pz_stiff = PorousZone::from_preset(PorousPreset::Custom);
+        pz_stiff.center_lb_override = Some([31.5, 5.5, 5.5]);
+        pz_stiff.half_extents_lb_override = Some([4.0, 4.0, 4.0]);
+        pz_stiff.viscous_d = [1.0e10; 3];
+        pz_stiff.inertial_f = [1.0e6; 3];
+        solver_rot.set_porous_zones(vec![pz_stiff]);
+        let s_stiff = solver_rot
+            .step_and_sample_force(150)
+            .expect("stiff stability");
+        assert_eq!(s_stiff.bad_cells, 0, "Stiff porous media triggered NaN");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn flux_plane_mass_conservation_and_duct_bcs_gpu() {
+        use crate::probes::{
+            FluxPlaneSpec, LineRakeSpec, PointProbeSpec, ProbeEvalRequest, ProbeEvaluator,
+        };
+
+        let gpu = GpuContext::new_headless_blocking().expect("GPU context");
+        let (nx, ny, nz) = (64_u32, 24_u32, 24_u32);
+        let mut sdf = vec![0.0_f32; (nx * ny * nz) as usize];
+        for z in 0..nz {
+            for y in 0..ny {
+                let is_wall = y == 0 || y + 1 == ny || z == 0 || z + 1 == nz;
+                let dy = (y.min(ny - 1 - y)) as f32;
+                let dz = (z.min(nz - 1 - z)) as f32;
+                let val = if is_wall { -1.0 } else { dy.min(dz) };
+                for x in 0..nx {
+                    sdf[(x + nx * (y + ny * z)) as usize] = val;
+                }
+            }
+        }
+        let duct_bc = DuctBoundaryConfig {
+            inlet: DuctInletMode::MassFlow {
+                mass_flow_kg_s: 0.05,
+            },
+            outlet: DuctOutletMode::Pressure {
+                gauge_pressure_pa: 0.0,
+            },
+            inlet_area_m2_override: None,
+            inlet_patch_bounds_lb: None,
+            outlet_patch_bounds_lb: None,
+        };
+        let cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_phys: 4.0,
+            u_lb: 0.05,
+            l_phys: 0.11,
+            char_length_lb: 22.0,
+            re_override: Some(250.0),
+            turbulence: TurbulenceModel::None,
+            disable_sponges: true,
+            precision: StoragePrecision::F32,
+            duct_bc,
+            ..Default::default()
+        };
+        let mut solver = Lbm3dSolver::new(gpu.clone(), cfg, &sdf).expect("duct solver");
+        solver.step_batch(3500, true).expect("run duct");
+        let stats = solver.read_stats(&sdf).expect("duct stats");
+        assert_eq!(stats.bad_cells, 0, "Duct solver produced bad cells");
+
+        let mut eval = ProbeEvaluator::new(&gpu);
+        let res = eval
+            .eval_batch_blocking(
+                &solver,
+                &ProbeEvalRequest {
+                    point: Some(PointProbeSpec::default()),
+                    rake: Some(LineRakeSpec::default()),
+                    flux_planes: vec![
+                        FluxPlaneSpec {
+                            name: "Up".into(),
+                            center_norm: [0.25, 0.5, 0.5],
+                            normal: [1.0, 0.0, 0.0],
+                            span_u: 1.0,
+                            span_v: 1.0,
+                        },
+                        FluxPlaneSpec {
+                            name: "Mid".into(),
+                            center_norm: [0.50, 0.5, 0.5],
+                            normal: [1.0, 0.0, 0.0],
+                            span_u: 1.0,
+                            span_v: 1.0,
+                        },
+                        FluxPlaneSpec {
+                            name: "Down".into(),
+                            center_norm: [0.75, 0.5, 0.5],
+                            normal: [1.0, 0.0, 0.0],
+                            span_u: 1.0,
+                            span_v: 1.0,
+                        },
+                    ],
+                },
+            )
+            .expect("probe eval");
+
+        let m0 = res.flux_planes[0].mass_flow_kg_s;
+        let m1 = res.flux_planes[1].mass_flow_kg_s;
+        let m2 = res.flux_planes[2].mass_flow_kg_s;
+        let drift_01 = ((m1 - m0) / m0.abs().max(1e-9)).abs() * 100.0;
+        let drift_12 = ((m2 - m1) / m0.abs().max(1e-9)).abs() * 100.0;
+        let target_err = ((m1 - 0.05) / 0.05).abs() * 100.0;
+        println!(
+            "FLUX_PLANE_DUCT: m0={m0:.5} m1={m1:.5} m2={m2:.5} drift_01={drift_01:.3}% drift_12={drift_12:.3}% target_err={target_err:.2}%"
+        );
+        assert!(
+            drift_01 < 0.5 && drift_12 < 0.5,
+            "Mass conservation drift >= 0.5%"
+        );
+        assert!(
+            target_err < 2.0,
+            "Prescribed MassFlowInlet mismatch {target_err:.2}%"
+        );
+        assert!(res
+            .point
+            .as_ref()
+            .is_some_and(|p| p.in_fluid && p.speed_ms > 1.0));
+        assert!(res
+            .rake
+            .as_ref()
+            .is_some_and(|rk| rk.to_csv().lines().count() >= 32));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn passive_scalar_boundedness_and_transport_gpu() {
+        use crate::scalar::ScalarSourceMode;
+        let gpu = GpuContext::new_headless_blocking().expect("GPU context");
+        let (nx, ny, nz) = (64_u32, 24_u32, 24_u32);
+        let sdf = vec![4.0_f32; (nx * ny * nz) as usize];
+        let sc_cfg = PassiveScalarConfig {
+            enabled: true,
+            schmidt_number: 0.71,
+            source_mode: ScalarSourceMode::InletTopHalf,
+            ambient_rh_pct: 30.0,
+            source_rh_pct: 90.0,
+        };
+        let cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_phys: 6.0,
+            u_lb: 0.08,
+            l_phys: 0.2,
+            char_length_lb: 20.0,
+            z_periodic: true,
+            y_periodic: false,
+            turbulence: TurbulenceModel::None,
+            precision: StoragePrecision::F32,
+            passive_scalar: sc_cfg,
+            ..Default::default()
+        };
+        let mut solver = Lbm3dSolver::new(gpu, cfg, &sdf).expect("scalar solver");
+        solver.step_batch(450, true).expect("run scalar");
+        let c = solver.read_scalar_field().expect("read scalar");
+        assert_eq!(c.len(), (nx * ny * nz) as usize);
+        let mut c_min = f32::INFINITY;
+        let mut c_max = f32::NEG_INFINITY;
+        for &v in &c {
+            assert!(v.is_finite(), "Passive scalar NaN");
+            c_min = c_min.min(v);
+            c_max = c_max.max(v);
+        }
+        let idx_top = (28 + nx * (18 + ny * 12)) as usize;
+        let idx_bot = (28 + nx * (4 + ny * 12)) as usize;
+        println!(
+            "PASSIVE_SCALAR: min={c_min:.4} max={c_max:.4} top_x28={:.4} bot_x28={:.4}",
+            c[idx_top], c[idx_bot]
+        );
+        assert!(
+            c_min >= 0.0 && c_max <= 1.0,
+            "Scalar out of bounds [{c_min}, {c_max}]"
+        );
+        assert!(c[idx_top] > 0.5 && c[idx_top] > c[idx_bot] + 0.3);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn fluid_density_scaling_and_dual_fans_gpu() {
+        let gpu = GpuContext::new_headless_blocking().expect("GPU context");
+        let (nx, ny, nz) = (48_u32, 32_u32, 32_u32);
+        let mut sdf = vec![0.0_f32; (nx * ny * nz) as usize];
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let wall = y <= 1 || y + 2 >= ny || z <= 1 || z + 2 >= nz;
+                    sdf[(x + nx * (y + ny * z)) as usize] = if wall { -1.0 } else { 3.0 };
+                }
+            }
+        }
+        let fan_spec = find_fan_preset("5015").expect("5015");
+        let mut intake = FanPort::new(fan_spec.clone(), [0.06, 0.5, 0.5], FlowAxis::PosX, 100.0);
+        intake.role = FanPortRole::Intake;
+        intake.has_suction = false;
+        let mut exhaust = FanPort::new(fan_spec.clone(), [0.94, 0.5, 0.5], FlowAxis::PosX, 100.0);
+        exhaust.role = FanPortRole::Exhaust;
+        exhaust.has_suction = true;
+
+        let mut water = FluidSpec::from_preset(
+            crate::FluidPreset::Water,
+            0.0,
+            crate::SolarActivity::Nominal,
+            20.0,
+        );
+        water.relative_humidity_pct = 100.0;
+
+        let mut cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_phys: 6.0,
+            u_lb: 0.06,
+            l_phys: 0.14,
+            char_length_lb: 28.0,
+            precision: StoragePrecision::F32,
+            simulation_mode: SimulationMode::InternalFlow,
+            fluid: water.clone(),
+            ..Default::default()
+        };
+        cfg.internal_flow.ports = vec![intake, exhaust];
+        cfg.internal_flow.face_modes = [
+            DomainWallMode::AmbientOutlet,
+            DomainWallMode::AmbientOutlet,
+            DomainWallMode::NoSlip,
+            DomainWallMode::NoSlip,
+            DomainWallMode::NoSlip,
+            DomainWallMode::NoSlip,
+        ];
+        cfg.internal_flow.dx_phys_override = Some(0.004);
+
+        let mut solver = Lbm3dSolver::new(gpu, cfg, &sdf).expect("water dual fan");
+        let mut sample = ForceSample::default();
+        let mut telem = InternalFlowTelemetry::default();
+        for _ in 0..160 {
+            let res = solver.step_and_update_internal_flow(15).expect("step fans");
+            sample = res.0;
+            telem = res.1;
+        }
+        println!(
+            "WATER_DUAL_FANS: Q={:.2} CFM ({:.3} kg/s) p_max={:.1} Pa bad={}",
+            telem.flow_cfm, telem.mass_flow_kg_s, telem.fan_p_max_pa, sample.bad_cells
+        );
+        assert_eq!(sample.bad_cells, 0);
+        let q_single_max = fan_spec.q_max_cfm_at_pwm(100.0);
+        let expected_pmax = fan_spec.p_max_pa_at_pwm_density(100.0, water.density_kg_m3);
+        assert!((telem.fan_p_max_pa - expected_pmax).abs() < 1.0);
+        assert!(telem.flow_cfm > 0.35 * q_single_max && telem.flow_cfm <= 1.3 * q_single_max);
+        assert!(telem.mass_flow_kg_s > 0.5);
     }
 }

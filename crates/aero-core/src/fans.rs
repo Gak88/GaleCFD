@@ -174,6 +174,8 @@ pub struct FanSpec {
     pub p_max_pa: f32,
     /// Swirl velocity component relative to axial jet speed (`0.0` for counter-rotating/blowers).
     pub swirl_ratio: f32,
+    /// Optional user datasheet P–Q points `[Q_cfm, ΔP_pa]` at sea-level `1.225 kg/m³` and 100% PWM.
+    pub custom_pq_points: Vec<[f64; 2]>,
 }
 
 impl FanSpec {
@@ -195,33 +197,114 @@ impl FanSpec {
         q * Self::pwm_fraction(pwm_pct)
     }
 
-    /// Affinity-law scaled shutoff static pressure `P_max(n) = P_max * n^2 [Pa]`.
+    /// Affinity-law scaled shutoff static pressure `P_max(n) = P_max * n^2 [Pa]` at `1.225 kg/m³`.
     #[must_use]
     pub fn p_max_pa_at_pwm(&self, pwm_pct: f32) -> f64 {
-        let n = Self::pwm_fraction(pwm_pct);
-        let p = f64::from(sanitize_pos_f32(self.p_max_pa, 20.0, 0.1, 100_000.0));
-        p * n * n
+        self.p_max_pa_at_pwm_density(pwm_pct, AIR_DENSITY_KG_M3)
     }
 
-    /// Evaluates fan static pressure curve `ΔP(Q) = P_max * (1 - (Q / Q_max)^1.6) [Pa]`.
+    /// Density- and affinity-scaled shutoff pressure `P_max(n, rho) = P_max * n^2 * (rho / 1.225) [Pa]`.
+    #[must_use]
+    pub fn p_max_pa_at_pwm_density(&self, pwm_pct: f32, rho_kg_m3: f64) -> f64 {
+        let n = Self::pwm_fraction(pwm_pct);
+        let p = f64::from(sanitize_pos_f32(self.p_max_pa, 20.0, 0.1, 100_000.0));
+        let rho_ratio = if rho_kg_m3.is_finite() && rho_kg_m3 > 0.0 {
+            rho_kg_m3 / AIR_DENSITY_KG_M3
+        } else {
+            1.0
+        };
+        p * n * n * rho_ratio
+    }
+
+    fn eval_datasheet_curve_pa(&self, q_cfm: f64, pwm_pct: f32, rho_ratio: f64) -> f64 {
+        let n = Self::pwm_fraction(pwm_pct);
+        let p_scale = n * n * rho_ratio;
+        let q_target = q_cfm / n.max(1.0e-6);
+        let pts = &self.custom_pq_points;
+        if q_target <= pts[0][0] {
+            return (pts[0][1] * p_scale).max(0.0);
+        }
+        let last = pts.len() - 1;
+        if q_target >= pts[last][0] {
+            return (pts[last][1] * p_scale).max(0.0);
+        }
+        let idx = pts
+            .partition_point(|pt| pt[0] <= q_target)
+            .saturating_sub(1)
+            .min(last - 1);
+        let q0 = pts[idx][0];
+        let q1 = pts[idx + 1][0];
+        let p0 = pts[idx][1];
+        let p1 = pts[idx + 1][1];
+        let t = if (q1 - q0) > 1.0e-9 {
+            ((q_target - q0) / (q1 - q0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        ((p0 + (p1 - p0) * t) * p_scale).max(0.0)
+    }
+
+    /// Evaluates fan static pressure curve at sea-level density `1.225 kg/m³`.
     #[must_use]
     pub fn pressure_at_flow_pa(&self, q_cfm: f64, pwm_pct: f32) -> f64 {
+        self.pressure_at_flow_pa_density(q_cfm, pwm_pct, AIR_DENSITY_KG_M3)
+    }
+
+    /// Evaluates density-scaled fan P–Q curve `ΔP(ρ, Q) = ΔP0(Q) * (ρ / 1.225) [Pa]`.
+    #[must_use]
+    pub fn pressure_at_flow_pa_density(&self, q_cfm: f64, pwm_pct: f32, rho_kg_m3: f64) -> f64 {
+        if !q_cfm.is_finite() {
+            return 0.0;
+        }
+        let rho_ratio = if rho_kg_m3.is_finite() && rho_kg_m3 > 0.0 {
+            rho_kg_m3 / AIR_DENSITY_KG_M3
+        } else {
+            1.0
+        };
+        if self.custom_pq_points.len() >= 2 {
+            return self.eval_datasheet_curve_pa(q_cfm.max(0.0), pwm_pct, rho_ratio);
+        }
         let q_max = self.q_max_cfm_at_pwm(pwm_pct);
-        let p_max = self.p_max_pa_at_pwm(pwm_pct);
-        if !q_cfm.is_finite() || q_max <= 1.0e-12 {
+        let p_max = self.p_max_pa_at_pwm_density(pwm_pct, rho_kg_m3);
+        if q_max <= 1.0e-12 {
             return 0.0;
         }
         let ratio = (q_cfm / q_max).clamp(0.0, 1.0);
         p_max * (1.0 - ratio.powf(PQ_CURVE_EXPONENT))
     }
 
-    /// Inverse P–Q curve: airflow `Q [CFM]` delivered against system static backpressure `ΔP [Pa]`.
+    /// Inverse P–Q curve at sea level: airflow `Q [CFM]` vs backpressure `ΔP [Pa]`.
     #[must_use]
     pub fn flow_at_pressure_cfm(&self, delta_p_pa: f64, pwm_pct: f32) -> f64 {
+        self.flow_at_pressure_cfm_density(delta_p_pa, pwm_pct, AIR_DENSITY_KG_M3)
+    }
+
+    /// Inverse density-scaled P–Q curve: airflow `Q [CFM]` vs backpressure `ΔP [Pa]`.
+    #[must_use]
+    pub fn flow_at_pressure_cfm_density(
+        &self,
+        delta_p_pa: f64,
+        pwm_pct: f32,
+        rho_kg_m3: f64,
+    ) -> f64 {
         let q_max = self.q_max_cfm_at_pwm(pwm_pct);
-        let p_max = self.p_max_pa_at_pwm(pwm_pct);
-        if !delta_p_pa.is_finite() || p_max <= 1.0e-12 {
+        let p_max = self.p_max_pa_at_pwm_density(pwm_pct, rho_kg_m3);
+        if !delta_p_pa.is_finite() || p_max <= 1.0e-12 || q_max <= 1.0e-12 {
             return 0.0;
+        }
+        if self.custom_pq_points.len() >= 2 {
+            let mut lo = 0.0_f64;
+            let mut hi = q_max;
+            for _ in 0..40 {
+                let mid = 0.5 * (lo + hi);
+                let p_mid = self.pressure_at_flow_pa_density(mid, pwm_pct, rho_kg_m3);
+                if p_mid >= delta_p_pa {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            return 0.5 * (lo + hi);
         }
         let ratio = (delta_p_pa / p_max).clamp(0.0, 1.0);
         q_max * (1.0 - ratio).powf(1.0 / PQ_CURVE_EXPONENT)
@@ -247,17 +330,56 @@ impl FanSpec {
         }
     }
 
-    /// Samples `samples` `[Q_cfm, ΔP_pa]` points uniformly along the P–Q curve at `pwm_pct`.
+    /// Samples `samples` `[Q_cfm, ΔP_pa]` points uniformly along the sea-level P–Q curve at `pwm_pct`.
     #[must_use]
     pub fn pq_curve_points(&self, pwm_pct: f32, samples: usize) -> Vec<[f64; 2]> {
+        self.pq_curve_points_density(pwm_pct, AIR_DENSITY_KG_M3, samples)
+    }
+
+    /// Samples `samples` `[Q_cfm, ΔP_pa]` points along the density-scaled P–Q curve.
+    #[must_use]
+    pub fn pq_curve_points_density(
+        &self,
+        pwm_pct: f32,
+        rho_kg_m3: f64,
+        samples: usize,
+    ) -> Vec<[f64; 2]> {
         let n_pts = samples.max(2);
         let q_max = self.q_max_cfm_at_pwm(pwm_pct);
         (0..n_pts)
             .map(|i| {
                 let q = q_max * (i as f64) / ((n_pts - 1) as f64);
-                [q, self.pressure_at_flow_pa(q, pwm_pct)]
+                [q, self.pressure_at_flow_pa_density(q, pwm_pct, rho_kg_m3)]
             })
             .collect()
+    }
+
+    /// Replaces `custom_pq_points` with sanitized, monotonically sorted datasheet `[Q_cfm, ΔP_pa]` pairs
+    /// and syncs `q_max_cfm` and `p_max_pa` cleanly.
+    pub fn set_custom_pq_points(&mut self, pts: Vec<[f64; 2]>) {
+        let mut clean: Vec<[f64; 2]> = pts
+            .into_iter()
+            .filter(|p| p[0].is_finite() && p[1].is_finite() && p[0] >= 0.0 && p[1] >= 0.0)
+            .collect();
+        if clean.len() < 2 {
+            self.custom_pq_points.clear();
+            return;
+        }
+        clean.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        // Enforce monotone non-increasing pressure vs flow so P–Q inversion stays unique
+        for i in (0..clean.len() - 1).rev() {
+            if clean[i][1] < clean[i + 1][1] {
+                clean[i][1] = clean[i + 1][1];
+            }
+        }
+        self.p_max_pa = sanitize_pos_f32(clean[0][1] as f32, self.p_max_pa, 0.5, 50_000.0);
+        self.q_max_cfm = sanitize_pos_f32(
+            clean[clean.len() - 1][0] as f32,
+            self.q_max_cfm,
+            0.1,
+            20_000.0,
+        );
+        self.custom_pq_points = clean;
     }
 
     /// Constructs a sanitized custom fan specification (never panics on invalid floats).
@@ -315,6 +437,7 @@ impl FanSpec {
             } else {
                 0.0
             },
+            custom_pq_points: Vec::new(),
         }
     }
 }
@@ -343,6 +466,7 @@ fn axial(
         q_max_cfm: q_cfm,
         p_max_pa: p_pa,
         swirl_ratio: swirl,
+        custom_pq_points: Vec::new(),
     }
 }
 
@@ -367,6 +491,7 @@ fn blower(
         q_max_cfm: q_cfm,
         p_max_pa: p_pa,
         swirl_ratio: 0.0,
+        custom_pq_points: Vec::new(),
     }
 }
 
@@ -960,12 +1085,22 @@ pub fn find_fan_preset(query: &str) -> Option<FanSpec> {
         .find(|f| f.id.eq_ignore_ascii_case(canonical))
 }
 
-/// Solves `P* = r_eff * (sum_i Q_i(P*))^2` via 40-step monotone bisection on `[0, max P_max]`.
+/// Solves `P* = r_eff * (sum_i Q_i(P*))^2` via 40-step monotone bisection at sea level.
 /// Returns `(operating_delta_p_pa, per_fan_flows_cfm)`.
 #[must_use]
 pub fn solve_parallel_pq_operating_point(
     fans: &[(&FanSpec, f32)],
     r_eff_pa_per_cfm2: f64,
+) -> (f64, Vec<f64>) {
+    solve_parallel_pq_operating_point_density(fans, r_eff_pa_per_cfm2, AIR_DENSITY_KG_M3)
+}
+
+/// Solves parallel fan P–Q operating point scaled by working fluid density `rho_kg_m3`.
+#[must_use]
+pub fn solve_parallel_pq_operating_point_density(
+    fans: &[(&FanSpec, f32)],
+    r_eff_pa_per_cfm2: f64,
+    rho_kg_m3: f64,
 ) -> (f64, Vec<f64>) {
     if fans.is_empty() {
         return (0.0, Vec::new());
@@ -977,7 +1112,7 @@ pub fn solve_parallel_pq_operating_point(
     };
     let p_hi_init = fans
         .iter()
-        .map(|(f, pwm)| f.p_max_pa_at_pwm(*pwm))
+        .map(|(f, pwm)| f.p_max_pa_at_pwm_density(*pwm, rho_kg_m3))
         .fold(0.0_f64, f64::max);
     if p_hi_init <= 1.0e-12 {
         return (0.0, vec![0.0; fans.len()]);
@@ -989,7 +1124,7 @@ pub fn solve_parallel_pq_operating_point(
         let mid = 0.5 * (lo + hi);
         let q_sum: f64 = fans
             .iter()
-            .map(|(f, pwm)| f.flow_at_pressure_cfm(mid, *pwm))
+            .map(|(f, pwm)| f.flow_at_pressure_cfm_density(mid, *pwm, rho_kg_m3))
             .sum();
         let p_sys = r * q_sum * q_sum;
         // System curve p_sys(P) is strictly non-increasing while P is strictly increasing -> unique root
@@ -1002,7 +1137,7 @@ pub fn solve_parallel_pq_operating_point(
     let p_star = 0.5 * (lo + hi);
     let q_each = fans
         .iter()
-        .map(|(f, pwm)| f.flow_at_pressure_cfm(p_star, *pwm))
+        .map(|(f, pwm)| f.flow_at_pressure_cfm_density(p_star, *pwm, rho_kg_m3))
         .collect();
     (p_star, q_each)
 }
@@ -1114,6 +1249,27 @@ mod tests {
         let q_tot: f64 = q_vec.iter().sum();
         assert!((r_sys * q_tot * q_tot - p_star).abs() < 1e-5);
         assert!((f8038.pressure_at_flow_pa(q_vec[0], 100.0) - p_star).abs() < 1e-5);
+
+        // Density scaling check: ΔP(ρ) = ΔP0 * (ρ / 1.225)
+        let rho_10km = 0.4135;
+        let p_sea = f8038.pressure_at_flow_pa_density(20.0, 100.0, AIR_DENSITY_KG_M3);
+        let p_alt = f8038.pressure_at_flow_pa_density(20.0, 100.0, rho_10km);
+        assert!(
+            ((p_alt / p_sea) - (rho_10km / AIR_DENSITY_KG_M3)).abs() < 1e-9,
+            "Fan pressure must scale linearly with fluid density"
+        );
+
+        // Datasheet custom P-Q points interpolation & round-trip inversion
+        let mut datasheet = f8038.clone();
+        datasheet.set_custom_pq_points(vec![
+            [0.0, 200.0],
+            [25.0, 140.0],
+            [50.0, 75.0],
+            [80.0, 0.0],
+        ]);
+        assert!((datasheet.pressure_at_flow_pa(25.0, 100.0) - 140.0).abs() < 1e-6);
+        let q_inv = datasheet.flow_at_pressure_cfm(107.5, 100.0);
+        assert!((q_inv - 37.5).abs() < 1e-4);
 
         // Custom zero-panic sanitization under NaN/Inf/negative inputs
         let bad = FanSpec::custom(

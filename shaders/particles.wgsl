@@ -15,6 +15,8 @@ struct ParticleUniforms {
     dt_adv: f32,
     trail_scale: f32,
     opacity: f32,
+    clip_min_lat: vec4<f32>,
+    clip_max_lat: vec4<f32>,
 };
 
 struct Particle {
@@ -222,6 +224,17 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
     let pt = particles_ro[pid];
     let head_lat = pt.pos.xyz;
+    if p.clip_min_lat.w > 0.5 {
+        if head_lat.x < p.clip_min_lat.x || head_lat.x > p.clip_max_lat.x
+            || head_lat.y < p.clip_min_lat.y || head_lat.y > p.clip_max_lat.y
+            || head_lat.z < p.clip_min_lat.z || head_lat.z > p.clip_max_lat.z
+        {
+            out.clip_pos = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+            out.color = vec4<f32>(0.0);
+            out.v_across = 0.0;
+            return out;
+        }
+    }
     let age = pt.pos.w;
     let max_age = max(pt.prev_pos.w, 1.0);
 

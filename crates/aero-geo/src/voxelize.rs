@@ -46,6 +46,8 @@ pub struct VoxelGrid {
     pub nz: u32,
     /// Signed distance in lattice units (`< 0` inside solid, `> 0` in fluid), indexed `x + nx * (y + ny * z)`.
     pub sdf: Vec<f32>,
+    /// Per-cell solid body ID (`0` = fluid, `1..=65535` = solid body index in `SceneTree`).
+    pub body_ids: Vec<u16>,
     pub solid_count: usize,
     pub frontal_area_lb: f64,
     pub planform_area_lb: f64,
@@ -461,11 +463,14 @@ pub fn voxelize_transformed_mesh(mesh: Mesh, nx: u32, ny: u32, nz: u32) -> Voxel
         );
     }
 
+    let body_ids: Vec<u16> = sdf.iter().map(|&d| if d < 0.0 { 1 } else { 0 }).collect();
+
     VoxelGrid {
         nx,
         ny,
         nz,
         sdf,
+        body_ids,
         solid_count,
         frontal_area_lb,
         planform_area_lb,
@@ -474,5 +479,145 @@ pub fn voxelize_transformed_mesh(mesh: Mesh, nx: u32, ny: u32, nz: u32) -> Voxel
         blockage_warning,
         warnings,
         transformed_mesh: mesh,
+    }
+}
+
+/// Input body already mapped to lattice `(0..nx, 0..ny, 0..nz)` coordinates for composite assemblies.
+#[derive(Clone, Copy, Debug)]
+pub struct CompositeBodyInput<'a> {
+    pub body_id: u16,
+    pub mesh: &'a Mesh,
+    pub is_solid: bool,
+}
+
+/// Merges and voxelizes a multi-body assembly into a composite SDF (`min` CSG union of solids)
+/// with per-cell `body_ids` tracking, while also retaining non-solid visual zone meshes cleanly.
+#[must_use]
+pub fn voxelize_composite_meshes(
+    bodies: &[CompositeBodyInput<'_>],
+    nx: u32,
+    ny: u32,
+    nz: u32,
+) -> VoxelGrid {
+    let nx = nx.max(4);
+    let ny = ny.max(4);
+    let nz = nz.max(4);
+    let n_total = (nx as usize) * (ny as usize) * (nz as usize);
+
+    let mut raw_tris = Vec::new();
+    for b in bodies {
+        for &[i0, i1, i2] in &b.mesh.indices {
+            if let (Some(&v0), Some(&v1), Some(&v2)) = (
+                b.mesh.vertices.get(i0 as usize),
+                b.mesh.vertices.get(i1 as usize),
+                b.mesh.vertices.get(i2 as usize),
+            ) {
+                raw_tris.push([v0, v1, v2]);
+            }
+        }
+    }
+    let merged_mesh = if raw_tris.is_empty() {
+        crate::generate_cube(1.0)
+    } else {
+        Mesh::from_triangles("CompositeAssembly", &raw_tris)
+            .unwrap_or_else(|_| crate::generate_cube(1.0))
+    };
+
+    let solid_bodies: Vec<&CompositeBodyInput<'_>> = bodies.iter().filter(|b| b.is_solid).collect();
+    if solid_bodies.is_empty() {
+        return VoxelGrid {
+            nx,
+            ny,
+            nz,
+            sdf: vec![3.0_f32; n_total],
+            body_ids: vec![0_u16; n_total],
+            solid_count: 0,
+            frontal_area_lb: 1.0,
+            planform_area_lb: 1.0,
+            char_length_lb: (ny as f64) * 0.25,
+            blockage_ratio: 0.0,
+            blockage_warning: false,
+            warnings: Vec::new(),
+            transformed_mesh: merged_mesh,
+        };
+    }
+
+    if solid_bodies.len() == 1 {
+        let mut grid = voxelize_transformed_mesh(solid_bodies[0].mesh.clone(), nx, ny, nz);
+        let bid = solid_bodies[0].body_id.max(1);
+        for (slot, &d) in grid.body_ids.iter_mut().zip(grid.sdf.iter()) {
+            *slot = if d < 0.0 { bid } else { 0 };
+        }
+        grid.transformed_mesh = merged_mesh;
+        return grid;
+    }
+
+    let mut sdf = vec![3.0_f32; n_total];
+    let mut body_ids = vec![0_u16; n_total];
+    let mut warnings = Vec::new();
+
+    for sb in solid_bodies {
+        let single = voxelize_transformed_mesh(sb.mesh.clone(), nx, ny, nz);
+        let bid = sb.body_id.max(1);
+        for i in 0..n_total {
+            let d = single.sdf[i];
+            if d < sdf[i] {
+                sdf[i] = d;
+                if d < 0.0 {
+                    body_ids[i] = bid;
+                }
+            }
+        }
+        for w in single.warnings {
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
+    }
+
+    let mut frontal_cols = vec![0_u8; (ny * nz) as usize];
+    let mut planform_cols = vec![0_u8; (nx * nz) as usize];
+    let mut solid_count = 0usize;
+    for z in 0..nz {
+        for y in 0..ny {
+            let row = (nx * (y + ny * z)) as usize;
+            let f_col = (y + ny * z) as usize;
+            for x in 0..nx {
+                let idx = row + x as usize;
+                if sdf[idx] < 0.0 {
+                    solid_count += 1;
+                    frontal_cols[f_col] = 1;
+                    planform_cols[(x + nx * z) as usize] = 1;
+                    if body_ids[idx] == 0 {
+                        body_ids[idx] = 1;
+                    }
+                } else {
+                    body_ids[idx] = 0;
+                }
+            }
+        }
+    }
+
+    let frontal_area_lb = (frontal_cols.iter().filter(|&&v| v != 0).count() as f64).max(1.0);
+    let planform_area_lb = (planform_cols.iter().filter(|&&v| v != 0).count() as f64).max(1.0);
+    let char_length_lb = (merged_mesh.bounds_max[0] - merged_mesh.bounds_min[0])
+        .max(merged_mesh.bounds_max[1] - merged_mesh.bounds_min[1])
+        .max(1.0) as f64;
+    let blockage_ratio = frontal_area_lb / (ny as f64 * nz as f64);
+
+    VoxelGrid {
+        nx,
+        ny,
+        nz,
+        sdf,
+        body_ids,
+        solid_count,
+        frontal_area_lb,
+        planform_area_lb,
+        char_length_lb,
+        blockage_ratio,
+        blockage_warning: blockage_ratio > 0.08,
+        warnings,
+        transformed_mesh: merged_mesh,
     }
 }

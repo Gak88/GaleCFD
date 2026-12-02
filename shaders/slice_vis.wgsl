@@ -4,19 +4,22 @@ struct SliceUniforms {
     ny: u32,
     nz: u32,
     axis: u32,       // 0 = X plane, 1 = Y plane, 2 = Z plane
-    scalar_mode: u32, // 0 = |u|, 1 = Cp, 2 = |omega|
+    scalar_mode: u32, // 0 = |u|, 1 = Cp, 2 = |omega|, 3 = PassiveScalar
     colormap: u32,    // 0 = Turbo, 1 = Viridis, 2 = Coolwarm
-    _pad0: u32,
+    has_scalar: u32,
     _pad1: u32,
     slice_frac: f32,
     u_ref: f32,
     opacity: f32,
     _pad2: f32,
+    clip_min_lat: vec4<f32>,
+    clip_max_lat: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> s: SliceUniforms;
 @group(0) @binding(1) var<storage, read> macro_field: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> sdf: array<f32>;
+@group(0) @binding(3) var<storage, read> scalar_field: array<f32>;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -157,10 +160,57 @@ fn eval_colormap(t: f32) -> vec3<f32> {
     return colormap_coolwarm(t);
 }
 
+fn sample_scalar(p: vec3<f32>) -> f32 {
+    if s.has_scalar == 0u {
+        return 0.0;
+    }
+    let x0 = i32(floor(p.x));
+    let y0 = i32(floor(p.y));
+    let z0 = i32(floor(p.z));
+    let tx = clamp(p.x - f32(x0), 0.0, 1.0);
+    let ty = clamp(p.y - f32(y0), 0.0, 1.0);
+    let tz = clamp(p.z - f32(z0), 0.0, 1.0);
+
+    let c00 = mix(scalar_field[idx3(x0, y0, z0)], scalar_field[idx3(x0 + 1, y0, z0)], tx);
+    let c10 = mix(scalar_field[idx3(x0, y0 + 1, z0)], scalar_field[idx3(x0 + 1, y0 + 1, z0)], tx);
+    let c01 = mix(scalar_field[idx3(x0, y0, z0 + 1)], scalar_field[idx3(x0 + 1, y0, z0 + 1)], tx);
+    let c11 = mix(scalar_field[idx3(x0, y0 + 1, z0 + 1)], scalar_field[idx3(x0 + 1, y0 + 1, z0 + 1)], tx);
+    return mix(mix(c00, c10, ty), mix(c01, c11, ty), tz);
+}
+
+fn colormap_smoke(c_in: f32) -> vec3<f32> {
+    let c = clamp(c_in, 0.0, 1.0);
+    let bg = vec3<f32>(0.07, 0.11, 0.18);
+    let cyan = vec3<f32>(0.14, 0.72, 0.94);
+    let plume = vec3<f32>(0.94, 0.98, 1.0);
+    let hot = vec3<f32>(1.0, 0.76, 0.28);
+    if c < 0.35 {
+        return mix(bg, cyan, c / 0.35);
+    } else if c < 0.75 {
+        return mix(cyan, plume, (c - 0.35) / 0.40);
+    }
+    return mix(plume, hot, (c - 0.75) / 0.25);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if s.clip_min_lat.w > 0.5 {
+        if in.lat_pos.x < s.clip_min_lat.x || in.lat_pos.x > s.clip_max_lat.x
+            || in.lat_pos.y < s.clip_min_lat.y || in.lat_pos.y > s.clip_max_lat.y
+            || in.lat_pos.z < s.clip_min_lat.z || in.lat_pos.z > s.clip_max_lat.z
+        {
+            discard;
+        }
+    }
     if sample_sdf(in.lat_pos) < 0.0 {
         discard;
+    }
+
+    if s.scalar_mode == 3u {
+        let c = clamp(sample_scalar(in.lat_pos), 0.0, 1.0);
+        let rgb = colormap_smoke(c);
+        let a = s.opacity * clamp(0.18 + 0.82 * c, 0.0, 1.0);
+        return vec4<f32>(rgb, a);
     }
 
     let m = sample_macro(in.lat_pos);

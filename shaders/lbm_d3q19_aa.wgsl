@@ -66,6 +66,32 @@ struct FanPortsUniform {
     ports: array<FanPortGpu, 8>,
 };
 
+struct PorousZoneGpu {
+    center_shape: vec4<f32>,
+    half_extents: vec4<f32>,
+    e1: vec4<f32>,
+    e2: vec4<f32>,
+    e3: vec4<f32>,
+    d_lb: vec4<f32>,
+    f_lb: vec4<f32>,
+};
+
+struct MultiZoneUniform {
+    num_porous: u32,
+    duct_inlet_mode: u32,
+    duct_outlet_mode: u32,
+    _pad0: u32,
+    inlet_rho_lb: f32,
+    outlet_rho_lb: f32,
+    inlet_u_lb: f32,
+    _pad1: f32,
+    inlet_box_min: vec4<f32>,
+    inlet_box_max: vec4<f32>,
+    outlet_box_min: vec4<f32>,
+    outlet_box_max: vec4<f32>,
+    zones: array<PorousZoneGpu, 8>,
+};
+
 struct Pop19 {
     f0: f32,  f1: f32,  f2: f32,  f3: f32,  f4: f32,
     f5: f32,  f6: f32,  f7: f32,  f8: f32,  f9: f32,
@@ -83,6 +109,7 @@ struct Pop19 {
 @group(0) @binding(7) var<storage, read_write> partial_reduce: array<PartialReduce>;
 @group(0) @binding(8) var<storage, read_write> f_buf_b: array<f32>;
 @group(0) @binding(9) var<uniform> fan_cfg: FanPortsUniform;
+@group(0) @binding(10) var<uniform> zones_cfg: MultiZoneUniform;
 
 const EX = array<i32, 19>(0, 1, -1, 0, 0, 0, 0, 1, -1, 1, -1, 1, -1, 1, -1, 0, 0, 0, 0);
 const EY = array<i32, 19>(0, 0, 0, 1, -1, 0, 0, 1, 1, -1, -1, 0, 0, 0, 0, 1, -1, 1, -1);
@@ -350,6 +377,73 @@ fn wale_nu(x: u32, y: u32, z: u32, idx: u32, pure_interior: bool, d_here: f32) -
     return TurbResult(nu_t, g00, g11, g22, s01, s02, s12);
 }
 
+fn apply_porous_forcing(
+    x: u32,
+    y: u32,
+    z: u32,
+    rho: f32,
+    m100: f32,
+    m010: f32,
+    m001: f32,
+    f_ext: vec3<f32>,
+) -> vec3<f32> {
+    let n_pz = min(zones_cfg.num_porous, 8u);
+    if n_pz == 0u {
+        return f_ext;
+    }
+    var f_cur = f_ext;
+    let inv_rho = 1.0 / max(rho, 0.05);
+    let pos = vec3<f32>(f32(x), f32(y), f32(z));
+    for (var zi = 0u; zi < n_pz; zi = zi + 1u) {
+        let pz = zones_cfg.zones[zi];
+        if pz.half_extents.w < 0.5 {
+            continue;
+        }
+        let dpos = pos - pz.center_shape.xyz;
+        let lx = dot(dpos, pz.e1.xyz);
+        let ly = dot(dpos, pz.e2.xyz);
+        let lz = dot(dpos, pz.e3.xyz);
+        var inside = false;
+        if pz.center_shape.w < 0.5 {
+            inside = abs(lx) <= pz.half_extents.x
+                && abs(ly) <= pz.half_extents.y
+                && abs(lz) <= pz.half_extents.z;
+        } else {
+            inside = abs(lx) <= pz.half_extents.x
+                && (ly * ly + lz * lz) <= (pz.half_extents.y * pz.half_extents.y);
+        }
+        if !inside {
+            continue;
+        }
+        let v_unforced = (vec3<f32>(m100, m010, m001) + 0.5 * f_cur) * inv_rho;
+        let v_loc = vec3<f32>(
+            dot(v_unforced, pz.e1.xyz),
+            dot(v_unforced, pz.e2.xyz),
+            dot(v_unforced, pz.e3.xyz),
+        );
+        let alpha = vec3<f32>(1.0) + 0.5 * max(pz.d_lb.xyz, vec3<f32>(0.0));
+        let beta = 0.5 * max(pz.f_lb.xyz, vec3<f32>(0.0));
+        let v_mag = length(v_loc);
+        let a_avg = (alpha.x + alpha.y + alpha.z) * 0.3333333333;
+        let b_avg = (beta.x + beta.y + beta.z) * 0.3333333333;
+        var s = 2.0 * v_mag / max(a_avg + sqrt(max(a_avg * a_avg + 4.0 * b_avg * v_mag, 0.0)), 1.0e-12);
+        for (var it = 0u; it < 4u; it = it + 1u) {
+            let denom = max(alpha + beta * s, vec3<f32>(1.0e-6));
+            let u_tmp = v_loc / denom;
+            let u_norm = length(u_tmp);
+            let g = u_norm - s;
+            let term = u_tmp * u_tmp * beta / denom;
+            let deriv_sum = term.x + term.y + term.z;
+            let g_prime = -1.0 - deriv_sum / max(u_norm, 1.0e-12);
+            s = max(s - g / min(g_prime, -1.0), 0.0);
+        }
+        let u_loc = v_loc / max(alpha + beta * s, vec3<f32>(1.0e-6));
+        let u_world = pz.e1.xyz * u_loc.x + pz.e2.xyz * u_loc.y + pz.e3.xyz * u_loc.z;
+        f_cur = f_cur + 2.0 * rho * (u_world - v_unforced);
+    }
+    return f_cur;
+}
+
 fn collide_cumulant_cell(
     p: Pop19,
     x: u32,
@@ -403,9 +497,13 @@ fn collide_cumulant_cell(
     let rho = p.f0 + ax_xp + ax_yp + ax_zp + m220 + m202 + m022;
 
     let inv_rho = 1.0 / max(rho, 0.05);
-    let fx = u.force_x;
-    let fy = u.force_y;
-    let fz = u.force_z;
+    var f_tot = vec3<f32>(u.force_x, u.force_y, u.force_z);
+    if (u.flags & 131072u) != 0u {
+        f_tot = apply_porous_forcing(x, y, z, rho, m100, m010, m001, f_tot);
+    }
+    let fx = f_tot.x;
+    let fy = f_tot.y;
+    let fz = f_tot.z;
     let ux = (m100 + 0.5 * fx) * inv_rho;
     let uy = (m010 + 0.5 * fy) * inv_rho;
     let uz = (m001 + 0.5 * fz) * inv_rho;
@@ -465,7 +563,8 @@ fn collide_cumulant_cell(
 
     var rho_target = rho;
     var uy_eff = uy;
-    let skip_sponges = (u.flags & 68610u) != 0u; // x_periodic | is_nested | disable_sponges | internal_flow
+    let has_duct_or_porous = zones_cfg.num_porous > 0u || zones_cfg.duct_inlet_mode != 0u || zones_cfg.duct_outlet_mode != 0u;
+    let skip_sponges = (u.flags & 68610u) != 0u || has_duct_or_porous; // x_periodic | is_nested | disable_sponges | internal_flow | porous/duct
     if !skip_sponges {
         if x < 4u {
             let s_in = 1.0 - f32(x) * 0.25;
@@ -496,10 +595,10 @@ fn collide_cumulant_cell(
         if amb != 0u {
             let sp_w = min(6u, max(3u, min(u.nx, min(u.ny, u.nz)) / 8u));
             var s_amb = 0.0;
-            if (amb & 1u) != 0u && x < sp_w {
+            if (amb & 1u) != 0u && zones_cfg.duct_inlet_mode == 0u && x < sp_w {
                 s_amb = max(s_amb, f32(sp_w - x) / f32(sp_w));
             }
-            if (amb & 2u) != 0u && x + sp_w >= u.nx {
+            if (amb & 2u) != 0u && zones_cfg.duct_outlet_mode == 0u && x + sp_w >= u.nx {
                 s_amb = max(s_amb, f32(x + sp_w + 1u - u.nx) / f32(sp_w));
             }
             if (amb & 4u) != 0u && y < sp_w {
@@ -850,6 +949,17 @@ fn apply_internal_bcs(p_in: Pop19, x: u32, y: u32, z: u32, d_here: f32) -> Pop19
         }
     }
 
+    if x == 0u && zones_cfg.duct_inlet_mode != 0u
+        && point_in_patch(x, y, z, zones_cfg.inlet_box_min, zones_cfg.inlet_box_max)
+    {
+        return apply_open_x_bcs(p, x, y, z);
+    }
+    if x + 1u == u.nx && zones_cfg.duct_outlet_mode != 0u
+        && point_in_patch(x, y, z, zones_cfg.outlet_box_min, zones_cfg.outlet_box_max)
+    {
+        return apply_open_x_bcs(p, x, y, z);
+    }
+
     let amb = fan_cfg.ambient_face_mask;
     if amb == 0u {
         return p;
@@ -899,7 +1009,19 @@ fn apply_internal_bcs(p_in: Pop19, x: u32, y: u32, z: u32, d_here: f32) -> Pop19
     return feq_pop(1.0, v_vec.x, v_vec.y, v_vec.z);
 }
 
-fn apply_open_x_bcs(p_in: Pop19, x: u32) -> Pop19 {
+fn point_in_patch(x: u32, y: u32, z: u32, bmin: vec4<f32>, bmax: vec4<f32>) -> bool {
+    if bmin.w < 0.5 {
+        return true;
+    }
+    let fx = f32(x);
+    let fy = f32(y);
+    let fz = f32(z);
+    return fx >= bmin.x && fx <= bmax.x
+        && fy >= bmin.y && fy <= bmax.y
+        && fz >= bmin.z && fz <= bmax.z;
+}
+
+fn apply_open_x_bcs(p_in: Pop19, x: u32, y: u32, z: u32) -> Pop19 {
     var p = p_in;
     let is_open_x = (u.flags & 1026u) == 0u; // !x_periodic && !is_nested
     if !is_open_x {
@@ -909,23 +1031,57 @@ fn apply_open_x_bcs(p_in: Pop19, x: u32) -> Pop19 {
         let elapsed = f32(u.step - min(u.step, u.ramp_start_step));
         let t_norm = min(elapsed / max(f32(u.ramp_steps), 1.0), 1.0);
         let blend = 0.5 * (1.0 - cos(3.14159265 * t_norm));
-        let u_in = mix(u.u_prev_lb, u.u_lb, blend);
-
-        let s0 = p.f0 + p.f3 + p.f4 + p.f5 + p.f6 + p.f15 + p.q16 + p.f17 + p.f18;
-        let sm = p.f2 + p.f8 + p.f10 + p.f12 + p.f14;
-        let rho_in = (s0 + 2.0 * sm) / max(1.0 - u_in, 0.1);
-        return feq_pop(rho_in, u_in, 0.0, 0.0);
+        if zones_cfg.duct_inlet_mode == 1u {
+            if !point_in_patch(x, y, z, zones_cfg.inlet_box_min, zones_cfg.inlet_box_max) {
+                return p;
+            }
+            let j_x = clamp(zones_cfg.inlet_u_lb, -0.25, 0.25);
+            let s0 = p.f0 + p.f3 + p.f4 + p.f5 + p.f6 + p.f15 + p.q16 + p.f17 + p.f18;
+            let sm = p.f2 + p.f8 + p.f10 + p.f12 + p.f14;
+            let rho_in = clamp(s0 + 2.0 * sm + j_x, 0.5, 2.0);
+            let u_in = clamp(j_x / rho_in, -0.25, 0.25);
+            return feq_pop(rho_in, u_in, 0.0, 0.0);
+        } else if zones_cfg.duct_inlet_mode == 2u {
+            if !point_in_patch(x, y, z, zones_cfg.inlet_box_min, zones_cfg.inlet_box_max) {
+                return p;
+            }
+            let rho_in = mix(1.0, clamp(zones_cfg.inlet_rho_lb, 0.5, 2.0), blend);
+            let s0 = p.f0 + p.f3 + p.f4 + p.f5 + p.f6 + p.f15 + p.q16 + p.f17 + p.f18;
+            let sm = p.f2 + p.f8 + p.f10 + p.f12 + p.f14;
+            let ux_in = clamp(1.0 - (s0 + 2.0 * sm) / max(rho_in, 0.5), -0.25, 0.25);
+            return feq_pop(rho_in, ux_in, 0.0, 0.0);
+        } else if (u.flags & 65536u) == 0u {
+            let u_in = mix(u.u_prev_lb, u.u_lb, blend);
+            let s0 = p.f0 + p.f3 + p.f4 + p.f5 + p.f6 + p.f15 + p.q16 + p.f17 + p.f18;
+            let sm = p.f2 + p.f8 + p.f10 + p.f12 + p.f14;
+            let rho_in = (s0 + 2.0 * sm) / max(1.0 - u_in, 0.1);
+            return feq_pop(rho_in, u_in, 0.0, 0.0);
+        }
+        return p;
     }
     if x + 1u == u.nx {
-        let s0 = p.f0 + p.f3 + p.f4 + p.f5 + p.f6 + p.f15 + p.q16 + p.f17 + p.f18;
-        let sp = p.f1 + p.f7 + p.f9 + p.f11 + p.f13;
-        let ux_out = clamp(-1.0 + s0 + 2.0 * sp, 0.0, 0.25);
-        let eq = feq_pop(1.0, ux_out, 0.0, 0.0);
-        p.f2 = eq.f2;
-        p.f8 = eq.f8;
-        p.f10 = eq.f10;
-        p.f12 = eq.f12;
-        p.f14 = eq.f14;
+        if zones_cfg.duct_outlet_mode == 1u {
+            if !point_in_patch(x, y, z, zones_cfg.outlet_box_min, zones_cfg.outlet_box_max) {
+                return p;
+            }
+            let rho_out = clamp(zones_cfg.outlet_rho_lb, 0.5, 2.0);
+            let s0 = p.f0 + p.f3 + p.f4 + p.f5 + p.f6 + p.f15 + p.q16 + p.f17 + p.f18;
+            let sp = p.f1 + p.f7 + p.f9 + p.f11 + p.f13;
+            let ux_out = clamp(-1.0 + (s0 + 2.0 * sp) / rho_out, -0.20, 0.25);
+            let uy_t = clamp(0.75 * ((p.f3 - p.f4) + (p.f15 - p.q16) + (p.f17 - p.f18)), -0.08, 0.08);
+            let uz_t = clamp(0.75 * ((p.f5 - p.f6) + (p.f15 - p.f17) + (p.q16 - p.f18)), -0.08, 0.08);
+            return feq_pop(rho_out, ux_out, uy_t, uz_t);
+        } else if (u.flags & 65536u) == 0u {
+            let s0 = p.f0 + p.f3 + p.f4 + p.f5 + p.f6 + p.f15 + p.q16 + p.f17 + p.f18;
+            let sp = p.f1 + p.f7 + p.f9 + p.f11 + p.f13;
+            let ux_out = clamp(-1.0 + s0 + 2.0 * sp, 0.0, 0.25);
+            let eq = feq_pop(1.0, ux_out, 0.0, 0.0);
+            p.f2 = eq.f2;
+            p.f8 = eq.f8;
+            p.f10 = eq.f10;
+            p.f12 = eq.f12;
+            p.f14 = eq.f14;
+        }
     }
     return p;
 }
@@ -986,7 +1142,7 @@ fn even_main(
         if (u.flags & 65536u) != 0u {
             p = apply_internal_bcs(p, x, y, z, d_here);
         } else {
-            p = apply_open_x_bcs(p, x);
+            p = apply_open_x_bcs(p, x, y, z);
         }
     }
 
@@ -1275,7 +1431,7 @@ fn odd_main(
         if (u.flags & 65536u) != 0u {
             p = apply_internal_bcs(p, x, y, z, d_here);
         } else {
-            p = apply_open_x_bcs(p, x);
+            p = apply_open_x_bcs(p, x, y, z);
         }
         let post = collide_cumulant_cell(p, x, y, z, idx, d_here, false);
 
@@ -1358,21 +1514,25 @@ fn macro_stats_main(
 
                 var port_kind = 0u;
                 var port_dir = vec3<f32>(0.0);
+                var port_cfg_w = 0u;
                 for (var pi = 0u; pi < np; pi = pi + 1u) {
                     let fp = fan_cfg.ports[pi];
                     let k = classify_port_cell(x, y, z, fp);
                     if k != 0u {
                         port_kind = k;
                         port_dir = axis_unit_dir(fp.port_cfg.x);
+                        port_cfg_w = fp.port_cfg.w;
                         break;
                     }
                 }
                 if port_kind == 1u {
-                    f_u = dot(mf.xyz, port_dir);
-                    f_cnt = 1u;
-                    if sdf[idx] >= 1.2 {
-                        f_rho = mf.w;
-                        f_p_cnt = 1u;
+                    if (port_cfg_w & 2u) == 0u {
+                        f_u = dot(mf.xyz, port_dir);
+                        f_cnt = 1u;
+                        if sdf[idx] >= 1.2 {
+                            f_rho = mf.w;
+                            f_p_cnt = 1u;
+                        }
                     }
                 } else if port_kind == 3u {
                     if any_suction {

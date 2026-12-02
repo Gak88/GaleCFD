@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+glam.workspace = true
 log.workspace = true
 thiserror.workspace = true
 web-time.workspace = true

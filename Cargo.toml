@@ -28,6 +28,7 @@ winit = "0.30.13"
 
 bytemuck = { version = "1.25", features = ["derive"] }
 glam = { version = "0.30", features = ["bytemuck"] }
+miniz_oxide = "0.8"
 png = "0.17"
 tobj = "4.0"
 rustfft = "6.4"

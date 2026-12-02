@@ -9,6 +9,8 @@ struct MeshUniforms {
     clip_z_max: f32,
     clip_y_max: f32,
     _pad2: f32,
+    clip_min_lat: vec4<f32>,
+    clip_max_lat: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> m: MeshUniforms;
@@ -92,6 +94,14 @@ fn cp_coolwarm(cp: f32) -> vec3<f32> {
 fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     if in.world_pos.z > m.clip_z_max || in.world_pos.y > m.clip_y_max {
         discard;
+    }
+    if m.clip_min_lat.w > 0.5 {
+        if in.lat_pos.x < m.clip_min_lat.x || in.lat_pos.x > m.clip_max_lat.x
+            || in.lat_pos.y < m.clip_min_lat.y || in.lat_pos.y > m.clip_max_lat.y
+            || in.lat_pos.z < m.clip_min_lat.z || in.lat_pos.z > m.clip_max_lat.z
+        {
+            discard;
+        }
     }
     let n_raw = normalize(in.normal);
     let n = select(-n_raw, n_raw, is_front);

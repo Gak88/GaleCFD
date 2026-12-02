@@ -4,6 +4,7 @@ pub mod bvh;
 pub mod io;
 pub mod mesh;
 pub mod procedural;
+pub mod threemf;
 pub mod vector2d;
 pub mod voxelize;
 
@@ -20,11 +21,14 @@ pub use procedural::{
     generate_supercritical_sc2_0714, GeometryPreset,
 };
 #[cfg(not(target_arch = "wasm32"))]
+pub use threemf::load_3mf_file;
+pub use threemf::{load_3mf_bytes, merge_threemf_parts, write_stored_3mf_bytes, ThreeMfPart};
+#[cfg(not(target_arch = "wasm32"))]
 pub use vector2d::load_vector2d_file;
 pub use vector2d::{load_vector2d_bytes, parse_dxf_bytes, parse_svg_bytes, Contour2D, Vector2D};
 pub use voxelize::{
-    map_mesh_to_nested_level, transform_mesh_to_lattice, voxelize_mesh, voxelize_transformed_mesh,
-    TransformConfig, VoxelGrid,
+    map_mesh_to_nested_level, transform_mesh_to_lattice, voxelize_composite_meshes, voxelize_mesh,
+    voxelize_transformed_mesh, CompositeBodyInput, TransformConfig, VoxelGrid,
 };
 
 use thiserror::Error;

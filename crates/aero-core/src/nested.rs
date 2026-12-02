@@ -225,6 +225,9 @@ impl NestedGridSolver {
                     GroundMode::FreeSlip
                 },
                 top_wall_velocity: [0.0; 3],
+                porous_zones: Vec::new(),
+                duct_bc: crate::porous::DuctBoundaryConfig::default(),
+                passive_scalar: crate::scalar::PassiveScalarConfig::default(),
                 ..parent_cfg
             };
 

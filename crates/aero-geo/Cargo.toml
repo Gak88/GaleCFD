@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 bytemuck.workspace = true
 glam.workspace = true
+miniz_oxide.workspace = true
 thiserror.workspace = true
 tobj.workspace = true
 

@@ -1,19 +1,29 @@
 //! Core Lattice Boltzmann physics engine, GPU context management, and unit conversions.
 
+pub mod atmosphere;
 pub mod cumulant;
 pub mod fans;
+pub mod fluid;
 pub mod gpu;
 pub mod lattice;
 pub mod lbm2d;
 pub mod lbm3d;
 pub mod lbm3d_packed;
 pub mod nested;
+pub mod porous;
+pub mod probes;
+pub mod scalar;
 
+pub use atmosphere::{
+    earth_atmosphere, AtmosphereState, FlowRegime, GasComposition, SolarActivity,
+};
 pub use fans::{
     all_fan_presets, cfm_to_lpm, cfm_to_m3h, cfm_to_m3s, fan_presets_in_category, find_fan_preset,
     m3h_to_cfm, m3s_to_cfm, mmh2o_to_pa, pa_to_mmh2o, solve_parallel_pq_operating_point,
-    FanCategory, FanShape, FanSpec, LPM_PER_CFM, M3H_PER_CFM, M3S_PER_CFM, PA_PER_MMH2O,
+    solve_parallel_pq_operating_point_density, FanCategory, FanShape, FanSpec, LPM_PER_CFM,
+    M3H_PER_CFM, M3S_PER_CFM, PA_PER_MMH2O,
 };
+pub use fluid::{FluidPreset, FluidSpec};
 
 pub use gpu::{GpuContext, GpuError};
 pub use lattice::{
@@ -22,8 +32,17 @@ pub use lattice::{
 };
 pub use lbm2d::{Lbm2dConfig, Lbm2dSolver, Lbm2dStats};
 pub use lbm3d::{
-    AreaMode, CollisionModel, DomainWallMode, FanPort, FlowAxis, ForceSample, GridPreset,
-    GroundMode, InternalFlowConfig, InternalFlowTelemetry, Lbm3dConfig, Lbm3dSolver, Lbm3dStats,
-    SimulationMode, StoragePrecision, TurbulenceModel, MAX_FAN_PORTS,
+    AreaMode, CollisionModel, DomainWallMode, FanPort, FanPortRole, FlowAxis, ForceSample,
+    GridPreset, GroundMode, InternalFlowConfig, InternalFlowTelemetry, Lbm3dConfig, Lbm3dSolver,
+    Lbm3dStats, SimulationMode, StoragePrecision, TurbulenceModel, MAX_FAN_PORTS,
 };
 pub use nested::{NestedGridSolver, NestedLevelSpec};
+pub use porous::{
+    analytical_darcy_forchheimer_dp, DuctBoundaryConfig, DuctInletMode, DuctOutletMode,
+    PorousPreset, PorousShape, PorousZone, MAX_POROUS_ZONES,
+};
+pub use probes::{
+    FluxPlaneReading, FluxPlaneSpec, LineRakePoint, LineRakeReading, LineRakeSpec,
+    PointProbeReading, PointProbeSpec, ProbeEvalRequest, ProbeEvalResults, ProbeEvaluator,
+};
+pub use scalar::{PassiveScalarConfig, ScalarSourceMode};

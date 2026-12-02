@@ -58,6 +58,7 @@ name = "aero-core"
 version = "1.0.2"
 dependencies = [
  "bytemuck",
+ "glam",
  "log",
  "pollster",
  "thiserror 2.0.21",
@@ -71,6 +72,7 @@ version = "1.0.2"
 dependencies = [
  "bytemuck",
  "glam",
+ "miniz_oxide 0.8.9",
  "rayon",
  "thiserror 2.0.21",
  "tobj",

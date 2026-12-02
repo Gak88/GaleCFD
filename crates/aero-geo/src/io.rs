@@ -185,9 +185,13 @@ pub fn load_obj_bytes(bytes: &[u8], name: &str) -> Result<Mesh, GeoError> {
     Mesh::from_triangles(name, &tris)
 }
 
-/// Loads either an `.stl` or `.obj` mesh from bytes using the filename extension as a hint.
+/// Loads an `.stl`, `.obj`, or `.3mf` mesh from bytes using the filename extension or magic header.
 pub fn load_mesh_bytes(bytes: &[u8], filename: &str) -> Result<Mesh, GeoError> {
     let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".3mf") || bytes.starts_with(b"PK\x03\x04") {
+        let parts = crate::threemf::load_3mf_bytes(bytes, filename)?;
+        return crate::threemf::merge_threemf_parts(&parts, filename);
+    }
     if lower.ends_with(".obj") {
         load_obj_bytes(bytes, filename)
     } else if lower.ends_with(".stl") {
@@ -197,7 +201,7 @@ pub fn load_mesh_bytes(bytes: &[u8], filename: &str) -> Result<Mesh, GeoError> {
     }
 }
 
-/// Loads a `.stl` or `.obj` file from disk on native platforms.
+/// Loads a `.stl`, `.obj`, or `.3mf` file from disk on native platforms.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_mesh_file(path: &Path) -> Result<Mesh, GeoError> {
     let bytes = std::fs::read(path).map_err(|e| GeoError::Io(e.to_string()))?;
