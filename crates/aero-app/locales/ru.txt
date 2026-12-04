@@ -270,3 +270,12 @@ probe_in_solid = Датчик внутри твёрдого тела
 clip_box_header = 3D-обрезка (Clip-Box)
 enable_clip_box = Включить Clip-Box
 reset_clip_box_btn = Сброс обрезки
+ref_length_label = Характерн. длина L [м]
+scale_warning_fmt = Размер X модели {0} м отличается >20% от L={1} м
+use_mesh_scale_btn = Задать X ({0} м)
+fluid_is_liquid_checkbox = Несжимаемая жидкость (континуум)
+mars_nominal_note = Марс CO2 эталон: 210 K (-63.2 °C), 793 Па
+mach_warning_fmt = Ma={0} > 0.30: предел несжимаемого LBM превышен
+f16_low_drag_warning_fmt = F16 при |Cd|={0} < 0.05: шум квантования (лучше f32)
+liquid_compress_warning_fmt = Дрейф жидкости {0}% > 5%: снизьте u_lb/ΔP (без кавитации)
+scalar_nested_note = Пассивный скаляр доступен без вложенной сетки (откл. Nested)

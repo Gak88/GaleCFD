@@ -270,3 +270,12 @@ probe_in_solid = Sonde à l'intérieur du solide
 clip_box_header = Boîte de coupe 3D
 enable_clip_box = Activer boîte de coupe
 reset_clip_box_btn = Réinit. boîte
+ref_length_label = Long. réf. L [m]
+scale_warning_fmt = Étendue X {0} m diffère de >20% de L={1} m
+use_mesh_scale_btn = Utiliser X ({0} m)
+fluid_is_liquid_checkbox = Liquide incompressible (continu)
+mars_nominal_note = Réf. CO2 Mars : 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30 : limite LBM incompressible dépassée
+f16_low_drag_warning_fmt = F16 avec |Cd|={0} < 0.05 : bruit de quantification (préférer f32)
+liquid_compress_warning_fmt = Dérive liquide {0}% > 5% : réduire vitesse/ΔP (sans cavitation)
+scalar_nested_note = Scalaire passif uniquement sans grille imbriquée (désact. Nested)

@@ -2457,8 +2457,7 @@ impl Lbm3dSolver {
         self.upload_zones_uniform();
     }
 
-    pub fn set_fluid(&mut self, fluid: FluidSpec) {
-        self.config.fluid = fluid;
+    fn sync_transport_and_zones(&mut self) {
         self.upload_zones_uniform();
         self.upload_fan_ports();
         if let Some(ps) = &self.passive_scalar {
@@ -2474,6 +2473,20 @@ impl Lbm3dSolver {
                 nu_lb,
             );
         }
+    }
+
+    pub fn set_fluid(&mut self, fluid: FluidSpec) {
+        self.config.fluid = fluid;
+        self.sync_transport_and_zones();
+    }
+
+    /// Updates reference length scale `l_phys [m]` mid-run and refreshes dependent zone/scalar uniforms.
+    pub fn set_l_phys(&mut self, l_phys: f32) {
+        if !l_phys.is_finite() || l_phys <= 1.0e-4 {
+            return;
+        }
+        self.config.l_phys = l_phys.clamp(1.0e-4, 500.0);
+        self.sync_transport_and_zones();
     }
 
     pub(crate) fn aa_f_buffers(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer, bool)> {

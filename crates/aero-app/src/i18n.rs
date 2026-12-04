@@ -661,6 +661,15 @@ define_text_keys! {
     ClipBoxHeader => "clip_box_header",
     EnableClipBox => "enable_clip_box",
     ResetClipBoxBtn => "reset_clip_box_btn",
+    RefLengthLabel => "ref_length_label",
+    ScaleWarningFmt => "scale_warning_fmt",
+    UseMeshScaleBtn => "use_mesh_scale_btn",
+    FluidIsLiquidCheckbox => "fluid_is_liquid_checkbox",
+    MarsNominalNote => "mars_nominal_note",
+    MachWarningFmt => "mach_warning_fmt",
+    F16LowDragWarningFmt => "f16_low_drag_warning_fmt",
+    LiquidCompressWarningFmt => "liquid_compress_warning_fmt",
+    ScalarNestedNote => "scalar_nested_note",
 }
 
 const LOCALE_SOURCES: [&str; 25] = [

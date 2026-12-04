@@ -270,3 +270,12 @@ probe_in_solid = Prob katı cismin içinde
 clip_box_header = 3D Kesit Kutusu
 enable_clip_box = Kesit Kutusunu Aç
 reset_clip_box_btn = Kutuyu Sıfırla
+ref_length_label = Ref. Uzunluk L [m]
+scale_warning_fmt = Ağ X boyutu {0} m, L={1} m değerinden >%20 farklı
+use_mesh_scale_btn = Ağ X Kullan ({0} m)
+fluid_is_liquid_checkbox = Sıkıştırılamaz sıvı (sürekli ortam)
+mars_nominal_note = Mars CO2 referansı: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: sıkıştırılamaz LBM sınırı aşıldı
+f16_low_drag_warning_fmt = F16 ile |Cd|={0} < 0.05: kuantizasyon gürültüsü riski (f32 seçin)
+liquid_compress_warning_fmt = Sıvı sapması {0}% > %5: hızı/ΔP azaltın (kavitasyon yok)
+scalar_nested_note = Pasif skaler için tek ağ gerekir (Nested kapatın)

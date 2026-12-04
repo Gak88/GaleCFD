@@ -68,12 +68,12 @@ def save_galecfd_binary(path: str) -> None:
         FreeCAD.ParamGet(PARAM_GROUP).SetString("BinaryPath", path.strip())
 
 
-def export_selection_to_stl(
+def export_selection_with_extent(
     out_stl: Path,
     linear_deflection_mm: float = 0.05,
     angular_deflection_deg: float = 5.0,
-) -> Path:
-    """Tessellate selected FreeCAD solids/meshes into a single binary STL file."""
+) -> tuple[Path, float | None]:
+    """Tessellate selected FreeCAD solids/meshes into binary STL and return `(path, extent_x_m)`."""
     if FreeCADGui is None or Mesh is None:
         raise RuntimeError("This helper must be run inside FreeCAD GUI.")
 
@@ -109,7 +109,23 @@ def export_selection_to_stl(
 
     out_stl.parent.mkdir(parents=True, exist_ok=True)
     combined.write(str(out_stl))
-    return out_stl
+    extent_x_m: float | None = None
+    bbox = getattr(combined, "BoundBox", None)
+    if bbox is not None:
+        x_len_mm = float(getattr(bbox, "XLength", 0.0))
+        if x_len_mm > 0.1:
+            extent_x_m = max(1.0e-4, min(500.0, x_len_mm / 1000.0))
+    return out_stl, extent_x_m
+
+
+def export_selection_to_stl(
+    out_stl: Path,
+    linear_deflection_mm: float = 0.05,
+    angular_deflection_deg: float = 5.0,
+) -> Path:
+    """Tessellate selected FreeCAD solids/meshes into a single binary STL file."""
+    path, _ = export_selection_with_extent(out_stl, linear_deflection_mm, angular_deflection_deg)
+    return path
 
 
 def build_cli_command(
@@ -126,6 +142,9 @@ def build_cli_command(
     grid_preset: str,
     nested: bool,
     moving_belt: bool,
+    l_phys: float | None = None,
+    fluid: str | None = None,
+    altitude_km: float | None = None,
     steps: int = 1200,
     csv_path: Path | None = None,
     png_path: Path | None = None,
@@ -141,6 +160,12 @@ def build_cli_command(
         "--mode",
         mode,
     ]
+    if l_phys is not None and 1.0e-4 < float(l_phys) <= 500.0:
+        cmd.extend(["--l-phys", f"{float(l_phys):.4f}"])
+    if fluid and fluid != "air":
+        cmd.extend(["--fluid", fluid])
+    if (fluid is None or fluid == "air") and altitude_km is not None and float(altitude_km) > 0.0:
+        cmd.extend(["--altitude-km", f"{float(altitude_km):.2f}"])
     if mode == "internal":
         cmd.extend([
             "--fan",
@@ -256,6 +281,23 @@ def open_dialog() -> None:
     grid_combo.setCurrentText("default")
     form.addRow("Grid resolution:", grid_combo)
 
+    fluid_combo = QtWidgets.QComboBox()
+    fluid_combo.addItems(["air", "water", "water-glycol", "dielectric-oil", "helium", "argon", "mars-co2", "methane"])
+    form.addRow("Working fluid:", fluid_combo)
+
+    alt_spin = QtWidgets.QDoubleSpinBox()
+    alt_spin.setRange(0.0, 1500.0)
+    alt_spin.setDecimals(1)
+    alt_spin.setValue(0.0)
+    form.addRow("Altitude [km] (air):", alt_spin)
+
+    l_phys_spin = QtWidgets.QDoubleSpinBox()
+    l_phys_spin.setRange(0.0, 500.0)
+    l_phys_spin.setDecimals(4)
+    l_phys_spin.setSpecialValueText("Auto (mesh X)")
+    l_phys_spin.setValue(0.0)
+    form.addRow("Ref length L [m]:", l_phys_spin)
+
     defl_spin = QtWidgets.QDoubleSpinBox()
     defl_spin.setRange(0.005, 5.0)
     defl_spin.setDecimals(3)
@@ -294,8 +336,10 @@ def open_dialog() -> None:
         speed_spin.setEnabled(not is_int)
         nested_chk.setEnabled(not is_int)
         belt_chk.setEnabled(not is_int)
+        alt_spin.setEnabled(fluid_combo.currentText() == "air")
 
     mode_combo.currentTextChanged.connect(lambda _: _toggle_fields())
+    fluid_combo.currentTextChanged.connect(lambda _: _toggle_fields())
     _toggle_fields()
 
     def _run(live: bool) -> None:
@@ -304,11 +348,13 @@ def open_dialog() -> None:
         work_dir = Path(tempfile.gettempdir()) / "galecfd_freecad"
         stl_path = work_dir / "freecad_selection.stl"
         try:
-            export_selection_to_stl(stl_path, defl_spin.value(), ang_spin.value())
+            _, extent_x_m = export_selection_with_extent(stl_path, defl_spin.value(), ang_spin.value())
         except Exception as exc:  # noqa: BLE001
             QtWidgets.QMessageBox.critical(dlg, "GaleCFD Export Error", str(exc))
             return
 
+        l_phys_val = l_phys_spin.value()
+        resolved_l_phys = l_phys_val if l_phys_val > 1.0e-4 else extent_x_m
         csv_path = work_dir / "freecad_telemetry.csv"
         png_path = work_dir / "freecad_render.png"
         cmd = build_cli_command(
@@ -324,6 +370,9 @@ def open_dialog() -> None:
             grid_preset=grid_combo.currentText(),
             nested=nested_chk.isChecked(),
             moving_belt=belt_chk.isChecked(),
+            l_phys=resolved_l_phys,
+            fluid=fluid_combo.currentText(),
+            altitude_km=alt_spin.value(),
             steps=steps_spin.value(),
             csv_path=csv_path,
             png_path=png_path,

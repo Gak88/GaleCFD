@@ -270,3 +270,12 @@ probe_in_solid = Anturi on kiinteän kappaleen sisällä
 clip_box_header = 3D-leikkauslaatikko
 enable_clip_box = Ota leikkauslaatikko käyttöön
 reset_clip_box_btn = Nollaa laatikko
+ref_length_label = Vert.pituus L [m]
+scale_warning_fmt = Verkon X {0} m eroaa >20% arvosta L={1} m
+use_mesh_scale_btn = Käytä X ({0} m)
+fluid_is_liquid_checkbox = Kokoonpuristumaton neste (jatkumo)
+mars_nominal_note = Mars CO2 vertailu: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: kokoonpuristumattoman LBM:n raja ylitetty
+f16_low_drag_warning_fmt = F16 kun |Cd|={0} < 0.05: kvantisointikohinan riski (käytä f32)
+liquid_compress_warning_fmt = Nesteen ajautuma {0}% > 5%: laske u_lb/ΔP (ei kavitaatiota)
+scalar_nested_note = Passiivinen skalaari vaatii yksittäishilan (poista Nested)

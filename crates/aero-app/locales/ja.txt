@@ -270,3 +270,12 @@ probe_in_solid = プローブは固体内部にあります
 clip_box_header = 3D クリップボックス
 enable_clip_box = クリップボックス有効
 reset_clip_box_btn = ボックス初期化
+ref_length_label = 代表長さ L [m]
+scale_warning_fmt = メッシュ X 幅 {0} m が L={1} m と 20% 以上異なります
+use_mesh_scale_btn = メッシュ X を使用 ({0} m)
+fluid_is_liquid_checkbox = 非圧縮性液体（連続体）
+mars_nominal_note = 火星 CO2 基準: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: 非圧縮 LBM の適用範囲超過
+f16_low_drag_warning_fmt = F16 で |Cd|={0} < 0.05: 量子化誤差の恐れ（f32 推奨）
+liquid_compress_warning_fmt = 液体密度ドリフト {0}% > 5%: 速度/ΔP を下げてください（キャビテーション非対応）
+scalar_nested_note = パッシブスカラーは単一格子のみ対応（Nested を無効化）

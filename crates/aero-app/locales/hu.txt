@@ -270,3 +270,12 @@ probe_in_solid = A szonda szilárd testben van
 clip_box_header = 3D vágódoboz
 enable_clip_box = Vágódoboz bekapcsolása
 reset_clip_box_btn = Doboz alaphelyzet
+ref_length_label = Ref. hossz L [m]
+scale_warning_fmt = Háló X méret {0} m >20%-kal eltér L={1} m-től
+use_mesh_scale_btn = Háló X ({0} m)
+fluid_is_liquid_checkbox = Összenyomhatatlan folyadék (kontinuum)
+mars_nominal_note = Mars CO2 referencia: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: összenyomhatatlan LBM határ túllépve
+f16_low_drag_warning_fmt = F16 |Cd|={0} < 0.05 mellett: kvantálási zaj (válasszon f32-t)
+liquid_compress_warning_fmt = Folyadék sodródás {0}% > 5%: csökkentse a seb./ΔP-t (nincs kavitáció)
+scalar_nested_note = A passzív skalár egyrácsos módot igényel (Nested kikapcsolása)

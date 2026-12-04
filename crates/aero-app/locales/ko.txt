@@ -270,3 +270,12 @@ probe_in_solid = 프로브가 고체 내부에 있습니다
 clip_box_header = 3D 클립 박스
 enable_clip_box = 클립 박스 활성화
 reset_clip_box_btn = 박스 초기화
+ref_length_label = 기준 길이 L [m]
+scale_warning_fmt = 메시 X 길이 {0} m 가 L={1} m 와 20% 이상 차이남
+use_mesh_scale_btn = 메시 X 적용 ({0} m)
+fluid_is_liquid_checkbox = 비압축성 액체 (연속체)
+mars_nominal_note = 화성 CO2 기준: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: 비압축성 LBM 유효 범위 초과
+f16_low_drag_warning_fmt = F16 및 |Cd|={0} < 0.05: 양자화 잡음 위험 (f32 권장)
+liquid_compress_warning_fmt = 액체 밀도 드리프트 {0}% > 5%: 속도/ΔP 축소 필요 (공동 현상 미모델)
+scalar_nested_note = 수동 스칼라는 단일 격자만 지원 (Nested 해제)

@@ -967,11 +967,7 @@ fn resolve_cli_fluid(args: &CliArgs) -> Result<FluidSpec> {
 }
 
 fn format_rho_value(rho: f64) -> String {
-    if !rho.is_finite() || rho == 0.0 || rho.abs() >= 0.01 {
-        format!("{rho:.5}")
-    } else {
-        format!("{rho:.4e}")
-    }
+    FluidSpec::format_density_kg_m3(rho)
 }
 
 fn collect_physics_warnings(

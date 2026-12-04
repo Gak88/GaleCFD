@@ -71,14 +71,20 @@ def _blender_to_cfd_vec(v: tuple[float, float, float], convert_z_up: bool) -> tu
     return v
 
 
-def export_selected_to_binary_stl(context, out_stl: Path, convert_z_up: bool = True) -> int:
-    """Export evaluated selected Blender objects (with modifiers applied) to a binary STL file."""
+def export_selected_with_extent(
+    context,
+    out_stl: Path,
+    convert_z_up: bool = True,
+) -> tuple[int, float | None]:
+    """Export evaluated selected Blender objects to binary STL and return `(tri_count, extent_x_m)`."""
     depsgraph = context.evaluated_depsgraph_get()
     selected = [obj for obj in context.selected_objects if obj.type in {"MESH", "CURVE", "SURFACE", "META"}]
     if not selected:
         raise ValueError("Select at least one Mesh/Curve/Surface object to export.")
 
     tris: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]] = []
+    min_x = float("inf")
+    max_x = float("-inf")
     for obj in selected:
         eval_obj = obj.evaluated_get(depsgraph)
         mesh = eval_obj.to_mesh()
@@ -91,6 +97,11 @@ def export_selected_to_binary_stl(context, out_stl: Path, convert_z_up: bool = T
                 _blender_to_cfd_vec(tuple(mw @ v.co), convert_z_up)
                 for v in mesh.vertices
             ]
+            for vx, _vy, _vz in verts:
+                if vx < min_x:
+                    min_x = vx
+                if vx > max_x:
+                    max_x = vx
             for lt in mesh.loop_triangles:
                 v0 = verts[lt.vertices[0]]
                 v1 = verts[lt.vertices[1]]
@@ -119,7 +130,16 @@ def export_selected_to_binary_stl(context, out_stl: Path, convert_z_up: bool = T
         fh.write(struct.pack("<I", len(tris)))
         for n, v0, v1, v2 in tris:
             fh.write(struct.pack("<12fH", *n, *v0, *v1, *v2, 0))
-    return len(tris)
+    extent_x_m: float | None = None
+    if max_x > min_x:
+        extent_x_m = max(1.0e-4, min(500.0, max_x - min_x))
+    return len(tris), extent_x_m
+
+
+def export_selected_to_binary_stl(context, out_stl: Path, convert_z_up: bool = True) -> int:
+    """Export evaluated selected Blender objects (with modifiers applied) to a binary STL file."""
+    tri_cnt, _ = export_selected_with_extent(context, out_stl, convert_z_up)
+    return tri_cnt
 
 
 def build_blender_cli_args(
@@ -128,6 +148,7 @@ def build_blender_cli_args(
     props,
     *,
     live_gui: bool,
+    extent_x_m: float | None = None,
     csv_path: Path | None = None,
     png_path: Path | None = None,
 ) -> list[str]:
@@ -142,6 +163,16 @@ def build_blender_cli_args(
         "--mode",
         props.sim_mode,
     ]
+    user_l_phys = float(getattr(props, "l_phys_m", 0.0))
+    resolved_l_phys = user_l_phys if user_l_phys > 1.0e-4 else extent_x_m
+    if resolved_l_phys is not None and 1.0e-4 < resolved_l_phys <= 500.0:
+        cmd.extend(["--l-phys", f"{resolved_l_phys:.4f}"])
+    fluid_code = str(getattr(props, "fluid_preset", "air"))
+    if fluid_code != "air":
+        cmd.extend(["--fluid", fluid_code])
+    altitude_km = float(getattr(props, "altitude_km", 0.0))
+    if fluid_code == "air" and altitude_km > 0.0:
+        cmd.extend(["--altitude-km", f"{altitude_km:.2f}"])
     if props.sim_mode == "internal":
         cmd.extend([
             "--fan",
@@ -240,6 +271,29 @@ if bpy is not None:
         nested: BoolProperty(name="2:1 Nested Refinement", default=False)  # type: ignore[valid-type]
         moving_belt: BoolProperty(name="Moving Belt Floor", default=False)  # type: ignore[valid-type]
         convert_z_up: BoolProperty(name="Convert Z-up -> CFD Y-up", default=True)  # type: ignore[valid-type]
+        l_phys_m: FloatProperty(  # type: ignore[valid-type]
+            name="Ref Length L [m] (0 = Auto)",
+            description="Reference length L_phys in meters (0 uses exported X extent)",
+            min=0.0,
+            max=500.0,
+            default=0.0,
+            precision=4,
+        )
+        fluid_preset: EnumProperty(  # type: ignore[valid-type]
+            name="Fluid",
+            items=[
+                ("air", "Air (ISA Atmosphere)", ""),
+                ("water", "Water", ""),
+                ("water-glycol", "Water-Glycol 50%", ""),
+                ("dielectric-oil", "Dielectric Oil", ""),
+                ("helium", "Helium", ""),
+                ("argon", "Argon", ""),
+                ("mars-co2", "Mars CO2", ""),
+                ("methane", "Methane", ""),
+            ],
+            default="air",
+        )
+        altitude_km: FloatProperty(name="Altitude [km]", min=0.0, max=1500.0, default=0.0)  # type: ignore[valid-type]
         steps: IntProperty(name="Headless Steps", min=50, max=50000, default=1200)  # type: ignore[valid-type]
         render_png: BoolProperty(name="Render & Load PNG", default=True)  # type: ignore[valid-type]
         last_summary: StringProperty(name="Result", default="No run yet.")  # type: ignore[valid-type]
@@ -260,11 +314,17 @@ if bpy is not None:
             work_dir = Path(tempfile.gettempdir()) / "galecfd_blender"
             stl_path = work_dir / "blender_selection.stl"
             try:
-                tri_cnt = export_selected_to_binary_stl(context, stl_path, props.convert_z_up)
+                tri_cnt, extent_x_m = export_selected_with_extent(context, stl_path, props.convert_z_up)
             except Exception as exc:  # noqa: BLE001
                 self.report({"ERROR"}, str(exc))
                 return {"CANCELLED"}
-            cmd = build_blender_cli_args(bin_path, stl_path, props, live_gui=True)
+            cmd = build_blender_cli_args(
+                bin_path,
+                stl_path,
+                props,
+                live_gui=True,
+                extent_x_m=extent_x_m,
+            )
             try:
                 subprocess.Popen(cmd)  # noqa: S603
             except OSError as exc:
@@ -290,7 +350,7 @@ if bpy is not None:
             csv_path = work_dir / "blender_telemetry.csv"
             png_path = (work_dir / "blender_render.png") if props.render_png else None
             try:
-                tri_cnt = export_selected_to_binary_stl(context, stl_path, props.convert_z_up)
+                tri_cnt, extent_x_m = export_selected_with_extent(context, stl_path, props.convert_z_up)
             except Exception as exc:  # noqa: BLE001
                 self.report({"ERROR"}, str(exc))
                 return {"CANCELLED"}
@@ -299,6 +359,7 @@ if bpy is not None:
                 stl_path,
                 props,
                 live_gui=False,
+                extent_x_m=extent_x_m,
                 csv_path=csv_path,
                 png_path=png_path,
             )
@@ -351,6 +412,10 @@ if bpy is not None:
             layout.prop(props, "sim_mode")
             layout.prop(props, "grid_preset")
             layout.prop(props, "convert_z_up")
+            layout.prop(props, "fluid_preset")
+            if props.fluid_preset == "air":
+                layout.prop(props, "altitude_km")
+            layout.prop(props, "l_phys_m")
             if props.sim_mode == "internal":
                 layout.prop(props, "fan_preset")
                 layout.prop(props, "fan_pwm")

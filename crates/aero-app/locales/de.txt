@@ -270,3 +270,12 @@ probe_in_solid = Sonde befindet sich im Festkörper
 clip_box_header = 3D-Clip-Box Schnitt
 enable_clip_box = Clip-Box aktivieren
 reset_clip_box_btn = Box rücksetzen
+ref_length_label = Ref.-Länge L [m]
+scale_warning_fmt = Netzmaß X {0} m weicht >20% von L={1} m ab
+use_mesh_scale_btn = Netz-X nutzen ({0} m)
+fluid_is_liquid_checkbox = Inkompressible Flüssigkeit (Kontinuum)
+mars_nominal_note = Mars-CO2-Referenz: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: Grenze des inkompressiblen LBM überschritten
+f16_low_drag_warning_fmt = F16 bei |Cd|={0} < 0.05: Quantisierungsrauschen (f32 wählen)
+liquid_compress_warning_fmt = Flüssigkeitsdrift {0}% > 5%: u_lb/ΔP senken (ohne Kavitation)
+scalar_nested_note = Passiver Skalar erfordert Einzelgitter (Nested deaktivieren)

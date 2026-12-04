@@ -1,5 +1,6 @@
 //! Multi-level 2:1 nested grid refinement solver with conservative AA-parity GPU coupling.
 
+use crate::fluid::FluidSpec;
 use crate::gpu::{GpuContext, GpuError};
 use crate::lbm3d::{
     dispatch_2d_for_wgs, AreaMode, ForceSample, GroundMode, Lbm3dConfig, Lbm3dSolver,
@@ -576,10 +577,7 @@ impl NestedGridSolver {
         self.levels.last_mut()?.poll_force_sample()
     }
 
-    pub fn set_u_phys(&mut self, u_phys: f32) {
-        for lvl in &mut self.levels {
-            lvl.set_u_phys(u_phys);
-        }
+    fn sync_coupling_uniforms(&self) {
         for (i, c) in self.couplings.iter().enumerate() {
             let u_bytes = build_couple_uniform_bytes(
                 self.levels[i].config(),
@@ -588,6 +586,29 @@ impl NestedGridSolver {
             );
             self.gpu.queue.write_buffer(&c.uniform_buffer, 0, &u_bytes);
         }
+    }
+
+    pub fn set_u_phys(&mut self, u_phys: f32) {
+        for lvl in &mut self.levels {
+            lvl.set_u_phys(u_phys);
+        }
+        self.sync_coupling_uniforms();
+    }
+
+    /// Updates reference length `l_phys` [m] across all nested levels and coupling uniforms.
+    pub fn set_l_phys(&mut self, l_phys: f32) {
+        for lvl in &mut self.levels {
+            lvl.set_l_phys(l_phys);
+        }
+        self.sync_coupling_uniforms();
+    }
+
+    /// Updates working fluid across all nested levels and synchronizes coupling uniforms.
+    pub fn set_fluid(&mut self, fluid: FluidSpec) {
+        for lvl in &mut self.levels {
+            lvl.set_fluid(fluid.clone());
+        }
+        self.sync_coupling_uniforms();
     }
 
     pub fn set_area_mode(&mut self, mode: AreaMode) {

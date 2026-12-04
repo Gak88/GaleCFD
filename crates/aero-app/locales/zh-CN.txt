@@ -270,3 +270,12 @@ probe_in_solid = 探针位于固体内部
 clip_box_header = 3D 裁剪盒剖视
 enable_clip_box = 启用 3D 裁剪盒
 reset_clip_box_btn = 重置裁剪盒
+ref_length_label = 参考长度 L [m]
+scale_warning_fmt = 网格 X 尺寸 {0} m 与 L={1} m 相差超过 20%
+use_mesh_scale_btn = 采用网格 X ({0} m)
+fluid_is_liquid_checkbox = 不可压缩液体（连续介质）
+mars_nominal_note = 火星 CO2 基准: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: 超出不可压缩 LBM 适用范围
+f16_low_drag_warning_fmt = F16 且 |Cd|={0} < 0.05: 存在量化误差风险（建议 f32）
+liquid_compress_warning_fmt = 液体密度漂移 {0}% > 5%: 请降低速度/ΔP（无空化模型）
+scalar_nested_note = 被动标量仅支持单层网格（请关闭 Nested）

@@ -270,3 +270,12 @@ probe_in_solid = Sonda je uvnitř tělesa
 clip_box_header = 3D ořezový box
 enable_clip_box = Povolit ořezový box
 reset_clip_box_btn = Reset boxu
+ref_length_label = Ref. délka L [m]
+scale_warning_fmt = Rozměr X sítě {0} m se liší >20% od L={1} m
+use_mesh_scale_btn = Použít X ({0} m)
+fluid_is_liquid_checkbox = Nestlačitelná kapalina (kontinuum)
+mars_nominal_note = Mars CO2 etalon: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: překročena platnost nestlačitelného LBM
+f16_low_drag_warning_fmt = F16 s |Cd|={0} < 0.05: riziko šumu kvantizace (zvolte f32)
+liquid_compress_warning_fmt = Drift kapaliny {0}% > 5%: snižte u_lb/ΔP (bez kavitace)
+scalar_nested_note = Pasivní skalár vyžaduje jedinou síť (vypněte Nested)

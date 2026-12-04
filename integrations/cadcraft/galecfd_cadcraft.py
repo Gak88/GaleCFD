@@ -88,6 +88,9 @@ def build_cadcraft_command(
     aoa_deg: float = 0.0,
     speed_ms: float = 15.0,
     reynolds: float | None = None,
+    l_phys: float | None = None,
+    fluid: str | None = None,
+    altitude_km: float | None = None,
     grid: str = "default",
     steps: int = 1200,
     csv_path: Path | None = None,
@@ -104,6 +107,12 @@ def build_cadcraft_command(
             cmd.extend(["--re", f"{reynolds:.1f}"])
     else:
         cmd.extend(["--extrude", f"{extrude_m:.4f}", "--grid", grid, "--mode", mode])
+        if l_phys is not None and 1.0e-4 < float(l_phys) <= 500.0:
+            cmd.extend(["--l-phys", f"{float(l_phys):.4f}"])
+        if fluid and fluid != "air":
+            cmd.extend(["--fluid", fluid])
+        if (fluid is None or fluid == "air") and altitude_km is not None and float(altitude_km) > 0.0:
+            cmd.extend(["--altitude-km", f"{float(altitude_km):.2f}"])
         if mode == "internal":
             cmd.extend(["--fan", fan, "--fan-pwm", f"{fan_pwm:.1f}"])
         else:
@@ -185,6 +194,9 @@ def serve_mcp_stdio() -> None:
                     fan_pwm=float(args.get("fan_pwm", 100.0)),
                     aoa_deg=float(args.get("aoa_deg", 0.0)),
                     speed_ms=float(args.get("speed_ms", 15.0)),
+                    l_phys=float(args["l_phys"]) if "l_phys" in args else None,
+                    fluid=str(args["fluid"]) if "fluid" in args else None,
+                    altitude_km=float(args["altitude_km"]) if "altitude_km" in args else None,
                     grid=str(args.get("grid", "default")),
                     steps=int(args.get("steps", 1200)),
                     csv_path=Path(args["csv_path"]) if "csv_path" in args else None,
@@ -209,6 +221,9 @@ def main() -> None:
     parser.add_argument("--aoa", type=float, default=0.0)
     parser.add_argument("--speed", type=float, default=15.0)
     parser.add_argument("--re", type=float, default=None)
+    parser.add_argument("--l-phys", type=float, default=None)
+    parser.add_argument("--fluid", default="air")
+    parser.add_argument("--altitude-km", type=float, default=0.0)
     parser.add_argument("--grid", default="default")
     parser.add_argument("--steps", type=int, default=1200)
     parser.add_argument("--live", action="store_true")
@@ -239,6 +254,9 @@ def main() -> None:
         aoa_deg=ns.aoa,
         speed_ms=ns.speed,
         reynolds=ns.re,
+        l_phys=ns.l_phys,
+        fluid=ns.fluid,
+        altitude_km=ns.altitude_km,
         grid=ns.grid,
         steps=ns.steps,
         csv_path=ns.csv,

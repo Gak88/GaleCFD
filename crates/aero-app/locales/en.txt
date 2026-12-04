@@ -270,3 +270,12 @@ probe_in_solid = Probe is inside solid geometry
 clip_box_header = 3D Clip-Box Cutaway
 enable_clip_box = Enable Clip-Box
 reset_clip_box_btn = Reset Box
+ref_length_label = Ref Length L [m]
+scale_warning_fmt = Mesh X-extent {0} m differs >20% from L={1} m
+use_mesh_scale_btn = Use Mesh X ({0} m)
+fluid_is_liquid_checkbox = Incompressible liquid (continuum)
+mars_nominal_note = Mars CO2 reference: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: incompressible LBM validity exceeded
+f16_low_drag_warning_fmt = F16 with |Cd|={0} < 0.05: quantization noise risk (use f32)
+liquid_compress_warning_fmt = Liquid drift {0}% > 5%: reduce speed/ΔP (no cavitation)
+scalar_nested_note = Passive scalar requires single-grid mode (disable Nested)

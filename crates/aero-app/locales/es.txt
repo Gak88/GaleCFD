@@ -270,3 +270,12 @@ probe_in_solid = La sonda está dentro del sólido
 clip_box_header = Caja de recorte 3D
 enable_clip_box = Activar caja de recorte
 reset_clip_box_btn = Reiniciar caja
+ref_length_label = Long. ref. L [m]
+scale_warning_fmt = Dimensión X {0} m difiere >20% de L={1} m
+use_mesh_scale_btn = Usar X ({0} m)
+fluid_is_liquid_checkbox = Líquido incompresible (continuo)
+mars_nominal_note = Ref. CO2 Marte: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: supera validez LBM incompresible
+f16_low_drag_warning_fmt = F16 con |Cd|={0} < 0.05: riesgo de ruido (use f32)
+liquid_compress_warning_fmt = Deriva líquida {0}% > 5%: reduzca u_lb/ΔP (sin cavitación)
+scalar_nested_note = El escalar pasivo requiere malla única (desactive Nested)

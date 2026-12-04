@@ -270,3 +270,12 @@ probe_in_solid = Sonde bevindt zich in vast lichaam
 clip_box_header = 3D-snijvak (Clip-Box)
 enable_clip_box = Clip-Box inschakelen
 reset_clip_box_btn = Reset vak
+ref_length_label = Ref.-lengte L [m]
+scale_warning_fmt = Mesh X-maat {0} m wijkt >20% af van L={1} m
+use_mesh_scale_btn = Gebruik X ({0} m)
+fluid_is_liquid_checkbox = Onsamendrukbare vloeistof (continuüm)
+mars_nominal_note = Mars CO2-referentie: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: grens onsamendrukbare LBM overschreden
+f16_low_drag_warning_fmt = F16 met |Cd|={0} < 0.05: kwantisatieruisrisico (kies f32)
+liquid_compress_warning_fmt = Vloeistofdrift {0}% > 5%: verlaag u_lb/ΔP (geen cavitatie)
+scalar_nested_note = Passieve scalar vereist enkel rooster (schakel Nested uit)

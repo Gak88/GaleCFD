@@ -27,7 +27,7 @@
     {
       "name": "simulate_3d_extruded",
       "description": "Extrude CADCraft .dxf/.svg contour to 3D manifold and run external or internal fan CFD",
-      "parameters": ["input_path", "extrude_m", "mode", "fan", "fan_pwm", "aoa_deg", "speed_ms", "grid", "steps", "live_gui", "csv_path", "screenshot_path"]
+      "parameters": ["input_path", "extrude_m", "mode", "fan", "fan_pwm", "aoa_deg", "speed_ms", "l_phys", "fluid", "altitude_km", "grid", "steps", "live_gui", "csv_path", "screenshot_path"]
     }
   ]
 }

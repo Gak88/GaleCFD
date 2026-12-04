@@ -270,3 +270,12 @@ probe_in_solid = Proben er inde i fast legeme
 clip_box_header = 3D-klippeboks
 enable_clip_box = Aktivér klippeboks
 reset_clip_box_btn = Nulstil boks
+ref_length_label = Ref.længde L [m]
+scale_warning_fmt = Netmål X {0} m afviger >20% fra L={1} m
+use_mesh_scale_btn = Brug X ({0} m)
+fluid_is_liquid_checkbox = Inkompressibel væske (kontinuum)
+mars_nominal_note = Mars CO2-reference: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: grænse for inkompressibel LBM overskredet
+f16_low_drag_warning_fmt = F16 med |Cd|={0} < 0.05: risiko for kvantiseringsstøj (brug f32)
+liquid_compress_warning_fmt = Væskedrift {0}% > 5%: sænk fart/ΔP (ingen kavitation)
+scalar_nested_note = Passiv skalar kræver enkeltgitter (deaktiver Nested)

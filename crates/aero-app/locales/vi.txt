@@ -270,3 +270,12 @@ probe_in_solid = Đầu dò đang nằm trong vật rắn
 clip_box_header = Hộp cắt 3D
 enable_clip_box = Bật hộp cắt 3D
 reset_clip_box_btn = Đặt lại hộp
+ref_length_label = Chiều dài L [m]
+scale_warning_fmt = Kích thước X {0} m chênh >20% so với L={1} m
+use_mesh_scale_btn = Dùng X ({0} m)
+fluid_is_liquid_checkbox = Chất lỏng không nén (liên tục)
+mars_nominal_note = Chuẩn CO2 Sao Hỏa: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: vượt giới hạn LBM không nén được
+f16_low_drag_warning_fmt = F16 với |Cd|={0} < 0.05: nguy cơ nhiễu lượng tử (dùng f32)
+liquid_compress_warning_fmt = Trôi mật độ lỏng {0}% > 5%: giảm tốc/ΔP (không xâm thực)
+scalar_nested_note = Vô hướng thụ động cần lưới đơn (tắt Nested)

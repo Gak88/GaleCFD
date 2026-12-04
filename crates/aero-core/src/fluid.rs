@@ -452,6 +452,16 @@ impl FluidSpec {
         };
         (a * (1.0 - c) + s * c).clamp(0.0, 100.0)
     }
+
+    /// Formats fluid density cleanly across standard liquids/gases (`>= 0.01`) and rarefied air (`< 0.01`).
+    #[must_use]
+    pub fn format_density_kg_m3(rho: f64) -> String {
+        if !rho.is_finite() || rho == 0.0 || rho.abs() >= 0.01 {
+            format!("{rho:.5}")
+        } else {
+            format!("{rho:.4e}")
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

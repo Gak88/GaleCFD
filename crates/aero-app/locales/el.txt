@@ -270,3 +270,12 @@ probe_in_solid = Ο αισθητήρας είναι εντός στερεού
 clip_box_header = Πλαίσιο τομής 3D
 enable_clip_box = Ενεργοπ. πλαισίου τομής
 reset_clip_box_btn = Επαναφ. πλαισίου
+ref_length_label = Μήκος αναφ. L [m]
+scale_warning_fmt = Διάσταση X {0} m διαφέρει >20% από L={1} m
+use_mesh_scale_btn = Χρήση X ({0} m)
+fluid_is_liquid_checkbox = Ασυμπίεστο υγρό (συνεχές μέσο)
+mars_nominal_note = Αναφορά CO2 Άρη: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: υπέρβαση ορίου ασυμπίεστου LBM
+f16_low_drag_warning_fmt = F16 με |Cd|={0} < 0.05: κίνδυνος θορύβου κβάντισης (χρήση f32)
+liquid_compress_warning_fmt = Ολίσθηση υγρού {0}% > 5%: μειώστε u_lb/ΔP (χωρίς σπηλαίωση)
+scalar_nested_note = Το παθητικό βαθμωτό απαιτεί απλό πλέγμα (απενεργ. Nested)

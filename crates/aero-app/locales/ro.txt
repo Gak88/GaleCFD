@@ -270,3 +270,12 @@ probe_in_solid = Sonda se află în interiorul solidului
 clip_box_header = Cutie de tăiere 3D
 enable_clip_box = Activează Clip-Box
 reset_clip_box_btn = Resetează cutie
+ref_length_label = Lungime ref. L [m]
+scale_warning_fmt = Dimensiunea X {0} m diferă >20% de L={1} m
+use_mesh_scale_btn = Folosește X ({0} m)
+fluid_is_liquid_checkbox = Lichid incompresibil (continuu)
+mars_nominal_note = Referință CO2 Marte: 210 K (-63.2 °C), 793 Pa
+mach_warning_fmt = Ma={0} > 0.30: limita LBM incompresibil depășită
+f16_low_drag_warning_fmt = F16 cu |Cd|={0} < 0.05: risc zgomot cuantizare (alegeți f32)
+liquid_compress_warning_fmt = Derivare lichid {0}% > 5%: reduceți viteza/ΔP (fără cavitație)
+scalar_nested_note = Scalarul pasiv necesită o singură grilă (dezactivați Nested)
