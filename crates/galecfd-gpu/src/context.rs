@@ -1,5 +1,6 @@
 //! Shared `wgpu` device, queue, and GPU capability negotiation for native and WebGPU targets.
 
+use galecfd_project::GridPreset;
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -20,6 +21,20 @@ pub enum GpuError {
     BufferMap(String),
     #[error("GPU device poll error: {0}")]
     Poll(String),
+    #[error("Module scheduling or dependency cycle error: {0}")]
+    Scheduler(String),
+}
+
+/// Pre-flight check result returned before allocating a physics module's GPU buffers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreFlightCheck {
+    pub fits: bool,
+    pub requested_bytes: u64,
+    pub total_projected_bytes: u64,
+    pub binding_limit_bytes: u64,
+    pub budget_bytes: u64,
+    pub suggested_grid: Option<GridPreset>,
+    pub reason: Option<String>,
 }
 
 /// Holds the active `wgpu` instance, adapter metadata, device, and queue.
@@ -145,17 +160,33 @@ impl GpuContext {
     /// Checks whether this GPU supports `Ultra+` (`768×384×352 F16 = 103.8M` cells) split storage.
     #[must_use]
     pub fn supports_ultra_plus(&self) -> bool {
-        let single_split_bytes = 2_076_180_480_u64; // 10 * 768 * 384 * 352 * 2 bytes (F16)
+        let single_split_bytes = 2_076_180_480_u64;
         self.has_shader_f16
             && u64::from(self.limits.max_storage_buffer_binding_size) >= single_split_bytes
             && self.limits.max_buffer_size >= single_split_bytes
     }
 
+    /// Maximum single storage-buffer binding size in bytes supported by this device.
+    #[must_use]
+    pub fn max_binding_bytes(&self) -> u64 {
+        u64::from(self.limits.max_storage_buffer_binding_size).min(self.limits.max_buffer_size)
+    }
+
+    /// Conservative total VRAM budget heuristic based on device buffer caps and platform.
+    #[must_use]
+    pub fn vram_budget_bytes(&self) -> u64 {
+        if cfg!(target_arch = "wasm32") {
+            self.max_binding_bytes()
+                .saturating_mul(2)
+                .min(1_024 * 1024 * 1024)
+        } else {
+            self.limits.max_buffer_size.min(8_u64 * 1024 * 1024 * 1024)
+        }
+    }
+
     /// Checks whether a storage buffer of `bytes` fits within device binding and buffer caps.
     pub fn ensure_storage_binding_fits(&self, bytes: u64) -> Result<(), GpuError> {
-        let storage_lim = u64::from(self.limits.max_storage_buffer_binding_size);
-        let buf_lim = self.limits.max_buffer_size;
-        let limit = storage_lim.min(buf_lim);
+        let limit = self.max_binding_bytes();
         if bytes > limit {
             return Err(GpuError::BufferLimitExceeded {
                 requested_bytes: bytes,
@@ -163,6 +194,26 @@ impl GpuContext {
             });
         }
         Ok(())
+    }
+
+    /// Evaluates whether a module allocation of `requested_bytes` fits alongside `current_vram_bytes`,
+    /// recommending a lower [`GridPreset`] when limits would be exceeded.
+    #[must_use]
+    pub fn preflight_module_vram(
+        &self,
+        current_grid: GridPreset,
+        current_vram_bytes: u64,
+        requested_bytes: u64,
+        largest_single_buffer_bytes: u64,
+    ) -> PreFlightCheck {
+        preflight_check_with_limits(
+            current_grid,
+            current_vram_bytes,
+            requested_bytes,
+            largest_single_buffer_bytes,
+            self.max_binding_bytes(),
+            self.vram_budget_bytes(),
+        )
     }
 
     /// Reads back a `MAP_READ` buffer synchronously on native targets.
@@ -199,24 +250,75 @@ impl GpuContext {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Pure-CPU helper evaluating binding & VRAM budget constraints (directly unit-testable without GPU).
+#[must_use]
+pub fn preflight_check_with_limits(
+    current_grid: GridPreset,
+    current_vram_bytes: u64,
+    requested_bytes: u64,
+    largest_single_buffer_bytes: u64,
+    binding_limit_bytes: u64,
+    budget_bytes: u64,
+) -> PreFlightCheck {
+    let total_projected_bytes = current_vram_bytes.saturating_add(requested_bytes);
+    if largest_single_buffer_bytes > binding_limit_bytes {
+        let suggested = lower_grid_preset(current_grid);
+        return PreFlightCheck {
+            fits: false,
+            requested_bytes,
+            total_projected_bytes,
+            binding_limit_bytes,
+            budget_bytes,
+            suggested_grid: suggested,
+            reason: Some(format!(
+                "Buffer requires {:.1} MiB > device max storage binding ({:.1} MiB)",
+                largest_single_buffer_bytes as f64 / (1024.0 * 1024.0),
+                binding_limit_bytes as f64 / (1024.0 * 1024.0)
+            )),
+        };
+    }
+    if total_projected_bytes > budget_bytes {
+        let suggested = lower_grid_preset(current_grid);
+        return PreFlightCheck {
+            fits: false,
+            requested_bytes,
+            total_projected_bytes,
+            binding_limit_bytes,
+            budget_bytes,
+            suggested_grid: suggested,
+            reason: Some(format!(
+                "Projected VRAM {:.1} MiB exceeds budget {:.1} MiB",
+                total_projected_bytes as f64 / (1024.0 * 1024.0),
+                budget_bytes as f64 / (1024.0 * 1024.0)
+            )),
+        };
+    }
+    PreFlightCheck {
+        fits: true,
+        requested_bytes,
+        total_projected_bytes,
+        binding_limit_bytes,
+        budget_bytes,
+        suggested_grid: None,
+        reason: None,
+    }
+}
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn probe_shader_f16_support() {
-        let gpu = GpuContext::new_headless_blocking().expect("GPU");
-        println!("GPU_PROBE has_shader_f16={}", gpu.has_shader_f16);
-        if gpu.has_shader_f16 {
-            let src = "enable f16;\n@group(0) @binding(0) var<storage, read_write> buf: array<f16>;\n@compute @workgroup_size(64,1,1) fn main(@builtin(global_invocation_id) gid: vec3<u32>) { let x = f32(buf[gid.x]); buf[gid.x] = f16(x + 1.0); }\n";
-            let _sm = gpu
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("f16-probe"),
-                    source: wgpu::ShaderSource::Wgsl(src.into()),
-                });
-            println!("GPU_PROBE_F16_MODULE_COMPILED=true");
+/// Steps down a [`GridPreset`] by one resolution tier for "Lower grid & enable" recovery.
+#[must_use]
+pub const fn lower_grid_preset(grid: GridPreset) -> Option<GridPreset> {
+    match grid {
+        GridPreset::UltraPlus => Some(GridPreset::Ultra),
+        GridPreset::Ultra => Some(GridPreset::High),
+        GridPreset::High => Some(GridPreset::Default),
+        GridPreset::Default => Some(GridPreset::Fast),
+        GridPreset::Fast => None,
+        GridPreset::Custom(nx, ny, nz) => {
+            if nx > 128 || ny > 64 || nz > 64 {
+                Some(GridPreset::Fast)
+            } else {
+                None
+            }
         }
     }
 }

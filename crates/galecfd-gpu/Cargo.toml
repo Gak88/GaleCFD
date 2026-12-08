@@ -1,0 +1,20 @@
+[package]
+name = "galecfd-gpu"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD GPU foundation: wgpu context, typed SimulationWorld field registry, PhysicsModule trait, 6-phase deterministic scheduler, VRAM pre-flight checker, and zero-dep WGSL hook composer"
+keywords = ["wgpu", "wgsl", "cfd", "gpu", "simulation"]
+categories = ["science", "graphics", "simulation"]
+
+[dependencies]
+bytemuck.workspace = true
+galecfd-project.workspace = true
+log.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster.workspace = true

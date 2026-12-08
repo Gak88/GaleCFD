@@ -62,17 +62,8 @@ dependencies = [
 name = "aero-core"
 version = "1.1.1"
 dependencies = [
- "bytemuck",
- "galecfd-atmosphere",
- "galecfd-fans",
- "galecfd-fluids",
- "galecfd-project",
- "glam",
- "log",
- "pollster",
- "thiserror 2.0.21",
- "web-time",
- "wgpu",
+ "galecfd-gpu",
+ "galecfd-lbm",
 ]
 
 [[package]]
@@ -1241,6 +1232,36 @@ dependencies = [
  "rayon",
  "thiserror 2.0.21",
  "tobj",
+]
+
+[[package]]
+name = "galecfd-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "galecfd-project",
+ "log",
+ "pollster",
+ "thiserror 2.0.21",
+ "wgpu",
+]
+
+[[package]]
+name = "galecfd-lbm"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "galecfd-atmosphere",
+ "galecfd-fans",
+ "galecfd-fluids",
+ "galecfd-gpu",
+ "galecfd-project",
+ "glam",
+ "log",
+ "pollster",
+ "thiserror 2.0.21",
+ "web-time",
+ "wgpu",
 ]
 
 [[package]]

@@ -6,6 +6,8 @@ members = [
     "crates/galecfd-fans",
     "crates/galecfd-geo",
     "crates/galecfd-project",
+    "crates/galecfd-gpu",
+    "crates/galecfd-lbm",
     "crates/aero-core",
     "crates/aero-geo",
     "crates/aero-render",
@@ -25,6 +27,8 @@ galecfd-fluids = { path = "crates/galecfd-fluids" }
 galecfd-fans = { path = "crates/galecfd-fans" }
 galecfd-geo = { path = "crates/galecfd-geo" }
 galecfd-project = { path = "crates/galecfd-project" }
+galecfd-gpu = { path = "crates/galecfd-gpu" }
+galecfd-lbm = { path = "crates/galecfd-lbm" }
 aero-core = { path = "crates/aero-core" }
 aero-geo = { path = "crates/aero-geo" }
 aero-render = { path = "crates/aero-render" }

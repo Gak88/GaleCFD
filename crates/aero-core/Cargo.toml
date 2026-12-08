@@ -7,16 +7,5 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-bytemuck.workspace = true
-galecfd-atmosphere.workspace = true
-galecfd-fans.workspace = true
-galecfd-fluids.workspace = true
-galecfd-project.workspace = true
-glam.workspace = true
-log.workspace = true
-thiserror.workspace = true
-web-time.workspace = true
-wgpu.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-pollster.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true
