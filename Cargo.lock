@@ -1180,6 +1180,7 @@ dependencies = [
  "galecfd-internal",
  "galecfd-lbm",
  "galecfd-multiphase",
+ "galecfd-opt",
  "galecfd-project",
  "galecfd-rarefied",
  "galecfd-render",
@@ -1196,6 +1197,18 @@ dependencies = [
 [[package]]
 name = "galecfd-fans"
 version = "1.1.1"
+
+[[package]]
+name = "galecfd-ffi"
+version = "1.1.1"
+dependencies = [
+ "galecfd-atmosphere",
+ "galecfd-fluids",
+ "galecfd-fsi",
+ "galecfd-geo",
+ "galecfd-gpu",
+ "galecfd-lbm",
+]
 
 [[package]]
 name = "galecfd-fluids"
@@ -1265,6 +1278,7 @@ dependencies = [
  "galecfd-internal",
  "galecfd-lbm",
  "galecfd-multiphase",
+ "galecfd-opt",
  "galecfd-project",
  "galecfd-rarefied",
  "galecfd-render",
@@ -1329,6 +1343,18 @@ dependencies = [
  "galecfd-project",
  "glam",
  "log",
+ "wgpu",
+]
+
+[[package]]
+name = "galecfd-opt"
+version = "1.1.1"
+dependencies = [
+ "galecfd-geo",
+ "galecfd-gpu",
+ "galecfd-lbm",
+ "galecfd-render",
+ "glam",
  "wgpu",
 ]
 

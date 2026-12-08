@@ -16,6 +16,8 @@ members = [
     "crates/galecfd-rotors",
     "crates/galecfd-rarefied",
     "crates/galecfd-fsi",
+    "crates/galecfd-opt",
+    "crates/galecfd-ffi",
     "crates/galecfd-render",
     "crates/galecfd-cli",
     "crates/galecfd-gui",
@@ -44,6 +46,7 @@ galecfd-multiphase = { path = "crates/galecfd-multiphase" }
 galecfd-rotors = { path = "crates/galecfd-rotors" }
 galecfd-rarefied = { path = "crates/galecfd-rarefied" }
 galecfd-fsi = { path = "crates/galecfd-fsi" }
+galecfd-opt = { path = "crates/galecfd-opt" }
 galecfd-render = { path = "crates/galecfd-render" }
 galecfd-cli = { path = "crates/galecfd-cli", default-features = false }
 

@@ -1,0 +1,16 @@
+[package]
+name = "galecfd-opt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD Stage 8 (v1.8) Auto-Optimization & ML/ROM crate: Kulfan CST, 3D FFD, NSGA-II Pareto, POD/DMD, RBF/Sobol, Neural MLP Predictor & FNO .npy export"
+
+[dependencies]
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true
+galecfd-render.workspace = true
+glam.workspace = true
+wgpu.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "galecfd-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD stable C99 ABI & C++17 RAII SDK powering C/C++, Python ctypes/NumPy, MATLAB, C#/.NET, Julia & Fortran bindings"
+
+[lib]
+name = "galecfd_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+galecfd-atmosphere.workspace = true
+galecfd-fluids.workspace = true
+galecfd-fsi.workspace = true
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true

@@ -59,6 +59,7 @@ pub struct ModuleManagerState {
     pub rotors_enabled: bool,
     pub rarefied_enabled: bool,
     pub fsi_enabled: bool,
+    pub opt_enabled: bool,
     pub last_warning: Option<String>,
 }
 
@@ -74,6 +75,7 @@ impl Default for ModuleManagerState {
             rotors_enabled: false,
             rarefied_enabled: false,
             fsi_enabled: false,
+            opt_enabled: false,
             last_warning: None,
         }
     }
@@ -94,6 +96,7 @@ impl ModuleManagerState {
                 self.rotors_enabled = false;
                 self.rarefied_enabled = false;
                 self.fsi_enabled = false;
+                self.opt_enabled = false;
             }
             TaskProfile::InternalCooling => {
                 self.internal_enabled = cfg!(feature = "internal");
@@ -104,6 +107,7 @@ impl ModuleManagerState {
                 self.rotors_enabled = false;
                 self.rarefied_enabled = false;
                 self.fsi_enabled = false;
+                self.opt_enabled = false;
             }
             TaskProfile::Lab2d => {
                 self.internal_enabled = false;
@@ -114,12 +118,13 @@ impl ModuleManagerState {
                 self.rotors_enabled = false;
                 self.rarefied_enabled = false;
                 self.fsi_enabled = false;
+                self.opt_enabled = false;
             }
             TaskProfile::Custom => {}
         }
     }
 
-    /// Applies a comma-separated WebGPU/CLI module override string (e.g. `"internal,transport,thermal,analytics,multiphase,rotors,rarefied,fsi"` or `"none"`).
+    /// Applies a comma-separated WebGPU/CLI module override string (e.g. `"internal,transport,thermal,analytics,multiphase,rotors,rarefied,fsi,opt"` or `"none"`).
     pub fn apply_modules_csv(&mut self, csv: &str) {
         self.profile = TaskProfile::Custom;
         let t = csv.trim();
@@ -132,6 +137,7 @@ impl ModuleManagerState {
             self.rotors_enabled = false;
             self.rarefied_enabled = false;
             self.fsi_enabled = false;
+            self.opt_enabled = false;
             return;
         }
         let mut internal = false;
@@ -142,6 +148,7 @@ impl ModuleManagerState {
         let mut rotors = false;
         let mut rarefied = false;
         let mut fsi = false;
+        let mut opt = false;
         for part in t.split(',') {
             match part.trim().to_ascii_lowercase().as_str() {
                 "all" => {
@@ -153,6 +160,7 @@ impl ModuleManagerState {
                     rotors = cfg!(feature = "rotors");
                     rarefied = cfg!(feature = "rarefied");
                     fsi = cfg!(feature = "fsi");
+                    opt = cfg!(feature = "opt");
                 }
                 "internal" => internal = cfg!(feature = "internal"),
                 "transport" => transport = cfg!(feature = "transport"),
@@ -162,6 +170,7 @@ impl ModuleManagerState {
                 "rotors" => rotors = cfg!(feature = "rotors"),
                 "rarefied" => rarefied = cfg!(feature = "rarefied"),
                 "fsi" => fsi = cfg!(feature = "fsi"),
+                "opt" => opt = cfg!(feature = "opt"),
                 _ => {}
             }
         }
@@ -173,6 +182,7 @@ impl ModuleManagerState {
         self.rotors_enabled = rotors;
         self.rarefied_enabled = rarefied;
         self.fsi_enabled = fsi;
+        self.opt_enabled = opt;
     }
 
     /// Returns the list of currently active module IDs for `.galecfd.json` compatibility checks.
@@ -202,6 +212,9 @@ impl ModuleManagerState {
         }
         if cfg!(feature = "fsi") && self.fsi_enabled {
             ids.push("fsi");
+        }
+        if cfg!(feature = "opt") && self.opt_enabled {
+            ids.push("opt");
         }
         ids
     }
@@ -387,6 +400,26 @@ impl ModuleManagerState {
                     core_vram_bytes,
                     32 * 1024 * 1024,
                     16 * 1024 * 1024,
+                    max_binding,
+                    max_buf,
+                ),
+            },
+            ModuleRuntimeInfo {
+                id: "opt",
+                display_name: "Auto-Optimization (CST/FFD/NSGA-II), ML/ROM & Repair",
+                compiled: cfg!(feature = "opt"),
+                enabled: cfg!(feature = "opt") && self.opt_enabled,
+                estimated_vram_bytes: 8 * 1024 * 1024,
+                live_vram_bytes: if cfg!(feature = "opt") && self.opt_enabled {
+                    8 * 1024 * 1024
+                } else {
+                    0
+                },
+                preflight: preflight_check_with_limits(
+                    grid,
+                    core_vram_bytes,
+                    8 * 1024 * 1024,
+                    4 * 1024 * 1024,
                     max_binding,
                     max_buf,
                 ),

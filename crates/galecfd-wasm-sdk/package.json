@@ -1,0 +1,10 @@
+{
+  "name": "@galecfd/webgpu",
+  "version": "1.8.0",
+  "description": "TypeScript / JavaScript WebGPU SDK for embedding the GaleCFD virtual wind tunnel in web CAD and browser configurators",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["cfd", "webgpu", "lbm", "aerodynamics", "wasm", "simulation"]
+}

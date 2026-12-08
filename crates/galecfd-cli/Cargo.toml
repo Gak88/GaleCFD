@@ -8,7 +8,7 @@ repository.workspace = true
 description = "GaleCFD headless GPU CLI, validation suite, and physics audit runner (zero GUI dependencies)"
 
 [features]
-default = ["internal", "transport", "thermal", "analytics", "multiphase", "rotors", "rarefied", "fsi"]
+default = ["internal", "transport", "thermal", "analytics", "multiphase", "rotors", "rarefied", "fsi", "opt"]
 internal = ["dep:galecfd-internal"]
 transport = ["dep:galecfd-transport"]
 thermal = ["dep:galecfd-thermal"]
@@ -17,6 +17,7 @@ multiphase = ["dep:galecfd-multiphase"]
 rotors = ["dep:galecfd-rotors"]
 rarefied = ["dep:galecfd-rarefied"]
 fsi = ["dep:galecfd-fsi"]
+opt = ["dep:galecfd-opt"]
 lite = []
 
 [[bin]]
@@ -36,6 +37,7 @@ galecfd-gpu.workspace = true
 galecfd-internal = { workspace = true, optional = true }
 galecfd-lbm.workspace = true
 galecfd-multiphase = { workspace = true, optional = true }
+galecfd-opt = { workspace = true, optional = true }
 galecfd-project.workspace = true
 galecfd-rarefied = { workspace = true, optional = true }
 galecfd-render.workspace = true

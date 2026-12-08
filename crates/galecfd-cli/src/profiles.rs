@@ -124,6 +124,18 @@ pub fn compiled_module_ids() -> Vec<&'static str> {
     mods.push("transport");
     #[cfg(feature = "thermal")]
     mods.push("thermal");
+    #[cfg(feature = "analytics")]
+    mods.push("analytics");
+    #[cfg(feature = "multiphase")]
+    mods.push("multiphase");
+    #[cfg(feature = "rotors")]
+    mods.push("rotors");
+    #[cfg(feature = "rarefied")]
+    mods.push("rarefied");
+    #[cfg(feature = "fsi")]
+    mods.push("fsi");
+    #[cfg(feature = "opt")]
+    mods.push("opt");
     mods
 }
 

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "galecfd"
+version = "1.8.0"
+description = "Python SDK for GaleCFD GPU Lattice Boltzmann CFD Simulator (ctypes/NumPy zero-copy C-ABI bridge)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT OR Apache-2.0" }
+dependencies = []
+
+[project.optional-dependencies]
+numpy = ["numpy>=1.22"]

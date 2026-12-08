@@ -540,6 +540,14 @@ pub struct CliArgs {
     /// Enable Low-Mach Variable-Density thermal mode (`rho = p_0/(R T)`, up to 1273 K)
     #[arg(long)]
     pub low_mach: bool,
+
+    /// Execute a headless GPU batch sweep JSON manifest (`{"cases":[...]}`) and export `.results.csv`
+    #[arg(long)]
+    pub batch: Option<PathBuf>,
+
+    /// Start headless HTTP JSON-RPC 2.0 compute worker on `host:port` (e.g. `127.0.0.1:8088`)
+    #[arg(long)]
+    pub serve_rpc: Option<String>,
 }
 
 impl CliArgs {
@@ -571,6 +579,8 @@ impl CliArgs {
             || !self.flux_plane.is_empty()
             || self.has_custom_geometry()
             || self.mode_2d
+            || self.batch.is_some()
+            || self.serve_rpc.is_some()
     }
 }
 
@@ -810,6 +820,15 @@ pub fn run_cli(args: CliArgs) -> Result<()> {
 
     if args.bench {
         return crate::validation::run_gpu_benchmark();
+    }
+
+    if let Some(ref batch_path) = args.batch {
+        let _ = crate::rpc_batch::run_batch_file(batch_path)?;
+        return Ok(());
+    }
+
+    if let Some(ref bind_addr) = args.serve_rpc {
+        return crate::rpc_batch::serve_rpc_worker(bind_addr, None);
     }
 
     if args.export_assets {

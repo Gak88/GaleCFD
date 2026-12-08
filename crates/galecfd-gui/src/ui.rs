@@ -367,6 +367,8 @@ pub(crate) struct RenderState {
     rarefied_ui: crate::panels::rarefied_panel::RarefiedUiState,
     #[cfg(feature = "fsi")]
     fsi_ui: crate::panels::fsi_panel::FsiUiState,
+    #[cfg(feature = "opt")]
+    opt_ui: crate::panels::opt_panel::OptUiState,
 
     error_banner: Option<String>,
     status_banner: Option<String>,
@@ -441,6 +443,8 @@ struct SidebarModel<'a> {
     rarefied_ui: &'a mut crate::panels::rarefied_panel::RarefiedUiState,
     #[cfg(feature = "fsi")]
     fsi_ui: &'a mut crate::panels::fsi_panel::FsiUiState,
+    #[cfg(feature = "opt")]
+    opt_ui: &'a mut crate::panels::opt_panel::OptUiState,
     app_mode: &'a mut AppMode,
     error_banner: &'a mut Option<String>,
     status_banner: &'a Option<String>,
@@ -1917,6 +1921,10 @@ fn draw_controls_and_viewport(
                 if m.module_mgr.fsi_enabled {
                     crate::panels::fsi_panel::draw_fsi_section(ui, m.fsi_ui);
                 }
+                #[cfg(feature = "opt")]
+                if m.module_mgr.opt_enabled {
+                    crate::panels::opt_panel::draw_opt_section(ui, m.opt_ui);
+                }
                 ui.separator();
 
                 if let Some(err) = m.error_banner {
@@ -3199,6 +3207,8 @@ impl RenderState {
             rarefied_ui: crate::panels::rarefied_panel::RarefiedUiState::default(),
             #[cfg(feature = "fsi")]
             fsi_ui: crate::panels::fsi_panel::FsiUiState::default(),
+            #[cfg(feature = "opt")]
+            opt_ui: crate::panels::opt_panel::OptUiState::default(),
             error_banner: None,
             status_banner: None,
             lang,
@@ -4363,6 +4373,9 @@ impl RenderState {
                     "fsi" => {
                         self.module_mgr.fsi_enabled = enable && cfg!(feature = "fsi");
                     }
+                    "opt" => {
+                        self.module_mgr.opt_enabled = enable && cfg!(feature = "opt");
+                    }
                     _ => {}
                 }
                 self.refresh_declarative_overlays();
@@ -4521,6 +4534,8 @@ impl RenderState {
                 rarefied_ui: &mut self.rarefied_ui,
                 #[cfg(feature = "fsi")]
                 fsi_ui: &mut self.fsi_ui,
+                #[cfg(feature = "opt")]
+                opt_ui: &mut self.opt_ui,
                 app_mode: &mut self.app_mode,
                 error_banner: &mut self.error_banner,
                 status_banner: &self.status_banner,
@@ -5680,6 +5695,8 @@ mod tests {
             let mut rarefied_ui = crate::panels::rarefied_panel::RarefiedUiState::default();
             #[cfg(feature = "fsi")]
             let mut fsi_ui = crate::panels::fsi_panel::FsiUiState::default();
+            #[cfg(feature = "opt")]
+            let mut opt_ui = crate::panels::opt_panel::OptUiState::default();
             let module_infos = module_mgr.inspect_modules(&gpu, grid_preset, 1_000_000_000, false);
             let full_output = ctx.run(raw_input, |ctx| {
                 let mut model = SidebarModel {
@@ -5696,6 +5713,8 @@ mod tests {
                     rarefied_ui: &mut rarefied_ui,
                     #[cfg(feature = "fsi")]
                     fsi_ui: &mut fsi_ui,
+                    #[cfg(feature = "opt")]
+                    opt_ui: &mut opt_ui,
                     app_mode: &mut app_mode,
                     error_banner: &mut error_banner,
                     status_banner: &status_banner,

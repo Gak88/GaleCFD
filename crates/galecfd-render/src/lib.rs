@@ -5,6 +5,7 @@
 //! physics crates (`galecfd-internal`, `galecfd-transport`, `galecfd-thermal`, etc.).
 
 pub mod camera;
+pub mod cinema;
 pub mod declarative;
 pub mod mesh_vis;
 pub mod offscreen;
@@ -16,6 +17,9 @@ pub mod vis2d;
 pub mod wireframe;
 
 pub use camera::OrbitCamera;
+pub use cinema::{
+    lic_directional_coherence_x, CameraEasing, CameraKeyframe, DirectorCameraPath, GpuSurfaceLic,
+};
 pub use declarative::{colormap_from_hint, tessellate_overlays, OverlayRenderer, OverlayVertex};
 pub use mesh_vis::{MeshDrawConfig, MeshRenderer, MeshSurfaceMode};
 #[cfg(not(target_arch = "wasm32"))]
