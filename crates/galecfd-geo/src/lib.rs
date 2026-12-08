@@ -4,9 +4,11 @@ pub mod bvh;
 pub mod io;
 pub mod mesh;
 pub mod procedural;
+pub mod step_import;
 pub mod threemf;
 pub mod vector2d;
 pub mod voxelize;
+pub mod vtk_export;
 
 pub use bvh::Bvh;
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,6 +22,9 @@ pub use procedural::{
     generate_server_chassis_2u, generate_slotted_flap_wing, generate_sphere,
     generate_supercritical_sc2_0714, GeometryPreset,
 };
+pub use step_import::{load_iges_bytes, load_step_bytes, CadTessellationConfig};
+#[cfg(not(target_arch = "wasm32"))]
+pub use step_import::{load_iges_file, load_step_file};
 #[cfg(not(target_arch = "wasm32"))]
 pub use threemf::load_3mf_file;
 pub use threemf::{load_3mf_bytes, merge_threemf_parts, write_stored_3mf_bytes, ThreeMfPart};
@@ -30,6 +35,12 @@ pub use voxelize::{
     map_mesh_to_nested_level, transform_mesh_to_lattice, voxelize_composite_meshes, voxelize_mesh,
     voxelize_transformed_mesh, CompositeBodyInput, TransformConfig, VoxelGrid,
 };
+pub use vtk_export::{
+    base64_decode, base64_encode, extract_vtk_f32_array, write_vti_string, write_vtp_string,
+    VtkDataArray, VtkEncoding,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use vtk_export::{write_vti_file, write_vtp_file};
 
 use thiserror::Error;
 

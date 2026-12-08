@@ -5,6 +5,8 @@
 //! - `transport_panel`: compiled when `feature = "transport"` (`TransportModule`)
 //! - `thermal_panel`: compiled when `feature = "thermal"` (`ThermalModule`)
 
+#[cfg(feature = "analytics")]
+pub mod analytics_panel;
 pub mod core_tunnel;
 #[cfg(feature = "internal")]
 pub mod internal_panel;

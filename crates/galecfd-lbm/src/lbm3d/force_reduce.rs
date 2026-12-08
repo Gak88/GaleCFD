@@ -120,23 +120,37 @@ impl Lbm3dSolver {
         Ok((sample, telem))
     }
 
-    fn raw_to_force_sample(&mut self, step: u64, raw: TotalReduceRaw) -> ForceSample {
+    pub(super) fn raw_to_force_sample(&mut self, step: u64, raw: TotalReduceRaw) -> ForceSample {
         let fx_lb = f64::from(raw.fx);
         let fy_lb = f64::from(raw.fy);
         let fz_lb = f64::from(raw.fz);
+        let mx_lb = f64::from(raw.mx);
+        let my_lb = f64::from(raw.my);
+        let mz_lb = f64::from(raw.mz);
         let a_ref = self.config.active_area_lb();
         let u_lb = f64::from(self.config.u_lb.max(1e-4));
         let q_dyn = 0.5 * u_lb * u_lb * a_ref;
+        let l_char_lb = f64::from(self.config.char_length_lb.max(1.0));
+        let q_mom = (q_dyn * l_char_lb).max(1.0e-18);
 
         let cd = fx_lb / q_dyn;
         let cl = fy_lb / q_dyn;
         let cs_side = fz_lb / q_dyn;
+        let cm_x = mx_lb / q_mom;
+        let cm_y = my_lb / q_mom;
+        let cm_z = mz_lb / q_mom;
         let l_over_d = if cd.abs() > 1e-6 { cl / cd } else { 0.0 };
 
-        let (_, dt, force_scale_n) = self.config.physical_scales();
+        let (dx_m, dt, force_scale_n) = self.config.physical_scales();
         let drag_n = fx_lb * force_scale_n;
         let lift_n = fy_lb * force_scale_n;
         let side_n = fz_lb * force_scale_n;
+        let moment_scale_nm = force_scale_n * dx_m;
+        let moment_x_nm = mx_lb * moment_scale_nm;
+        let moment_y_nm = my_lb * moment_scale_nm;
+        let moment_z_nm = mz_lb * moment_scale_nm;
+        let center_x_lb = 0.5 * f64::from(self.config.nx);
+        let x_cp_lb = (fy_lb.abs() > 1.0e-9).then(|| center_x_lb + mz_lb / fy_lb);
         let time_s = (step as f64) * dt;
 
         let mass = f64::from(raw.mass);
@@ -164,12 +178,22 @@ impl Lbm3dSolver {
             fx_lb,
             fy_lb,
             fz_lb,
+            mx_lb,
+            my_lb,
+            mz_lb,
             drag_n,
             lift_n,
             side_n,
+            moment_x_nm,
+            moment_y_nm,
+            moment_z_nm,
             cd,
             cl,
             cs_side,
+            cm_x,
+            cm_y,
+            cm_z,
+            x_cp_lb,
             l_over_d,
             reynolds: self.config.effective_reynolds(),
             mach: f64::from(self.config.u_phys.abs())

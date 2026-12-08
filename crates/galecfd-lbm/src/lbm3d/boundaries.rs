@@ -114,7 +114,11 @@ impl Lbm3dSolver {
         tiles
     }
 
-    pub(super) fn build_boundary_links(config: &Lbm3dConfig, sdf: &[f32]) -> Vec<BoundaryLinkRaw> {
+    pub(super) fn build_boundary_links_with_bodies(
+        config: &Lbm3dConfig,
+        sdf: &[f32],
+        body_ids: Option<&[u16]>,
+    ) -> Vec<BoundaryLinkRaw> {
         let (nx, ny, nz) = (config.nx, config.ny, config.nz);
         let nx_i = nx as i32;
         let ny_i = ny as i32;
@@ -191,6 +195,10 @@ impl Lbm3dSolver {
                                 u32::MAX
                             };
 
+                            let bid = body_ids
+                                .and_then(|b| b.get(s_idx).copied())
+                                .filter(|&v| v > 0)
+                                .unwrap_or(1) as u32;
                             links.push(BoundaryLinkRaw {
                                 fluid_idx: idx as u32,
                                 solid_idx: s_idx as u32,
@@ -199,7 +207,7 @@ impl Lbm3dSolver {
                                 q: q as u32,
                                 opp_q: D3Q19_OPP[q] as u32,
                                 qw,
-                                _pad: 0,
+                                body_id: bid,
                             });
                         }
                     }
@@ -207,6 +215,10 @@ impl Lbm3dSolver {
             }
         }
         links
+    }
+
+    pub(super) fn build_boundary_links(config: &Lbm3dConfig, sdf: &[f32]) -> Vec<BoundaryLinkRaw> {
+        Self::build_boundary_links_with_bodies(config, sdf, None)
     }
 
     pub(super) fn build_aa_uniform(
@@ -299,7 +311,7 @@ impl Lbm3dSolver {
             num_active_tiles: aa.num_active_tiles,
             num_boundary_links: aa.num_boundary_links,
             num_boundary_wgs: aa.num_boundary_wgs,
-            _pad_u0: 0,
+            body_filter_id: 0,
             u_lb: self.config.u_lb,
             u_prev_lb: self.u_prev_lb,
             tau_0: self.config.tau_0(),

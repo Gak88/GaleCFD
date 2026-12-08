@@ -1039,6 +1039,12 @@ pub fn run_validation_suite() -> Result<bool> {
         let m = galecfd_thermal::ThermalModule::default();
         module_results.extend(m.validation_benchmarks(&gpu)?);
     }
+    #[cfg(feature = "analytics")]
+    {
+        use galecfd_gpu::PhysicsModule;
+        let m = galecfd_analytics::AnalyticsModule::default();
+        module_results.extend(m.validation_benchmarks(&gpu)?);
+    }
     for mr in module_results {
         results.push(BenchSummary {
             name: format!("[{}] {}", mr.module_id, mr.name),

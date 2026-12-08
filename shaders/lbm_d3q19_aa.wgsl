@@ -49,6 +49,10 @@ struct PartialReduce {
     jet_cell_count: u32,
     _pad0: u32,
     fan_p_cell_count: u32,
+    mx: f32,
+    my: f32,
+    mz: f32,
+    _pad_m: f32,
 };
 
 struct FanPortGpu {
@@ -1622,6 +1626,10 @@ fn macro_stats_main(
             wg_jet_cnt[0],
             0u,
             wg_fan_p_cnt[0],
+            0.0,
+            0.0,
+            0.0,
+            0.0,
         );
     }
 }

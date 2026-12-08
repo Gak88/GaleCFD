@@ -1866,6 +1866,15 @@ fn draw_controls_and_viewport(
                 {
                     act.thermal_changed = true;
                 }
+                #[cfg(feature = "analytics")]
+                if m.module_mgr.analytics_enabled {
+                    crate::panels::analytics_panel::draw_analytics_section(
+                        ui,
+                        m.telemetry_history,
+                        f64::from(*m.l_phys),
+                        f64::from(*m.u_phys),
+                    );
+                }
                 ui.separator();
 
                 if let Some(err) = m.error_banner {
@@ -4288,6 +4297,9 @@ impl RenderState {
                     }
                     "thermal" => {
                         self.module_mgr.thermal_enabled = enable && cfg!(feature = "thermal");
+                    }
+                    "analytics" => {
+                        self.module_mgr.analytics_enabled = enable && cfg!(feature = "analytics");
                     }
                     _ => {}
                 }

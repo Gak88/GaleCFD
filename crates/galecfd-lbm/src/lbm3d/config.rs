@@ -226,7 +226,7 @@ pub(super) struct AaUniforms {
     pub(super) num_active_tiles: u32,
     pub(super) num_boundary_links: u32,
     pub(super) num_boundary_wgs: u32,
-    pub(super) _pad_u0: u32,
+    pub(super) body_filter_id: u32,
     pub(super) u_lb: f32,
     pub(super) u_prev_lb: f32,
     pub(super) tau_0: f32,
@@ -255,7 +255,7 @@ pub(super) struct BoundaryLinkRaw {
     pub(super) q: u32,
     pub(super) opp_q: u32,
     pub(super) qw: f32,
-    pub(super) _pad: u32,
+    pub(super) body_id: u32,
 }
 
 #[repr(C)]
@@ -277,6 +277,10 @@ pub(super) struct PartialReduceRaw {
     pub(super) jet_cell_count: u32,
     pub(super) _pad0: u32,
     pub(super) fan_p_cell_count: u32,
+    pub(super) mx: f32,
+    pub(super) my: f32,
+    pub(super) mz: f32,
+    pub(super) _pad_m: f32,
 }
 
 #[repr(C)]
@@ -298,6 +302,10 @@ pub(super) struct TotalReduceRaw {
     pub(super) jet_cell_count: u32,
     pub(super) num_partials: u32,
     pub(super) fan_p_cell_count: u32,
+    pub(super) mx: f32,
+    pub(super) my: f32,
+    pub(super) mz: f32,
+    pub(super) _pad_m: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -317,17 +325,79 @@ pub struct ForceSample {
     pub fx_lb: f64,
     pub fy_lb: f64,
     pub fz_lb: f64,
+    /// Right-hand aerodynamic moments `(Mx, My, Mz)` in lattice units about domain center `(nx/2, ny/2, nz/2)`.
+    pub mx_lb: f64,
+    pub my_lb: f64,
+    pub mz_lb: f64,
     pub drag_n: f64,
     pub lift_n: f64,
     pub side_n: f64,
+    /// Physical right-hand aerodynamic moments `[N·m]` about domain center `(nx/2, ny/2, nz/2)`.
+    pub moment_x_nm: f64,
+    pub moment_y_nm: f64,
+    pub moment_z_nm: f64,
     pub cd: f64,
     pub cl: f64,
     pub cs_side: f64,
+    /// Dimensionless moment coefficients `M / (q_dyn * L_char)`.
+    pub cm_x: f64,
+    pub cm_y: f64,
+    pub cm_z: f64,
+    /// Aerodynamic center of pressure X coordinate in lattice units (`None` when `|Fy| < 1e-9`).
+    pub x_cp_lb: Option<f64>,
     pub l_over_d: f64,
     pub reynolds: f64,
     pub mach: f64,
     pub mass_drift_pct: f64,
     pub bad_cells: u32,
+}
+
+/// Per-body 6-DoF aerodynamic forces, right-hand moments around a chosen pivot, and center of pressure.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BodyForce6Dof {
+    pub body_id: u16,
+    pub pivot_lb: [f64; 3],
+    pub force_lb: [f64; 3],
+    pub moment_lb: [f64; 3],
+    pub force_n: [f64; 3],
+    pub moment_nm: [f64; 3],
+    pub cd: f64,
+    pub cl: f64,
+    pub cs: f64,
+    pub cm_x: f64,
+    pub cm_y: f64,
+    pub cm_z: f64,
+    /// X center of pressure in lattice coordinates (`pivot_x + Mz(pivot) / Fy`), `None` if `|Fy| < 1e-9`.
+    pub x_cp_lb: Option<f64>,
+}
+
+impl ForceSample {
+    /// Shifts the right-hand 3D moment vector `(Mx, My, Mz)` from domain center `center_lb`
+    /// to an arbitrary pivot `pivot_lb` via exact parallel-axis theorem:
+    /// `M(pivot) = M(center) + (center - pivot) x F`.
+    #[must_use]
+    pub fn moment_lb_about(&self, center_lb: [f64; 3], pivot_lb: [f64; 3]) -> [f64; 3] {
+        let rx = center_lb[0] - pivot_lb[0];
+        let ry = center_lb[1] - pivot_lb[1];
+        let rz = center_lb[2] - pivot_lb[2];
+        [
+            self.mx_lb + (ry * self.fz_lb - rz * self.fy_lb),
+            self.my_lb + (rz * self.fx_lb - rx * self.fz_lb),
+            self.mz_lb + (rx * self.fy_lb - ry * self.fx_lb),
+        ]
+    }
+
+    /// Computes aerodynamic center-of-pressure `x_cp` in lattice coordinates using a reference
+    /// vertical plane `y_ref_lb` (canceling drag-induced pitching offset `(y_body - y_center) * Fx`).
+    /// Returns `None` when `|Fy| <= 1e-9`.
+    #[must_use]
+    pub fn center_of_pressure_x_lb(&self, center_lb: [f64; 3], y_ref_lb: f64) -> Option<f64> {
+        if self.fy_lb.abs() <= 1.0e-9 {
+            return None;
+        }
+        let m_ref = self.moment_lb_about(center_lb, [center_lb[0], y_ref_lb, center_lb[2]]);
+        Some(center_lb[0] + m_ref[2] / self.fy_lb)
+    }
 }
 
 pub(super) type PendingForceRx = (

@@ -15,6 +15,10 @@ struct PartialReduce {
     jet_cell_count: u32,
     _pad0: u32,
     fan_p_cell_count: u32,
+    mx: f32,
+    my: f32,
+    mz: f32,
+    _pad_m: f32,
 };
 
 struct TotalReduce {
@@ -34,6 +38,10 @@ struct TotalReduce {
     jet_cell_count: u32,
     num_partials: u32,
     fan_p_cell_count: u32,
+    mx: f32,
+    my: f32,
+    mz: f32,
+    _pad_m: f32,
 };
 
 @group(0) @binding(0) var<storage, read> partials: array<PartialReduce>;
@@ -42,6 +50,9 @@ struct TotalReduce {
 var<workgroup> wg_fx: array<f32, 128>;
 var<workgroup> wg_fy: array<f32, 128>;
 var<workgroup> wg_fz: array<f32, 128>;
+var<workgroup> wg_mx: array<f32, 128>;
+var<workgroup> wg_my: array<f32, 128>;
+var<workgroup> wg_mz: array<f32, 128>;
 var<workgroup> wg_mass: array<f32, 128>;
 var<workgroup> wg_fluid: array<u32, 128>;
 var<workgroup> wg_bad: array<u32, 128>;
@@ -61,6 +72,9 @@ fn main(@builtin(local_invocation_index) lid: u32) {
     var s_fx = 0.0;
     var s_fy = 0.0;
     var s_fz = 0.0;
+    var s_mx = 0.0;
+    var s_my = 0.0;
+    var s_mz = 0.0;
     var s_mass = 0.0;
     var s_fluid = 0u;
     var s_bad = 0u;
@@ -79,6 +93,9 @@ fn main(@builtin(local_invocation_index) lid: u32) {
         s_fx = s_fx + p.fx;
         s_fy = s_fy + p.fy;
         s_fz = s_fz + p.fz;
+        s_mx = s_mx + p.mx;
+        s_my = s_my + p.my;
+        s_mz = s_mz + p.mz;
         s_mass = s_mass + p.mass;
         s_fluid = s_fluid + p.fluid_count;
         s_bad = s_bad + p.bad_count;
@@ -96,6 +113,9 @@ fn main(@builtin(local_invocation_index) lid: u32) {
     wg_fx[lid] = s_fx;
     wg_fy[lid] = s_fy;
     wg_fz[lid] = s_fz;
+    wg_mx[lid] = s_mx;
+    wg_my[lid] = s_my;
+    wg_mz[lid] = s_mz;
     wg_mass[lid] = s_mass;
     wg_fluid[lid] = s_fluid;
     wg_bad[lid] = s_bad;
@@ -115,6 +135,9 @@ fn main(@builtin(local_invocation_index) lid: u32) {
             wg_fx[lid] = wg_fx[lid] + wg_fx[lid + stride];
             wg_fy[lid] = wg_fy[lid] + wg_fy[lid + stride];
             wg_fz[lid] = wg_fz[lid] + wg_fz[lid + stride];
+            wg_mx[lid] = wg_mx[lid] + wg_mx[lid + stride];
+            wg_my[lid] = wg_my[lid] + wg_my[lid + stride];
+            wg_mz[lid] = wg_mz[lid] + wg_mz[lid + stride];
             wg_mass[lid] = wg_mass[lid] + wg_mass[lid + stride];
             wg_fluid[lid] = wg_fluid[lid] + wg_fluid[lid + stride];
             wg_bad[lid] = wg_bad[lid] + wg_bad[lid + stride];
@@ -135,6 +158,9 @@ fn main(@builtin(local_invocation_index) lid: u32) {
         total.fx = wg_fx[0];
         total.fy = wg_fy[0];
         total.fz = wg_fz[0];
+        total.mx = wg_mx[0];
+        total.my = wg_my[0];
+        total.mz = wg_mz[0];
         total.mass = wg_mass[0];
         total.fluid_count = wg_fluid[0];
         total.bad_count = wg_bad[0];

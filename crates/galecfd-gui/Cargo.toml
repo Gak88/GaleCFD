@@ -11,10 +11,11 @@ keywords = ["cfd", "lbm", "aerodynamics", "wgpu", "simulation"]
 categories = ["science", "simulation", "visualization"]
 
 [features]
-default = ["internal", "transport", "thermal"]
+default = ["internal", "transport", "thermal", "analytics"]
 internal = ["dep:galecfd-internal", "galecfd-cli/internal"]
 transport = ["dep:galecfd-transport", "galecfd-cli/transport"]
 thermal = ["dep:galecfd-thermal", "galecfd-cli/thermal"]
+analytics = ["dep:galecfd-analytics", "galecfd-cli/analytics"]
 lite = []
 
 [package.metadata.deb]
@@ -66,6 +67,7 @@ egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 egui_plot.workspace = true
+galecfd-analytics = { workspace = true, optional = true }
 galecfd-atmosphere.workspace = true
 galecfd-fans.workspace = true
 galecfd-fluids.workspace = true

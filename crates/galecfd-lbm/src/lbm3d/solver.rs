@@ -2,6 +2,8 @@ use super::config::{
     dispatch_2d_for_wgs, f32_to_f16_bits, pack_2xf16, AaUniforms, BoundaryLinkRaw, FanPortsUniform,
     InitPopBuf, Lbm3dConfig, PartialReduceRaw, PendingForceRx, TotalReduceRaw,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::config::{BodyForce6Dof, ForceSample};
 use crate::fans::{cfm_to_lpm, cfm_to_m3h, cfm_to_m3s, m3s_to_cfm, pa_to_mmh2o};
 use crate::gpu::{FieldKey, GpuContext, GpuError, SimulationWorld};
 use crate::lattice::{d3q19_feq, D3Q19_W};
@@ -53,6 +55,7 @@ pub(super) struct AaGpuState {
     pub(super) links_cap: usize,
     pub(super) num_boundary_links: u32,
     pub(super) num_boundary_wgs: u32,
+    pub(super) active_body_ids: Vec<u16>,
     pub(super) bouzidi_vals_buffer: wgpu::Buffer,
     pub(super) vel_buffers: Option<[wgpu::Buffer; 2]>,
     pub(super) dummy_vel_buffers: [wgpu::Buffer; 2],
@@ -813,6 +816,7 @@ impl Lbm3dSolver {
                 links_cap,
                 num_boundary_links,
                 num_boundary_wgs,
+                active_body_ids: vec![1],
                 bouzidi_vals_buffer,
                 vel_buffers,
                 dummy_vel_buffers,
@@ -1933,6 +1937,7 @@ impl Lbm3dSolver {
                 aa.num_active_tiles = tiles.len() as u32;
                 aa.num_boundary_links = links.len() as u32;
                 aa.num_boundary_wgs = aa.num_boundary_links.div_ceil(64);
+                aa.active_body_ids = vec![1];
                 let num_macro_wgs = (n as u32).div_ceil(64);
                 self.num_partials = (aa.num_boundary_wgs + num_macro_wgs).max(1);
 
@@ -2267,6 +2272,287 @@ impl Lbm3dSolver {
             }
         }
         self.step_count += 1;
+    }
+
+    /// Returns the sorted list of unique solid `body_id`s currently present in the boundary links.
+    #[must_use]
+    pub fn active_body_ids(&self) -> &[u16] {
+        match &self.backend {
+            SolverBackend::Aa(aa) => &aa.active_body_ids,
+            SolverBackend::PackedF16(_) => &[],
+        }
+    }
+
+    /// Assigns per-cell solid `body_id` tags (`0` = fluid, `1..=65535` = solid part ID) to the
+    /// sparse boundary link table so GPU Momentum Exchange Method (MEM) can reduce 6-DoF
+    /// forces and right-hand moments independently per part without allocating extra GPU buffers.
+    pub fn set_body_ids(&mut self, body_ids: &[u16], sdf: &[f32]) -> Result<(), GpuError> {
+        let n = (self.config.nx as usize) * (self.config.ny as usize) * (self.config.nz as usize);
+        if body_ids.len() != n || sdf.len() != n {
+            return Err(GpuError::Validation(format!(
+                "set_body_ids lengths ({}, {}) must match grid size {}",
+                body_ids.len(),
+                sdf.len(),
+                n
+            )));
+        }
+        let links = Self::build_boundary_links_with_bodies(&self.config, sdf, Some(body_ids));
+        let mut unique_ids: Vec<u16> = links.iter().map(|l| l.body_id as u16).collect();
+        unique_ids.sort_unstable();
+        unique_ids.dedup();
+        if unique_ids.is_empty() {
+            unique_ids.push(1);
+        }
+
+        let SolverBackend::Aa(aa) = &mut self.backend else {
+            return Err(GpuError::Validation(
+                "set_body_ids requires AA D3Q19 backend".to_string(),
+            ));
+        };
+        let mut need_rebuild_bg = false;
+        aa.num_boundary_links = links.len() as u32;
+        aa.num_boundary_wgs = aa.num_boundary_links.div_ceil(64);
+        aa.active_body_ids = unique_ids;
+        let num_macro_wgs = (n as u32).div_ceil(64);
+        self.num_partials = (aa.num_boundary_wgs + num_macro_wgs).max(1);
+
+        if links.len() > aa.links_cap {
+            aa.links_cap = links.len();
+            aa.links_buffer =
+                self.gpu
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("d3q19-boundary-links"),
+                        contents: bytemuck::cast_slice(&links),
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    });
+            aa.bouzidi_vals_buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("d3q19-bouzidi-vals"),
+                size: (aa.links_cap * std::mem::size_of::<f32>()) as u64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            need_rebuild_bg = true;
+        } else if !links.is_empty() {
+            self.gpu
+                .queue
+                .write_buffer(&aa.links_buffer, 0, bytemuck::cast_slice(&links));
+        }
+
+        if self.num_partials > self.partial_cap {
+            self.partial_cap = self.num_partials;
+            let partial_bytes =
+                (self.partial_cap as usize * std::mem::size_of::<PartialReduceRaw>()) as u64;
+            self.partial_reduce_buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("d3q19-partial-reduce"),
+                size: partial_bytes,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            self.reduce_bind_group =
+                self.gpu
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("force-reduce-bg"),
+                        layout: &self.reduce_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: self.partial_reduce_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: self.total_reduce_buffer.as_entire_binding(),
+                            },
+                        ],
+                    });
+            need_rebuild_bg = true;
+        }
+
+        if need_rebuild_bg {
+            aa.step_bgs = Self::build_aa_step_bgs(
+                &self.gpu.device,
+                &aa.step_bgl,
+                &aa.uniform_buffer,
+                &aa.f_buf_a,
+                &aa.f_buf_b,
+                &self.sdf_buffer,
+                &self.macro_buffer,
+                &aa.active_tiles_buffer,
+                aa.vel_buffers.as_ref(),
+                &aa.dummy_vel_buffers,
+                &self.partial_reduce_buffer,
+                &aa.fan_ports_buffer,
+                &aa.zones_buffer,
+            );
+            aa.boundary_bgs = Self::build_aa_boundary_bgs(
+                &self.gpu.device,
+                &aa.boundary_bgl,
+                &aa.uniform_buffer,
+                &aa.f_buf_a,
+                &aa.f_buf_b,
+                &aa.links_buffer,
+                &aa.bouzidi_vals_buffer,
+                &self.partial_reduce_buffer,
+                aa.vel_buffers.as_ref(),
+                &aa.dummy_vel_buffers,
+                &self.sdf_buffer,
+            );
+        }
+
+        let total_init = TotalReduceRaw {
+            num_partials: self.num_partials,
+            ..TotalReduceRaw::zeroed()
+        };
+        self.gpu.queue.write_buffer(
+            &self.total_reduce_buffer,
+            0,
+            bytemuck::bytes_of(&total_init),
+        );
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reduce_body_filter_blocking(
+        &mut self,
+        body_filter_id: u32,
+        refresh_macro_partials: bool,
+    ) -> Result<TotalReduceRaw, GpuError> {
+        self.flush_pending_readback();
+        let parity = (self.step_count & 1) as u32;
+        let vel_slot = parity as usize;
+        let mut u = self.build_aa_uniform(self.step_count, parity, false, true);
+        u.body_filter_id = body_filter_id;
+
+        let slot = self.staging_slot;
+        self.staging_slot ^= 1;
+        let n_cells = (self.config.nx * self.config.ny * self.config.nz).max(1);
+        let dispatch_macro = dispatch_2d_for_wgs(n_cells.div_ceil(64));
+
+        {
+            let SolverBackend::Aa(aa) = &self.backend else {
+                return Err(GpuError::Validation(
+                    "Instantaneous 6-DoF MEM reduction requires AA D3Q19 backend".to_string(),
+                ));
+            };
+            self.gpu
+                .queue
+                .write_buffer(&aa.uniform_buffer, 63 * 256, bytemuck::bytes_of(&u));
+
+            let dispatch_bnd = dispatch_2d_for_wgs(aa.num_boundary_wgs);
+            let mut enc = self
+                .gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("d3q19-6dof-body-reduce"),
+                });
+            {
+                let mut cpass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("d3q19-6dof-body-pass"),
+                    timestamp_writes: None,
+                });
+                if refresh_macro_partials {
+                    cpass.set_pipeline(&aa.macro_stats_pipeline);
+                    cpass.set_bind_group(0, &aa.step_bgs[vel_slot], &[63 * 256]);
+                    cpass.dispatch_workgroups(dispatch_macro.0, dispatch_macro.1, 1);
+                }
+                if aa.num_boundary_links > 0 {
+                    cpass.set_pipeline(&aa.boundary_pre_pipeline);
+                    cpass.set_bind_group(0, &aa.boundary_bgs[vel_slot], &[63 * 256]);
+                    cpass.dispatch_workgroups(dispatch_bnd.0, dispatch_bnd.1, 1);
+                }
+                cpass.set_pipeline(&self.reduce_pipeline);
+                cpass.set_bind_group(0, &self.reduce_bind_group, &[]);
+                cpass.dispatch_workgroups(1, 1, 1);
+            }
+            enc.copy_buffer_to_buffer(
+                &self.total_reduce_buffer,
+                0,
+                &self.force_staging[slot],
+                0,
+                std::mem::size_of::<TotalReduceRaw>() as u64,
+            );
+            self.gpu.queue.submit(Some(enc.finish()));
+        }
+
+        let raw: Vec<TotalReduceRaw> = self
+            .gpu
+            .read_buffer_blocking(&self.force_staging[slot], 1)?;
+        Ok(raw[0])
+    }
+
+    /// Evaluates the instantaneous total assembly 6-DoF aerodynamic forces and moments
+    /// (`body_filter_id = 0`) at the current solver state without advancing the fluid step.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn sample_forces_6dof_now(&mut self) -> Result<ForceSample, GpuError> {
+        let raw = self.reduce_body_filter_blocking(0, true)?;
+        Ok(self.raw_to_force_sample(self.step_count, raw))
+    }
+
+    /// Evaluates per-body 6-DoF aerodynamic forces `(Fx, Fy, Fz)` and right-hand moments
+    /// `(Mx, My, Mz)` about `pivot_lb` for every active `body_id` in the assembly without
+    /// advancing the fluid step. The sum of all per-body forces and moments matches the
+    /// assembly total (`sample_forces_6dof_now`) to floating-point reduction precision.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn sample_body_forces_6dof(
+        &mut self,
+        pivot_lb: [f64; 3],
+    ) -> Result<Vec<BodyForce6Dof>, GpuError> {
+        let ids: Vec<u16> = match &self.backend {
+            SolverBackend::Aa(aa) => {
+                if aa.num_boundary_links == 0 {
+                    return Ok(Vec::new());
+                }
+                aa.active_body_ids.clone()
+            }
+            SolverBackend::PackedF16(_) => {
+                return Err(GpuError::Validation(
+                    "sample_body_forces_6dof requires AA D3Q19 backend".to_string(),
+                ));
+            }
+        };
+
+        let center_lb = [
+            0.5 * f64::from(self.config.nx),
+            0.5 * f64::from(self.config.ny),
+            0.5 * f64::from(self.config.nz),
+        ];
+        let a_ref = self.config.active_area_lb();
+        let u_lb = f64::from(self.config.u_lb.max(1e-4));
+        let q_dyn = 0.5 * u_lb * u_lb * a_ref;
+        let l_char_lb = f64::from(self.config.char_length_lb.max(1.0));
+        let q_mom = (q_dyn * l_char_lb).max(1.0e-18);
+        let (dx_m, _, force_scale_n) = self.config.physical_scales();
+        let moment_scale_nm = force_scale_n * dx_m;
+
+        let mut out = Vec::with_capacity(ids.len());
+        for (idx, bid) in ids.into_iter().enumerate() {
+            let raw = self.reduce_body_filter_blocking(u32::from(bid), idx == 0)?;
+            let sample = self.raw_to_force_sample(self.step_count, raw);
+            let m_pivot = sample.moment_lb_about(center_lb, pivot_lb);
+            let x_cp_lb =
+                (sample.fy_lb.abs() > 1.0e-9).then(|| pivot_lb[0] + m_pivot[2] / sample.fy_lb);
+            out.push(BodyForce6Dof {
+                body_id: bid,
+                pivot_lb,
+                force_lb: [sample.fx_lb, sample.fy_lb, sample.fz_lb],
+                moment_lb: m_pivot,
+                force_n: [sample.drag_n, sample.lift_n, sample.side_n],
+                moment_nm: [
+                    m_pivot[0] * moment_scale_nm,
+                    m_pivot[1] * moment_scale_nm,
+                    m_pivot[2] * moment_scale_nm,
+                ],
+                cd: sample.fx_lb / q_dyn,
+                cl: sample.fy_lb / q_dyn,
+                cs: sample.fz_lb / q_dyn,
+                cm_x: m_pivot[0] / q_mom,
+                cm_y: m_pivot[1] / q_mom,
+                cm_z: m_pivot[2] / q_mom,
+                x_cp_lb,
+            });
+        }
+        Ok(out)
     }
 
     /// Reference to the solver's shared [`GpuContext`].

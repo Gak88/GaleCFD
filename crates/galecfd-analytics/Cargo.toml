@@ -1,0 +1,21 @@
+[package]
+name = "galecfd-analytics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD Layer-2 scientific R&D analytics & design studio: time-series stats, chord/surface cuts, boundary-layer wall coordinates, Welford turbulence, FFT/PSD Strouhal, ASME V&V GCI, SHA-256 passport, SVG/300-DPI PNG/HTML/LaTeX reports, 3D A/B Design Diff, and warm-start parametric sweep engine"
+
+[dependencies]
+galecfd-fluids.workspace = true
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true
+galecfd-project.workspace = true
+glam.workspace = true
+log.workspace = true
+png.workspace = true
+rustfft.workspace = true
+web-time.workspace = true
+wgpu.workspace = true

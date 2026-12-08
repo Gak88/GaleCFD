@@ -14,7 +14,7 @@ struct AaUniforms {
     num_active_tiles: u32,
     num_boundary_links: u32,
     num_boundary_wgs: u32,
-    _pad_u0: u32,
+    body_filter_id: u32,
     u_lb: f32,
     u_prev_lb: f32,
     tau_0: f32,
@@ -41,7 +41,7 @@ struct BoundaryLink {
     q: u32,
     opp_q: u32,
     qw: f32,
-    _pad: u32,
+    body_id: u32,
 };
 
 struct PartialReduce {
@@ -61,6 +61,10 @@ struct PartialReduce {
     jet_cell_count: u32,
     _pad0: u32,
     _pad1: u32,
+    mx: f32,
+    my: f32,
+    mz: f32,
+    _pad_m: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: AaUniforms;
@@ -164,6 +168,9 @@ const W = array<f32, 19>(
 var<workgroup> wg_fx: array<f32, 64>;
 var<workgroup> wg_fy: array<f32, 64>;
 var<workgroup> wg_fz: array<f32, 64>;
+var<workgroup> wg_mx: array<f32, 64>;
+var<workgroup> wg_my: array<f32, 64>;
+var<workgroup> wg_mz: array<f32, 64>;
 
 struct WmlesWallState {
     u_slip: vec3<f32>,
@@ -315,6 +322,9 @@ fn boundary_pre_main(
     var fx = 0.0;
     var fy = 0.0;
     var fz = 0.0;
+    var mx = 0.0;
+    var my = 0.0;
+    var mz = 0.0;
 
     if id < u.num_boundary_links {
         let link = links[id];
@@ -399,7 +409,8 @@ fn boundary_pre_main(
 
         bouzidi_vals[id] = f_in - wq;
 
-        if collect_forces {
+        let include_body = (u.body_filter_id == 0u) || (link.body_id == u.body_filter_id);
+        if collect_forces && include_body {
             let imp = -((f_out_x - wq) + (f_in - wq));
             let f_mem = imp * c_vec;
             if wmles.alpha > 0.0 {
@@ -419,6 +430,16 @@ fn boundary_pre_main(
                 fy = f_mem.y;
                 fz = f_mem.z;
             }
+            let xf = f32(link.fluid_idx % u.nx);
+            let yz_f = link.fluid_idx / u.nx;
+            let yf = f32(yz_f % u.ny);
+            let zf = f32(yz_f / u.ny);
+            let r_w = vec3<f32>(xf, yf, zf) - link.qw * c_vec
+                - vec3<f32>(0.5 * f32(u.nx), 0.5 * f32(u.ny), 0.5 * f32(u.nz));
+            let m_link = cross(r_w, vec3<f32>(fx, fy, fz));
+            mx = m_link.x;
+            my = m_link.y;
+            mz = m_link.z;
         }
     }
 
@@ -426,6 +447,9 @@ fn boundary_pre_main(
         wg_fx[lid] = fx;
         wg_fy[lid] = fy;
         wg_fz[lid] = fz;
+        wg_mx[lid] = mx;
+        wg_my[lid] = my;
+        wg_mz[lid] = mz;
         workgroupBarrier();
 
         for (var s = 32u; s > 0u; s = s >> 1u) {
@@ -433,13 +457,17 @@ fn boundary_pre_main(
                 wg_fx[lid] = wg_fx[lid] + wg_fx[lid + s];
                 wg_fy[lid] = wg_fy[lid] + wg_fy[lid + s];
                 wg_fz[lid] = wg_fz[lid] + wg_fz[lid + s];
+                wg_mx[lid] = wg_mx[lid] + wg_mx[lid + s];
+                wg_my[lid] = wg_my[lid] + wg_my[lid + s];
+                wg_mz[lid] = wg_mz[lid] + wg_mz[lid + s];
             }
             workgroupBarrier();
         }
         if lid == 0u {
             partial_reduce[wg_linear] = PartialReduce(
                 wg_fx[0], wg_fy[0], wg_fz[0], 0.0, 0u, 0u,
-                0.0, 0.0, 0u, 0.0, 0u, 0.0, 0.0, 0u, 0u, 0u
+                0.0, 0.0, 0u, 0.0, 0u, 0.0, 0.0, 0u, 0u, 0u,
+                wg_mx[0], wg_my[0], wg_mz[0], 0.0
             );
         }
     }

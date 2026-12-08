@@ -185,12 +185,32 @@ pub fn load_obj_bytes(bytes: &[u8], name: &str) -> Result<Mesh, GeoError> {
     Mesh::from_triangles(name, &tris)
 }
 
-/// Loads an `.stl`, `.obj`, or `.3mf` mesh from bytes using the filename extension or magic header.
+/// Loads an `.stl`, `.obj`, `.3mf`, `.step`/`.stp`, or `.iges`/`.igs` mesh from bytes.
 pub fn load_mesh_bytes(bytes: &[u8], filename: &str) -> Result<Mesh, GeoError> {
     let lower = filename.to_ascii_lowercase();
     if lower.ends_with(".3mf") || bytes.starts_with(b"PK\x03\x04") {
         let parts = crate::threemf::load_3mf_bytes(bytes, filename)?;
         return crate::threemf::merge_threemf_parts(&parts, filename);
+    }
+    if lower.ends_with(".step")
+        || lower.ends_with(".stp")
+        || bytes
+            .get(..64)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .is_some_and(|h| h.to_ascii_uppercase().contains("ISO-10303-21"))
+    {
+        return crate::step_import::load_step_bytes(
+            bytes,
+            filename,
+            crate::step_import::CadTessellationConfig::default(),
+        );
+    }
+    if lower.ends_with(".iges") || lower.ends_with(".igs") {
+        return crate::step_import::load_iges_bytes(
+            bytes,
+            filename,
+            crate::step_import::CadTessellationConfig::default(),
+        );
     }
     if lower.ends_with(".obj") {
         load_obj_bytes(bytes, filename)

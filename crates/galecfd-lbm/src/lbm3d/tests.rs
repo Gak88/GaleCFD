@@ -1387,3 +1387,254 @@ fn fluid_density_extrema_ignores_solid_cells_and_finds_min_max() {
     assert!(fluid_density_extrema(&field[..2], &sdf).is_none());
     assert!(fluid_density_extrema(&[[0.0, 0.0, 0.0, 1.0]], &[-1.0]).is_none());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn gpu_6dof_per_body_mem_sum_and_parallel_axis_and_naca0012_xcp() {
+    let gpu = GpuContext::new_headless_blocking().expect("GPU required");
+
+    // Part 1: Two asymmetric cylinders with distinct body_id = 1 and body_id = 2
+    // Verify sum(per-body 6-DoF) == total 6-DoF in BOTH F32 and F16, plus parallel-axis exactness.
+    for prec in [StoragePrecision::F32, StoragePrecision::F16] {
+        if prec == StoragePrecision::F16 && !gpu.has_shader_f16 {
+            continue;
+        }
+        let (nx, ny, nz) = (96u32, 64u32, 8u32);
+        let n = (nx * ny * nz) as usize;
+        let mut sdf = vec![0.0_f32; n];
+        let mut body_ids = vec![0_u16; n];
+        let c1 = (30.0_f64, 22.0_f64, 5.5_f64);
+        let c2 = (54.0_f64, 42.0_f64, 6.5_f64);
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let d1 = ((f64::from(x) - c1.0).hypot(f64::from(y) - c1.1) - c1.2) as f32;
+                    let d2 = ((f64::from(x) - c2.0).hypot(f64::from(y) - c2.1) - c2.2) as f32;
+                    let idx = (x + nx * (y + ny * z)) as usize;
+                    if d1 < d2 {
+                        sdf[idx] = d1;
+                        if d1 < 0.0 {
+                            body_ids[idx] = 1;
+                        }
+                    } else {
+                        sdf[idx] = d2;
+                        if d2 < 0.0 {
+                            body_ids[idx] = 2;
+                        }
+                    }
+                }
+            }
+        }
+        let cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_lb: 0.05,
+            re_override: Some(80.0),
+            char_length_lb: 12.0,
+            frontal_area_lb: 12.0 * f64::from(nz),
+            planform_area_lb: 12.0 * f64::from(nz),
+            z_periodic: true,
+            turbulence: TurbulenceModel::None,
+            collision: CollisionModel::Cumulant,
+            precision: prec,
+            ..Default::default()
+        };
+        let mut solver = Lbm3dSolver::new(gpu.clone(), cfg, &sdf).expect("two-body solver");
+        solver.set_body_ids(&body_ids, &sdf).expect("set_body_ids");
+        assert_eq!(solver.active_body_ids(), &[1, 2]);
+        solver.step_batch(250, false).expect("steps");
+
+        let total = solver.sample_forces_6dof_now().expect("total 6dof");
+        let center = [
+            0.5 * f64::from(nx),
+            0.5 * f64::from(ny),
+            0.5 * f64::from(nz),
+        ];
+        let pivot_a = [36.0, 28.0, 4.0];
+        let pivot_b = [60.0, 15.0, 2.0];
+        let bodies_a = solver
+            .sample_body_forces_6dof(pivot_a)
+            .expect("bodies pivot a");
+        let bodies_b = solver
+            .sample_body_forces_6dof(pivot_b)
+            .expect("bodies pivot b");
+        assert_eq!(bodies_a.len(), 2);
+        assert!(bodies_a[0].force_lb[0] > 0.0 && bodies_a[1].force_lb[0] > 0.0);
+
+        // Sum of per-body forces & moments must equal total assembly 6-DoF
+        let sum_f = [
+            bodies_a[0].force_lb[0] + bodies_a[1].force_lb[0],
+            bodies_a[0].force_lb[1] + bodies_a[1].force_lb[1],
+            bodies_a[0].force_lb[2] + bodies_a[1].force_lb[2],
+        ];
+        let sum_m = [
+            bodies_a[0].moment_lb[0] + bodies_a[1].moment_lb[0],
+            bodies_a[0].moment_lb[1] + bodies_a[1].moment_lb[1],
+            bodies_a[0].moment_lb[2] + bodies_a[1].moment_lb[2],
+        ];
+        let tot_m_a = total.moment_lb_about(center, pivot_a);
+        let f_scale = total.fx_lb.abs().max(1.0e-4);
+        let m_scale = tot_m_a[2].abs().max(f_scale * 10.0);
+        for axis in 0..3 {
+            let tot_f = [total.fx_lb, total.fy_lb, total.fz_lb][axis];
+            assert!(
+                (sum_f[axis] - tot_f).abs() / f_scale < 1.0e-4,
+                "{prec:?} force axis {axis} mismatch: sum={} vs tot={}",
+                sum_f[axis],
+                tot_f
+            );
+            assert!(
+                (sum_m[axis] - tot_m_a[axis]).abs() / m_scale < 1.0e-4,
+                "{prec:?} moment axis {axis} mismatch: sum={} vs tot={}",
+                sum_m[axis],
+                tot_m_a[axis]
+            );
+        }
+
+        // Parallel-axis theorem between pivot_a and pivot_b must hold to machine epsilon
+        for k in 0..2 {
+            let r = [
+                pivot_a[0] - pivot_b[0],
+                pivot_a[1] - pivot_b[1],
+                pivot_a[2] - pivot_b[2],
+            ];
+            let f = bodies_a[k].force_lb;
+            let expected_mb = [
+                bodies_a[k].moment_lb[0] + (r[1] * f[2] - r[2] * f[1]),
+                bodies_a[k].moment_lb[1] + (r[2] * f[0] - r[0] * f[2]),
+                bodies_a[k].moment_lb[2] + (r[0] * f[1] - r[1] * f[0]),
+            ];
+            for axis in 0..3 {
+                assert!(
+                    (bodies_b[k].moment_lb[axis] - expected_mb[axis]).abs() < 1.0e-9,
+                    "Parallel-axis mismatch on body {} axis {axis}",
+                    bodies_a[k].body_id
+                );
+            }
+        }
+        // Body 1 is below center (y=22 < 32), so positive drag Fx creates positive Mz around center (+r_x*Fy - r_y*Fx > 0)
+        // Body 2 is above center (y=42 > 32), so positive drag Fx creates negative Mz around center (-r_y*Fx < 0)
+        let bodies_c = solver
+            .sample_body_forces_6dof(center)
+            .expect("bodies center");
+        assert!(
+            bodies_c[0].moment_lb[2] > 0.0 && bodies_c[1].moment_lb[2] < 0.0,
+            "Expected opposite Mz torque signs for bodies below/above center, got {} and {}",
+            bodies_c[0].moment_lb[2],
+            bodies_c[1].moment_lb[2]
+        );
+    }
+
+    // Part 2: NACA 0012 at AoA = 5 deg -> verify aerodynamic center of pressure x_cp near 0.25c
+    let (nx, ny, nz) = (192u32, 112u32, 8u32);
+    let chord = 44.0_f64;
+    let x_qc = 58.0_f64; // quarter-chord pivot
+    let y_qc = 0.5 * f64::from(ny);
+    let aoa_rad = 5.0_f64.to_radians();
+    let (sin_a, cos_a) = aoa_rad.sin_cos();
+    let half_thick = |s: f64| -> f64 {
+        let s = s.clamp(0.0, 1.0);
+        0.60 * chord
+            * (0.2969 * s.sqrt() - 0.1260 * s - 0.3516 * s * s + 0.2843 * s.powi(3)
+                - 0.1036 * s.powi(4))
+    };
+    let mut poly = Vec::new();
+    let ns = 80usize;
+    let rot_pt = |xc: f64, yc: f64| -> [f64; 2] {
+        // Nose-up AoA: rotate airfoil clockwise (leading edge up, trailing edge down)
+        let dx = xc - 0.25 * chord;
+        let rx = dx * cos_a + yc * sin_a;
+        let ry = -dx * sin_a + yc * cos_a;
+        [x_qc + rx, y_qc + ry]
+    };
+    for i in 0..=ns {
+        let s = 0.5 * (1.0 - (std::f64::consts::PI * (i as f64) / (ns as f64)).cos());
+        poly.push(rot_pt(chord * s, half_thick(s)));
+    }
+    for i in (1..ns).rev() {
+        let s = 0.5 * (1.0 - (std::f64::consts::PI * (i as f64) / (ns as f64)).cos());
+        poly.push(rot_pt(chord * s, -half_thick(s)));
+    }
+    let mut sdf = vec![0.0_f32; (nx * ny * nz) as usize];
+    for y in 0..ny {
+        let py = f64::from(y);
+        for x in 0..nx {
+            let px = f64::from(x);
+            let mut min_d2 = f64::INFINITY;
+            for e in 0..poly.len() {
+                let a = poly[e];
+                let b = poly[(e + 1) % poly.len()];
+                let abx = b[0] - a[0];
+                let aby = b[1] - a[1];
+                let len2 = abx * abx + aby * aby;
+                let t = if len2 > 1.0e-18 {
+                    (((px - a[0]) * abx + (py - a[1]) * aby) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let dx = px - (a[0] + t * abx);
+                let dy = py - (a[1] + t * aby);
+                min_d2 = min_d2.min(dx * dx + dy * dy);
+            }
+            // Inverse rotate back into chord frame to test interior
+            let rx = px - x_qc;
+            let ry = py - y_qc;
+            let xc = rx * cos_a - ry * sin_a + 0.25 * chord;
+            let yc = rx * sin_a + ry * cos_a;
+            let s = xc / chord;
+            let inside = (0.0..=1.0).contains(&s) && yc.abs() < half_thick(s);
+            let d = min_d2.sqrt() as f32;
+            let val = if inside { -d } else { d };
+            for z in 0..nz {
+                sdf[(x + nx * (y + ny * z)) as usize] = val;
+            }
+        }
+    }
+    let cfg = Lbm3dConfig {
+        nx,
+        ny,
+        nz,
+        u_lb: 0.06,
+        re_override: Some(250_000.0),
+        char_length_lb: chord as f32,
+        frontal_area_lb: 0.12 * chord * f64::from(nz),
+        planform_area_lb: chord * f64::from(nz),
+        smagorinsky_cs: 0.14,
+        z_periodic: true,
+        area_mode: AreaMode::Planform,
+        turbulence: TurbulenceModel::WaleWallModeled,
+        collision: CollisionModel::Cumulant,
+        ..Default::default()
+    };
+    let mut solver = Lbm3dSolver::new(gpu, cfg, &sdf).expect("naca0012 aoa5 solver");
+    solver.step_batch(2400, false).expect("warmup");
+    let mut cl_sum = 0.0;
+    let mut xcp_norm_sum = 0.0;
+    let x_le = x_qc - 0.25 * chord * cos_a;
+    let center = [
+        0.5 * f64::from(nx),
+        0.5 * f64::from(ny),
+        0.5 * f64::from(nz),
+    ];
+    for _ in 0..6 {
+        let s = solver.step_and_sample_force(50).expect("sample");
+        assert_eq!(s.bad_cells, 0);
+        cl_sum += s.cl;
+        let xcp = s
+            .center_of_pressure_x_lb(center, y_qc)
+            .expect("nonzero lift");
+        xcp_norm_sum += (xcp - x_le) / (chord * cos_a);
+    }
+    let cl_avg = cl_sum / 6.0;
+    let xcp_c = xcp_norm_sum / 6.0;
+    println!("GPU_6DOF_NACA0012_AOA5 Cl={cl_avg:.4} x_cp/c={xcp_c:.4}");
+    assert!(
+        cl_avg > 0.30,
+        "Expected positive lift Cl > 0.30, got {cl_avg:.4}"
+    );
+    assert!(
+        (xcp_c - 0.25).abs() < 0.09,
+        "Expected NACA 0012 x_cp/c near 0.25, got {xcp_c:.4}"
+    );
+}
