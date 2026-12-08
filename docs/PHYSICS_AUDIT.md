@@ -9,9 +9,9 @@
 
 | Wall Boundary Scheme | Grid | Velocity $L_2$ Error | Mass Drift | Bad Cells | MLUPS/s |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| Half-Way Bounce-Back (Staircase) | `16×40×40` | **1.3034%** | 0.00004% | 0 | 1565.9 |
-| Linear Bouzidi (1st-order SDF) | `16×40×40` | **0.1005%** | 0.00007% | 0 | 1491.3 |
-| TVD Quadratic Bouzidi (2nd-order SDF) | `16×40×40` | **0.0450%** | 0.00004% | 0 | 1494.4 |
+| Half-Way Bounce-Back (Staircase) | `16×40×40` | **1.3034%** | 0.00004% | 0 | 1999.3 |
+| Linear Bouzidi (1st-order SDF) | `16×40×40` | **0.1005%** | 0.00007% | 0 | 2156.9 |
+| TVD Quadratic Bouzidi (2nd-order SDF) | `16×40×40` | **0.0450%** | 0.00004% | 0 | 2196.9 |
 
 ### 1B. Spatial Grid Convergence (Quadratic Bouzidi, $R = 8.3 \to 16.6 \to 33.2$)
 
@@ -27,7 +27,7 @@
 
 | Benchmark | $L_2$ Profile Error | Exact Target | Mass Drift | Bad Cells | MLUPS/s |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| Moving-Top / Fixed-Bottom Couette | **0.00370%** | `< 0.1%` | 0.00195% | 0 | 518.4 |
+| Moving-Top / Fixed-Bottom Couette | **0.00370%** | `< 0.1%` | 0.00195% | 0 | 718.5 |
 
 ## 2. 3D Taylor–Green Vortex (Laminar Analytical `< 0.1%` & Turbulent Brachet 1983 `Re = 1600`)
 
@@ -45,7 +45,7 @@
 | Dissipation Peak Time $t^*_{peak}(\varepsilon^*)$ | **8.51** | `~9.0` (`8.5–9.5`) | Verified |
 | Peak Dissipation Rate $\varepsilon^*_{max} = -dE^*/dt^*$ | **0.01239** | `~0.013–0.0145` | Verified |
 | Resolved Enstrophy Peak $t^*_{peak}(\Omega^*)$ / $\Omega^*_{max}$ | `8.01` / `3.42` | `t* ≈ 9.0` (grid-filtered on `96³`) | OK |
-| Max Mass Drift / Bad Cells / Speed | `0.00001%` / `0` / `1590.1 MLUPS/s` | Drift `< 0.01%`, `0` NaN | **PASS** |
+| Max Mass Drift / Bad Cells / Speed | `0.00001%` / `0` / `2138.8 MLUPS/s` | Drift `< 0.01%`, `0` NaN | **PASS** |
 
 ## 3. Numerical Invariants (Mach, Symmetry, Conservation & 2:1 Nested Interface)
 
@@ -53,9 +53,9 @@
 
 | $u_{lb}$ | $Ma = u_{lb}/c_s$ | Measured $C_d$ | $|C_l|$ | $|C_s|$ | Mass Drift | Bad Cells | MLUPS/s |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0.04 | 0.069 | **1.1521** | 0.000000 | 0.000002 | 0.01728% | 0 | 2254.3 |
-| 0.06 | 0.104 | **1.1507** | 0.000000 | 0.000000 | 0.02790% | 0 | 2228.5 |
-| 0.08 | 0.139 | **1.1512** | 0.000000 | 0.000000 | 0.04035% | 0 | 2224.9 |
+| 0.04 | 0.069 | **1.1521** | 0.000000 | 0.000002 | 0.01728% | 0 | 3018.6 |
+| 0.06 | 0.104 | **1.1507** | 0.000000 | 0.000000 | 0.02790% | 0 | 2991.0 |
+| 0.08 | 0.139 | **1.1512** | 0.000000 | 0.000000 | 0.04035% | 0 | 2993.6 |
 
 - **Mach Spread (`u_lb ∈ [0.04, 0.08]`):** **`0.124%`**
 
@@ -69,19 +69,19 @@
 
 | Re | Mode & Hierarchy | Blockage | Turb | Measured $C_d$ | CGW Ref | Morrison Ref | Rel Err (vs CGW) | $|C_l|$ | $|C_s|$ | Drift | Bad | VRAM MiB |
 | ---: | :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10 | Single `224×128×128` ($D=12$) | 0.69% | Laminar | **4.3762** | 4.29 | 3.9676 | 2.01% | 0.000000 | 0.000000 | 0.0105% | 0 | 340.1 |
-| 100 | Single `224×128×128` ($D=12$) | 0.69% | Laminar | **1.1285** | 1.09 | 1.0381 | 3.53% | 0.000001 | 0.000000 | 0.0048% | 0 | 340.1 |
-| 100 | Nested `224×128×128` + `80×48×48` ($D_f=24$) | 0.69% | Laminar | **1.1102** | 1.09 | 1.0381 | **1.85%** | 0.000000 | 0.000001 | 0.0350% | 0 | 357.8 |
-| 300 | Nested `224×128×128` + `96×56×56` ($D_f=24$) | 0.69% | Laminar | **0.6561** | 0.65 | 0.6624 | **0.95%** | 0.000000 | 0.000001 | 0.0250% | 0 | 368.6 |
-| 1000 | Nested `224×128×128` + `96×56×56` ($D_f=24$) | 0.69% | WALE | **0.5458** | 0.47 | 0.4838 | **16.12%** | 0.000084 | 0.068097 | 0.0458% | 0 | 429.2 |
-| 10000 | Nested `224×128×128` + `96×56×56` ($D_f=24$) | 0.69% | WALE | **0.4169** | 0.40 | 0.3926 | **4.22%** | 0.000121 | 0.003940 | 0.0360% | 0 | 429.2 |
+| 10 | Single `224×128×128` ($D=12$) | 0.69% | Laminar | **4.3762** | 4.29 | 3.9676 | 2.01% | 0.000000 | 0.000000 | 0.0105% | 0 | 341.0 |
+| 100 | Single `224×128×128` ($D=12$) | 0.69% | Laminar | **1.1285** | 1.09 | 1.0381 | 3.53% | 0.000001 | 0.000000 | 0.0048% | 0 | 341.0 |
+| 100 | Nested `224×128×128` + `80×48×48` ($D_f=24$) | 0.69% | Laminar | **1.1102** | 1.09 | 1.0381 | **1.85%** | 0.000000 | 0.000001 | 0.0353% | 0 | 358.8 |
+| 300 | Nested `224×128×128` + `96×56×56` ($D_f=24$) | 0.69% | Laminar | **0.6561** | 0.65 | 0.6624 | **0.95%** | 0.000000 | 0.000001 | 0.0245% | 0 | 369.7 |
+| 1000 | Nested `224×128×128` + `96×56×56` ($D_f=24$) | 0.69% | WALE | **0.5272** | 0.47 | 0.4838 | **12.16%** | 0.009093 | 0.084449 | 0.0465% | 0 | 430.3 |
+| 10000 | Nested `224×128×128` + `96×56×56` ($D_f=24$) | 0.69% | WALE | **0.4126** | 0.40 | 0.3926 | **3.15%** | 0.004148 | 0.002472 | 0.0389% | 0 | 430.3 |
 
 ## 5. 3D Circular Cylinder (`Re = 100` Laminar & `Re = 3900` Genuine 3D WALE LES, $L_z/D = 3.2 \approx \pi$)
 
 | Regime | Grid ($D_{lb}$) | Measured $C_d$ | Measured $St$ | Base Suction $-C_{p,b}$ | Literature Ref | Drift | Bad | MLUPS/s |
 | :--- | :--- | ---: | ---: | ---: | :--- | ---: | ---: | ---: |
-| `Re = 100` (Laminar) | `320×224×4` (`D=20`) | **1.4237** | **0.1726** | — | $C_d \approx 1.33$, $St \approx 0.164$ (Williamson) | 0.0934% | 0 | 3256.1 |
-| `Re = 3900` (3D WALE LES) | `320×224×64` (`D=20, Lz/D=3.2`) | **1.0137** | **0.2164** | **0.935** | $C_d \approx 0.99$, $St \approx 0.208$–$0.215$, $-C_{p,b} \approx 0.88$–$0.94$ (Parnaudeau 2008) | 0.0866% | 0 | 1944.9 |
+| `Re = 100` (Laminar) | `320×224×4` (`D=20`) | **1.4237** | **0.1726** | — | $C_d \approx 1.33$, $St \approx 0.164$ (Williamson) | 0.0934% | 0 | 5103.5 |
+| `Re = 3900` (3D WALE LES) | `320×224×64` (`D=20, Lz/D=3.2`) | **1.0137** | **0.2164** | **0.935** | $C_d \approx 0.99$, $St \approx 0.208$–$0.215$, $-C_{p,b} \approx 0.88$–$0.94$ (Parnaudeau 2008) | 0.0866% | 0 | 2624.0 |
 
 ## 6. 2:1 Nested Airfoils & Multi-Element High-Lift Polars (`768×512×4` + `368×320×8`, $c_{\text{fine}} = 176$, Slip-Velocity WMLES)
 
@@ -89,31 +89,31 @@
 
 | Airfoil | AoA | $C_l$ | $C_d$ | $|C_s|$ Symmetry | $L/D$ | Bad | Eff MLUPS/s |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| NACA 0012 | +0° | **-0.0000** | 0.0268 | `0.000019` | -0.0 | 0 | 1321.7 |
-| NACA 0012 | +5° | **0.3692** | 0.0298 | `0.000020` | 12.4 | 0 | 1329.7 |
-| NACA 0012 | +10° | **0.8057** | 0.0660 | `0.000020` | 12.2 | 0 | 1329.2 |
+| NACA 0012 | +0° | **0.0000** | 0.0268 | `0.000019` | 0.0 | 0 | 1776.1 |
+| NACA 0012 | +5° | **0.3692** | 0.0298 | `0.000020` | 12.4 | 0 | 1735.1 |
+| NACA 0012 | +10° | **0.8063** | 0.0662 | `0.000020` | 12.2 | 0 | 1756.0 |
 
 ### 6B. NACA 2412 Cambered Airfoil ($Re = 100\,000$)
 
 | Airfoil | AoA | $C_l$ | $C_d$ | $L/D$ | Lit Trend (Abbott–von Doenhoff) | Bad | Eff MLUPS/s |
 | :--- | ---: | ---: | ---: | ---: | :--- | ---: | ---: |
-| NACA 2412 | -2° | **0.0027** | 0.0205 | 0.1 | Zero-lift ≈ 0.0 | 0 | 1327.5 |
-| NACA 2412 | +0° | **0.2186** | 0.0229 | 9.5 | Camber Cl ≈ 0.24 | 0 | 1333.0 |
-| NACA 2412 | +4° | **0.6125** | 0.0292 | 21.0 | Linear Cl ≈ 0.65 | 0 | 1347.6 |
-| NACA 2412 | +8° | **0.9557** | 0.0404 | 23.6 | Linear Cl ≈ 1.05 | 0 | 1349.1 |
+| NACA 2412 | -2° | **0.0027** | 0.0205 | 0.1 | Zero-lift ≈ 0.0 | 0 | 1781.3 |
+| NACA 2412 | +0° | **0.2186** | 0.0229 | 9.5 | Camber Cl ≈ 0.24 | 0 | 1773.5 |
+| NACA 2412 | +4° | **0.6125** | 0.0292 | 21.0 | Linear Cl ≈ 0.65 | 0 | 1765.7 |
+| NACA 2412 | +8° | **0.9557** | 0.0404 | 23.6 | Linear Cl ≈ 1.05 | 0 | 1770.9 |
 
 ### 6C. NACA 4412 Full Polar & Stall Envelope ($Re = 100\,000$, $\alpha = -4^\circ \dots +24^\circ$)
 
 | Airfoil | AoA | $C_l$ | $C_d$ | $L/D$ | Physical Regime | Bad | Eff MLUPS/s |
 | :--- | ---: | ---: | ---: | ---: | :--- | ---: | ---: |
-| NACA 4412 | -4° | **0.0294** | 0.0223 | 1.3 | Zero-lift ≈ 0 | 0 | 1348.2 |
-| NACA 4412 | +0° | **0.4183** | 0.0238 | 17.6 | Attached / linear camber lift | 0 | 1324.9 |
-| NACA 4412 | +4° | **0.8216** | 0.0313 | 26.2 | Attached / linear camber lift | 0 | 1335.5 |
-| NACA 4412 | +8° | **1.1417** | 0.0465 | 24.6 | Attached / linear camber lift | 0 | 1344.2 |
-| NACA 4412 | +12° | **1.4768** | 0.0711 | 20.8 | Approaching Cl_max | 0 | 1341.1 |
-| NACA 4412 | +16° | **1.5788** | 0.1195 | 13.2 | Post-stall separation | 0 | 1298.1 |
-| NACA 4412 | +20° | **1.6652** | 0.2031 | 8.2 | Post-stall separation | 0 | 1296.3 |
-| NACA 4412 | +24° | **1.6127** | 0.3102 | 5.2 | Post-stall separation | 0 | 1297.6 |
+| NACA 4412 | -4° | **0.0294** | 0.0223 | 1.3 | Zero-lift ≈ 0 | 0 | 1789.0 |
+| NACA 4412 | +0° | **0.4183** | 0.0238 | 17.6 | Attached / linear camber lift | 0 | 1768.3 |
+| NACA 4412 | +4° | **0.8216** | 0.0313 | 26.2 | Attached / linear camber lift | 0 | 1768.8 |
+| NACA 4412 | +8° | **1.1417** | 0.0464 | 24.6 | Attached / linear camber lift | 0 | 1874.8 |
+| NACA 4412 | +12° | **1.4768** | 0.0711 | 20.8 | Approaching Cl_max | 0 | 2013.2 |
+| NACA 4412 | +16° | **1.5565** | 0.1128 | 13.8 | Post-stall separation | 0 | 1927.1 |
+| NACA 4412 | +20° | **1.6335** | 0.1964 | 8.3 | Post-stall separation | 0 | 1939.3 |
+| NACA 4412 | +24° | **1.5701** | 0.3029 | 5.2 | Post-stall separation | 0 | 1934.3 |
 
 - **3D Post-Stall Spanwise Breakdown Note:** Deep post-stall angles (`+16°`, `+20°`, `+24°`) run for `15.0 c/U` (`12,000` coarse / `24,000` fine steps, `discard_frac = 0.70`) with genuine 3D spanwise depth $L_z/c = 0.67$ (`384×288×32` + `208×176×64`, $c_{\text{fine}} = 96$, $H/c = 6.0$) to capture 3D leading-edge vortex breakdown instead of 2D roller lift.
 
@@ -122,34 +122,34 @@
 
 | Config | AoA | $C_l$ | Clean $C_l(4^\circ)$ | High-Lift Gain $\Delta C_l$ | $C_d$ | Drift | Bad | Eff MLUPS/s |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2-Element Slotted Flap (`25°`) | +4° | **2.0385** | 0.8216 | **+1.2168** | 0.1027 | 0.0465% | 0 | 1322.6 |
+| 2-Element Slotted Flap (`25°`) | +4° | **2.0384** | 0.8216 | **+1.2168** | 0.1026 | 0.0465% | 0 | 2016.8 |
 
 ### 6E. NASA SC(2)-0714 Supercritical Aft-Loaded Airfoil ($Re = 100\,000$)
 
 | Airfoil | AoA | $C_l$ | $C_d$ | $L/D$ | Characteristics | Bad | Eff MLUPS/s |
 | :--- | ---: | ---: | ---: | ---: | :--- | ---: | ---: |
-| NASA SC(2)-0714 | +0° | **0.2391** | 0.0256 | 9.3 | Aft-loaded reflex/cove lift | 0 | 1328.2 |
-| NASA SC(2)-0714 | +2° | **0.4213** | 0.0275 | 15.3 | Aft-loaded reflex/cove lift | 0 | 1324.7 |
-| NASA SC(2)-0714 | +4° | **0.5772** | 0.0330 | 17.5 | Aft-loaded reflex/cove lift | 0 | 1312.7 |
+| NASA SC(2)-0714 | +0° | **0.2391** | 0.0256 | 9.3 | Aft-loaded reflex/cove lift | 0 | 2028.7 |
+| NASA SC(2)-0714 | +2° | **0.4213** | 0.0275 | 15.3 | Aft-loaded reflex/cove lift | 0 | 2027.2 |
+| NASA SC(2)-0714 | +4° | **0.5772** | 0.0330 | 17.5 | Aft-loaded reflex/cove lift | 0 | 2031.2 |
 
 ### 6F. Eppler E387 Low-Reynolds Airfoil ($Re = 60\,000$ vs Selig / UIUC Wind Tunnel)
 
 | Airfoil | AoA | $C_l$ | UIUC $C_l$ Ref | $C_d$ | $L/D$ | Bad | Eff MLUPS/s |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Eppler E387 | +0° | **0.3357** | ~0.35 | 0.0277 | 12.1 | 0 | 1351.5 |
-| Eppler E387 | +4° | **0.6328** | ~0.78 | 0.0351 | 18.0 | 0 | 1224.5 |
-| Eppler E387 | +8° | **0.9959** | ~1.08 | 0.0519 | 19.2 | 0 | 1236.6 |
+| Eppler E387 | +0° | **0.3357** | ~0.35 | 0.0277 | 12.1 | 0 | 2020.4 |
+| Eppler E387 | +4° | **0.6329** | ~0.78 | 0.0351 | 18.0 | 0 | 1973.8 |
+| Eppler E387 | +8° | **0.9959** | ~1.08 | 0.0518 | 19.2 | 0 | 1985.6 |
 
 ## 7. Sharp 3D Bluff Bodies & ERCOFTAC Ahmed Body over Moving Road (`GroundMode::MovingBelt`)
 
 | Geometry | Grid | Re | Blockage | Measured $C_d$ | $C_l$ | $|C_s|$ | Lit Reference | Drift | Bad | MLUPS/s |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- | ---: | ---: | ---: |
-| Sharp 3D Cube | `224×112×112` | 10000 | 3.19% | **1.0509** | -0.0000 | 0.03014 | 1.05–1.15 | 0.0411% | 0 | 2052.0 |
-| Flat Plate (`90°` Square) | `224×112×112` | 10000 | 3.19% | **0.9915** | -0.0000 | 0.00003 | ~1.17 (Hoerner) | 0.0214% | 0 | 2002.4 |
-| Ahmed `25°` ERCOFTAC (4 Stilts + Moving Road) | 3-Lvl `256×128×128`→`448×128×160` (`L₂=224`) | 2780000 | 1.88% | **0.3238** | 0.1767 | 0.00018 | ~0.285 (ERCOFTAC road+stilts) | 0.2173% | 0 | 1104.8 |
-| Ahmed `35°` ERCOFTAC (4 Stilts + Moving Road) | 3-Lvl `256×128×128`→`448×128×160` (`L₂=224`) | 2780000 | 1.88% | **0.3123** | -0.0433 | 0.00394 | ~0.260 (post-critical slant) | 0.2167% | 0 | 1241.7 |
+| Sharp 3D Cube | `224×112×112` | 10000 | 3.19% | **1.0509** | -0.0000 | 0.03014 | 1.05–1.15 | 0.0411% | 0 | 3072.5 |
+| Flat Plate (`90°` Square) | `224×112×112` | 10000 | 3.19% | **0.9915** | -0.0000 | 0.00003 | ~1.17 (Hoerner) | 0.0214% | 0 | 3047.7 |
+| Ahmed `25°` ERCOFTAC (4 Stilts + Moving Road) | 3-Lvl `256×128×128`→`448×128×160` (`L₂=224`) | 2780000 | 1.88% | **0.3223** | 0.1784 | 0.00240 | ~0.285 (ERCOFTAC road+stilts) | 0.2173% | 0 | 1916.9 |
+| Ahmed `35°` ERCOFTAC (4 Stilts + Moving Road) | 3-Lvl `256×128×128`→`448×128×160` (`L₂=224`) | 2780000 | 1.88% | **0.3109** | -0.0746 | 0.00087 | ~0.260 (post-critical slant) | 0.2177% | 0 | 1881.2 |
 
-- **ERCOFTAC Slant Critical Drop (`25° → 35°`):** $\Delta C_d = 0.3238 - 0.3123 = +0.0115$ (`C_d(25°) > C_d(35°)` regime captured = `true`).
+- **ERCOFTAC Slant Critical Drop (`25° → 35°`):** $\Delta C_d = 0.3223 - 0.3109 = +0.0114$ (`C_d(25°) > C_d(35°)` regime captured = `true`).
 - **3-Level Nested WMLES Note:** Exchange-point Spalding slip-velocity WMLES + `oy = 0` MovingBelt road continuity resolves the nose fillet (`R_nose = 21.5` voxels) and 4 stilts (`d = 6.4` voxels) at ERCOFTAC $Re_L = 2.78 \times 10^6$ ($1.97\%$ domain blockage).
 
 
@@ -166,8 +166,8 @@
 
 | Re | $\tau_0$ | Steps | $C_l$ | $C_d$ | Drift | Bad | MLUPS/s |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100000 | 0.5002 | 5000 | 1.3215 | 0.0730 | 0.1053% | 0 | 3655.2 |
-| 500000 | 0.5000 | 5000 | 1.3568 | 0.0703 | 0.1050% | 0 | 3624.5 |
+| 100000 | 0.5002 | 5000 | 1.3215 | 0.0730 | 0.1053% | 0 | 5523.5 |
+| 500000 | 0.5000 | 5000 | 1.3568 | 0.0703 | 0.1050% | 0 | 4502.1 |
 
 ### 8C. Step-Change Inlet Velocity Transient (`u_lb: 0.04 → 0.10 → 0.05`, Sphere `Re = 1000`, `192×96×96`)
 
@@ -177,14 +177,14 @@
 
 ## 9. Hardware Roofline Performance Summary (RTX 4070 Ti SUPER `672.0 GB/s` Peak & Parallel CPU BVH)
 
-- **Parallel Flat Linear BVH Voxelizer:** `522240` triangles on `256×128×128` in **`89.95 ms`** (**`5.81 Mtri/s`**).
+- **Parallel Flat Linear BVH Voxelizer:** `522240` triangles on `256×128×128` in **`77.94 ms`** (**`6.70 Mtri/s`**).
 
 | Tier | Precision | Grid | Bytes/Cell/Step | Roofline (MLUPS/s) | Measured (MLUPS/s) | Effective BW (GB/s) | % Peak | VRAM (MiB) | Bad Cells |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fast | `F32` | `128×64×64` | 152.0 | 4421.1 | **3865.1** | 587.5 | **87.4%** | 49.0 | 0 |
-| Fast | `F16` | `128×64×64` | 76.0 | 8842.1 | **5901.1** | 448.5 | **66.7%** | 30.0 | 0 |
-| Default | `F32` | `256×128×128` | 152.0 | 4421.1 | **2360.1** | 358.7 | **53.4%** | 389.1 | 0 |
-| Default | `F16` | `256×128×128` | 76.0 | 8842.1 | **3586.7** | 272.6 | **40.6%** | 237.1 | 0 |
-| High-WALE | `F16` | `384×160×160` | 92.0 | 7304.3 | **3224.3** | 296.6 | **44.1%** | 705.0 | 0 |
+| Fast | `F32` | `128×64×64` | 152.0 | 4421.1 | **6590.0** | 1001.7 | **149.1%** | 49.1 | 0 |
+| Fast | `F16` | `128×64×64` | 76.0 | 8842.1 | **9620.1** | 731.1 | **108.8%** | 30.1 | 0 |
+| Default | `F32` | `256×128×128` | 152.0 | 4421.1 | **3413.8** | 518.9 | **77.2%** | 390.2 | 0 |
+| Default | `F16` | `256×128×128` | 76.0 | 8842.1 | **5934.2** | 451.0 | **67.1%** | 238.2 | 0 |
+| High-WALE | `F16` | `384×160×160` | 92.0 | 7304.3 | **5372.9** | 494.3 | **73.6%** | 707.4 | 0 |
 
 > Note: Full 11-tier Roofline sweep including split-buffer **`Ultra F32` (`512×256×256` = 33.5M cells)**, **`Max-2GiB F16` (`640×320×272`)**, and **`Ultra+ F16` (`768×384×352` = 103.8M cells)** is executed via `cargo run --release --bin galecfd -- --bench`.

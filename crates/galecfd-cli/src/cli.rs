@@ -294,7 +294,7 @@ pub struct CliArgs {
     pub project: Option<PathBuf>,
 
     /// Earth atmosphere altitude in km `[0..1500]`
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub altitude_km: Option<f64>,
 
     /// Upper-atmosphere solar activity level (`low`, `nominal`, `high`)
@@ -350,7 +350,7 @@ pub struct CliArgs {
     pub l_phys: Option<f32>,
 
     /// Angle of attack in degrees (+AoA pitches nose up)
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
     pub aoa: f32,
 
     /// Freestream air speed in m/s
@@ -530,11 +530,11 @@ pub struct CliArgs {
     pub t_wall: Option<f64>,
 
     /// Prescribed constant obstacle wall heat flux `[W/m²]`
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub q_wall: Option<f64>,
 
     /// Arbitrary 3D gravity vector `gx,gy,gz` in `m/s²` (e.g. `0,-9.81,0`, `0,9.81,0`, or `0,0,0`)
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub gravity: Option<String>,
 
     /// Enable Low-Mach Variable-Density thermal mode (`rho = p_0/(R T)`, up to 1273 K)
@@ -2080,6 +2080,77 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             ..Default::default()
         };
         let mut solver = Lbm3dSolver::new(gpu.clone(), sim_cfg, &voxel.sdf)?;
+        #[cfg(not(feature = "thermal"))]
+        if args.thermal {
+            bail!("--thermal requires the `thermal` module feature (rebuild with `--features thermal`)");
+        }
+        #[cfg(feature = "thermal")]
+        let mut thermal_solver = if args.thermal {
+            let gravity = if let Some(raw_g) = &args.gravity {
+                let c: Vec<f64> = raw_g
+                    .split(',')
+                    .map(|s| s.trim().parse::<f64>().unwrap_or(0.0))
+                    .collect();
+                [c[0], c[1], c[2]]
+            } else {
+                [0.0, -9.81, 0.0]
+            };
+            let n_cells = (nx * ny * nz) as usize;
+            let mut init_t = vec![args.t_ref as f32; n_cells];
+            let mut bc = vec![galecfd_thermal::ThermalBcCell::fluid(); n_cells];
+            let wall_t = args.t_wall.unwrap_or(args.t_ref + 40.0) as f32;
+            for z in 0..nz {
+                for y in 0..ny {
+                    for x in 0..nx {
+                        let i = (x + nx * (y + ny * z)) as usize;
+                        if voxel.sdf[i] <= 0.0 {
+                            if let Some(qw) = args.q_wall {
+                                bc[i] = galecfd_thermal::ThermalBcCell::neumann_flux(qw as f32);
+                            } else {
+                                bc[i] = galecfd_thermal::ThermalBcCell::dirichlet(wall_t);
+                                init_t[i] = wall_t;
+                            }
+                        } else if x == 0 {
+                            bc[i] = galecfd_thermal::ThermalBcCell::dirichlet(args.t_ref as f32);
+                        } else if x + 1 == nx {
+                            bc[i] = galecfd_thermal::ThermalBcCell::outflow();
+                        }
+                    }
+                }
+            }
+            let cfg_ref = solver.config();
+            let dx_m = f64::from(cfg_ref.l_phys) / f64::from(cfg_ref.char_length_lb.max(1.0));
+            let dt_s = dx_m * f64::from(cfg_ref.u_lb) / f64::from(cfg_ref.u_phys.max(1.0e-4));
+            let density_mode = if args.low_mach {
+                galecfd_thermal::ThermalDensityMode::LowMachVariableDensity
+            } else {
+                galecfd_thermal::ThermalDensityMode::Boussinesq
+            };
+            let th_cfg = galecfd_thermal::ThermalConfig {
+                nx,
+                ny,
+                nz,
+                fluid_preset: cfg_ref.fluid.preset,
+                pressure_pa: cfg_ref.fluid.pressure_pa,
+                t_ref_k: args.t_ref,
+                t_env_k: args.t_ref,
+                gravity_m_s2: gravity,
+                dx_phys_m: dx_m,
+                dt_phys_s: dt_s,
+                density_mode,
+                enable_variable_properties: true,
+                precision,
+                ..Default::default()
+            };
+            Some(galecfd_thermal::ThermalD3Q7Solver::new(
+                &mut solver,
+                th_cfg,
+                &init_t,
+                &bc,
+            )?)
+        } else {
+            None
+        };
         let mut recorder = maybe_init_recorder(
             args,
             &gpu,
@@ -2096,6 +2167,16 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         let mut remaining = args.steps;
         while remaining > 0 {
             let chunk = remaining.min(sample_interval);
+            #[cfg(feature = "thermal")]
+            let sample = if let Some(th) = thermal_solver.as_mut() {
+                if chunk > 1 {
+                    th.step_coupled(&mut solver, chunk - 1, false)?;
+                }
+                solver.step_and_sample_force(1)?
+            } else {
+                solver.step_and_sample_force(chunk)?
+            };
+            #[cfg(not(feature = "thermal"))]
             let sample = solver.step_and_sample_force(chunk)?;
             if sample.bad_cells > 0 {
                 bail!(
@@ -2109,6 +2190,38 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
                 rec.capture_frame(&gpu, &solver, 10)?;
             }
             remaining -= chunk;
+        }
+        #[cfg(feature = "thermal")]
+        if let Some(th) = thermal_solver.as_ref() {
+            let tf = th.read_temperature_field()?;
+            let qf = th.read_heat_flux_field()?;
+            let cfg_ref = solver.config();
+            let thermo = galecfd_thermal::evaluate_thermo(
+                cfg_ref.fluid.preset,
+                args.t_ref,
+                cfg_ref.fluid.pressure_pa,
+            );
+            let t_wall_ref = args.t_wall.unwrap_or(args.t_ref + 40.0);
+            let m = galecfd_thermal::compute_thermal_metrics(
+                &tf,
+                &qf,
+                &voxel.sdf,
+                args.t_ref,
+                t_wall_ref,
+                thermo.k_w_m_k,
+                f64::from(cfg_ref.l_phys),
+                None,
+            );
+            println!(
+                "THERMAL_SIM mode={} T_fluid=[{:.2},{:.2}]K T_avg={:.2}K q_wall={:.2}W/m2 h_avg={:.2}W/m2K Nu={:.3}",
+                if args.low_mach { "low-mach" } else { "boussinesq" },
+                m.t_fluid_min_k,
+                m.t_fluid_max_k,
+                m.t_fluid_avg_k,
+                m.mean_wall_flux_w_m2,
+                m.mean_h_w_m2_k,
+                m.nusselt_avg,
+            );
         }
         if let Some(rec) = recorder {
             rec.finish()?;
@@ -2880,5 +2993,58 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&rec_dir);
         let _ = std::fs::remove_file(&gif_path);
+    }
+
+    #[test]
+    fn cli_negative_signed_flags_and_coupled_thermal_execution() {
+        let neg = CliArgs::try_parse_from([
+            "galecfd-cli",
+            "--aoa",
+            "-4.5",
+            "--q-wall",
+            "-250",
+            "--gravity",
+            "0,-9.81,0",
+            "--altitude-km",
+            "0",
+            "--steps",
+            "0",
+            "--headless",
+        ])
+        .expect("signed negative values must parse without '='");
+        validate_cli_args(&neg).expect("valid signed args");
+        assert!((neg.aoa + 4.5).abs() < 1e-6);
+        assert_eq!(neg.q_wall, Some(-250.0));
+
+        let bad_aoa = CliArgs::try_parse_from(["galecfd-cli", "--aoa", "-95", "--headless"])
+            .expect("out-of-range negative aoa parses to reach validator");
+        assert!(validate_cli_args(&bad_aoa).is_err());
+
+        let bad_alt = CliArgs::try_parse_from(["galecfd-cli", "--altitude-km", "-5", "--headless"])
+            .expect("out-of-range negative altitude parses to reach validator");
+        assert!(validate_cli_args(&bad_alt).is_err());
+
+        #[cfg(feature = "thermal")]
+        {
+            let th_run = CliArgs::try_parse_from([
+                "galecfd-cli",
+                "--preset",
+                "sphere",
+                "--grid",
+                "fast",
+                "--thermal",
+                "--t-ref",
+                "173",
+                "--t-wall",
+                "220",
+                "--gravity",
+                "0,-9.81,0",
+                "--steps",
+                "40",
+                "--headless",
+            ])
+            .expect("parse thermal run");
+            run_cli(th_run).expect("coupled CLI --thermal execution must succeed");
+        }
     }
 }

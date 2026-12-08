@@ -176,10 +176,16 @@ fn main(
                 let bc_nb = bc_field[nb_u];
                 let btype = i32(round(bc_nb.x));
                 if btype == 1 {
-                    let q_w = clamp(d_here / max(d_here - d_nb, 1.0e-5), 0.05, 1.0);
+                    let q_w = clamp(d_here / max(d_here - d_nb, 1.0e-5), 0.01, 1.0);
                     let theta_w = clamp(bc_nb.y, T_MIN_K, T_MAX_K) - u.t_ref_k;
-                    let theta_eff = (theta_w + (q_w - 0.5) * theta_prev) / (q_w + 0.5);
-                    g_loc[q] = -g_out_wall + 2.0 * W7[q] * theta_eff;
+                    if q_w >= 0.5 {
+                        let frac = 0.5 / q_w;
+                        let theta_half = frac * theta_w + (1.0 - frac) * theta_prev;
+                        g_loc[q] = -g_out_wall + 2.0 * W7[q] * theta_half;
+                    } else {
+                        let g_abb = -g_out_wall + 2.0 * W7[q] * theta_w;
+                        g_loc[q] = (2.0 * q_w) * g_abb + (1.0 - 2.0 * q_w) * (W7[q] * theta_w);
+                    }
                     q_wall_lb_sum += (g_loc[q] - g_out_wall);
                     wall_faces += 1.0;
                 } else if btype == 2 {
