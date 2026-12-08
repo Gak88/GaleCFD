@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   lint-and-test:
-    name: Format, Clippy, CPU/WASM & Plugin/Packaging Checks
+    name: Format, 4-Profile Clippy, Architecture Gates, CPU/WASM & Packaging
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,16 +33,40 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev desktop-file-utils appstream python3-yaml
       - name: Check formatting
         run: cargo fmt --all --check
-      - name: Clippy workspace (-D warnings)
+      - name: Profile 1 — Full workspace clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Clippy WebGPU WASM target (-D warnings)
-        run: cargo clippy --target wasm32-unknown-unknown -p aero-app -- -D warnings
-      - name: Run CPU geometry & core tests
+      - name: Profile 2 — Lite GUI & Lite CLI clippy (-D warnings)
         run: |
-          cargo test -p aero-geo -p aero-core --release -- --skip gpu_ --skip probe_ --skip internal_flow --skip nested_ --skip solver_edge_cases --skip slip_wmles
-          cargo test -p aero-app --release i18n::tests
-          cargo test -p aero-app --release project::tests
-          cargo test -p aero-app --release scene_tree::tests
+          cargo clippy -p galecfd-cli --no-default-features --all-targets -- -D warnings
+          cargo clippy -p galecfd-gui --no-default-features --all-targets -- -D warnings
+      - name: Profile 3 — WebGPU WASM Full & Lite clippy (-D warnings)
+        run: |
+          cargo clippy --target wasm32-unknown-unknown -p galecfd-gui --lib -- -D warnings
+          cargo clippy --target wasm32-unknown-unknown -p galecfd-gui --no-default-features --lib -- -D warnings
+      - name: Profile 4 — Layer-0 pure-CPU crates & dependency invariants
+        run: |
+          for c in galecfd-atmosphere galecfd-fluids galecfd-fans galecfd-geo galecfd-project; do
+            cargo test -p "$c" --no-default-features --release
+            if cargo tree -p "$c" | grep -qiE "wgpu|egui|winit|gtk|rfd"; then
+              echo "ERROR: GPU/GUI dependency leaked into Layer-0 crate $c" >&2
+              exit 1
+            fi
+          done
+          if cargo tree -p galecfd-cli | grep -qiE "egui|winit|gtk|rfd"; then
+            echo "ERROR: GUI dependency leaked into galecfd-cli" >&2
+            exit 1
+          fi
+          if cargo tree -p galecfd-render | grep -qE "galecfd-internal|galecfd-transport"; then
+            echo "ERROR: Layer-2 physics dependency leaked into galecfd-render" >&2
+            exit 1
+          fi
+      - name: Run CPU tests across Core, CLI, Render & GUI i18n
+        run: |
+          cargo test -p galecfd-gpu -p galecfd-lbm -p galecfd-render --release -- --skip gpu_ --skip probe_ --skip internal_flow --skip nested_ --skip solver_edge_cases --skip slip_wmles
+          cargo test -p galecfd-cli --release cli::tests::test_cli_parsing_and_validation
+          cargo test -p galecfd-cli --release cli::tests::cli_profile_modules_and_strict_modules_flags
+          cargo test -p galecfd-gui --release i18n::tests
+          cargo test -p galecfd-gui --no-default-features --release i18n::tests
       - name: Validate CAD plugins & manifests
         run: |
           python3 -m py_compile integrations/freecad/galecfd_freecad.py integrations/freecad/InitGui.py integrations/freecad/GaleCFD.FCMacro integrations/blender/__init__.py integrations/cadcraft/galecfd_cadcraft.py scripts/build_i18n_font_subset.py scripts/extract_release_notes.py

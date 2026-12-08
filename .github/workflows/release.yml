@@ -23,8 +23,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev rpm file libfuse2t64 wget
-      - name: Build release binary
-        run: cargo build --release --bin galecfd
+      - name: Build release binaries (GUI + headless CLI)
+        run: cargo build --release --bin galecfd --bin galecfd-cli
       - name: Install cargo-binstall
         uses: taiki-e/install-action@v2
         with:
@@ -38,7 +38,8 @@ jobs:
           export VERSION="${VER}"
           mkdir -p release-artifacts
           ./packaging/linux/build-deb.sh target/release/galecfd release-artifacts
-          cargo generate-rpm -p crates/aero-app -o "release-artifacts/galecfd-${VER}-1.x86_64.rpm"
+          cargo generate-rpm -p crates/galecfd-gui -o "release-artifacts/galecfd-${VER}-1.x86_64.rpm"
+          tar -C target/release -czf "release-artifacts/galecfd-cli-${VER}-x86_64-linux.tar.gz" galecfd-cli
           wget -qO /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x /tmp/appimagetool
           APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL=/tmp/appimagetool ARCH=x86_64 ./packaging/linux/build-appimage.sh target/release/galecfd release-artifacts
@@ -54,8 +55,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build release binary
-        run: cargo build --release --bin galecfd
+      - name: Build release binaries
+        run: cargo build --release --bin galecfd --bin galecfd-cli
       - name: Install WiX v4 & build MSI + ZIP
         shell: pwsh
         run: |
@@ -68,6 +69,7 @@ jobs:
           wix build -b . packaging/windows/galecfd.wxs -o "release-artifacts/GaleCFD-$ver-x86_64.msi"
           $zipStage = New-Item -ItemType Directory -Force "zip-stage/GaleCFD-$ver-x86_64"
           Copy-Item target/release/galecfd.exe $zipStage/
+          Copy-Item target/release/galecfd-cli.exe $zipStage/
           Copy-Item assets/icon-256.png $zipStage/
           Copy-Item LICENSE-MIT, LICENSE-APACHE $zipStage/
           Compress-Archive -Path "$zipStage/*" -DestinationPath "release-artifacts/galecfd-$ver-x86_64-windows.zip" -Force

@@ -3,7 +3,7 @@
   <Package
     Name="GaleCFD Virtual Wind Tunnel"
     Manufacturer="GaleCFD Contributors"
-    Version="1.1.0"
+    Version="1.1.1"
     UpgradeCode="4B7F6E82-62A1-4E53-9F3C-6E9D53B19801"
     Scope="perMachine">
     <SummaryInformation
@@ -29,6 +29,9 @@
             Action="set"
             System="yes" />
         </Component>
+        <Component Id="GaleCFDCliBinary" Guid="C8F1A044-6B32-42E9-87D5-2F038A917E03">
+          <File Id="GaleCFDCliExe" Source="target\release\galecfd-cli.exe" KeyPath="yes" />
+        </Component>
       </Directory>
     </StandardDirectory>
 
@@ -53,9 +56,12 @@
       </Directory>
     </StandardDirectory>
 
-    <Feature Id="MainFeature" Title="GaleCFD" Level="1">
+    <Feature Id="MainFeature" Title="GaleCFD Desktop &amp; Wind Tunnel" Level="1">
       <ComponentRef Id="GaleCFDBinary" />
       <ComponentRef Id="StartMenuShortcut" />
+      <Feature Id="HeadlessCliFeature" Title="Headless Server CLI (galecfd-cli)" Level="1">
+        <ComponentRef Id="GaleCFDCliBinary" />
+      </Feature>
     </Feature>
   </Package>
 </Wix>
