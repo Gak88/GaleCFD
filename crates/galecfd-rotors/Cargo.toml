@@ -1,0 +1,19 @@
+[package]
+name = "galecfd-rotors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD Layer-2 rotors, turbomachinery & moving bodies: GPU BEMT Actuator Disk & Actuator Line (ALM), Rotating Wall (Magnus), MRF Coriolis+centrifugal, GPU unsteady Sliding Mesh, and Moving Solid IBM with refill"
+
+[dependencies]
+bytemuck.workspace = true
+galecfd-fluids.workspace = true
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true
+galecfd-project.workspace = true
+glam.workspace = true
+log.workspace = true
+wgpu.workspace = true

@@ -11,7 +11,7 @@ struct ForceInjectUniforms {
     parity: u32, // 0 = even step, 1 = odd step
     phase: u32,  // 0 = pre-collide half, 1 = post-collide half
     flags: u32,  // bit 0 = z_periodic, bit 1 = x_periodic, bit 2 = y_periodic
-    _pad0: u32,
+    mode: u32,   // 0 = Strang-split body force (fx,fy,fz,q_mass), 1 = Post-streaming Direct-Forcing IBM (uw.xyz, alpha)
 };
 
 @group(0) @binding(0) var<uniform> u: ForceInjectUniforms;
@@ -19,7 +19,7 @@ struct ForceInjectUniforms {
 @group(0) @binding(2) var<storage, read_write> f_buf_b: array<f32>;
 @group(0) @binding(3) var<storage, read> sdf: array<f32>;
 @group(0) @binding(4) var<storage, read_write> macro_field: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read> force_field: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> force_field: array<vec4<f32>>;
 
 const EX = array<i32, 19>(0, 1, -1, 0, 0, 0, 0, 1, -1, 1, -1, 1, -1, 1, -1, 0, 0, 0, 0);
 const EY = array<i32, 19>(0, 0, 0, 1, -1, 0, 0, 1, 1, -1, -1, 0, 0, 0, 0, 1, -1, 1, -1);
@@ -89,11 +89,21 @@ fn main(
     if sdf[idx] < 0.0 {
         return;
     }
+    if u.mode == 1u && u.phase == 1u {
+        return;
+    }
     let f4 = force_field[idx];
     let f_vec = f4.xyz;
     let q_mass = f4.w;
-    if dot(f_vec, f_vec) < 1.0e-30 && abs(q_mass) < 1.0e-30 {
-        return;
+    if u.mode == 0u {
+        if dot(f_vec, f_vec) < 1.0e-30 && abs(q_mass) < 1.0e-30 {
+            return;
+        }
+    } else {
+        if q_mass <= 1.0e-6 {
+            force_field[idx] = vec4<f32>(0.0);
+            return;
+        }
     }
 
     let x = i32(idx % u.nx);
@@ -146,6 +156,43 @@ fn main(
             all_in = false;
             f_loc[q] = 0.0;
         }
+    }
+
+    if u.mode == 1u {
+        // Exact post-streaming Direct-Forcing IBM (Uhlmann 2005 / Kang & Hassan 2011):
+        // Computed directly from the exact incoming post-streaming populations f_loc[0..18]
+        // => spectral radius <= (1 - alpha), zero Nyquist/checkerboard instability, exact
+        // zero-mass-source (sum delta_f = 0) and exact 2nd-order midpoint stress identity.
+        if !all_in || rho <= 0.05 {
+            force_field[idx] = vec4<f32>(0.0);
+            return;
+        }
+        let inv_rho = 1.0 / rho;
+        let u_star = vec3<f32>(mx, my, mz) * inv_rho;
+        let alpha = clamp(q_mass, 0.0, 1.0);
+        var f_ibm = (alpha * rho) * (f_vec - u_star);
+        let fm = length(f_ibm);
+        let f_max = 0.25 * rho;
+        if fm > f_max {
+            f_ibm = f_ibm * (f_max / fm);
+        }
+        let u_mid = u_star + 0.5 * f_ibm * inv_rho;
+        for (var q = 0u; q < 19u; q = q + 1u) {
+            let c_idx = cells[q];
+            if c_idx < 0 {
+                continue;
+            }
+            let eq = vec3<f32>(f32(EX[q]), f32(EY[q]), f32(EZ[q]));
+            let eu = dot(eq, u_mid);
+            let ef = dot(eq, f_ibm);
+            let uf = dot(u_mid, f_ibm);
+            let s_guo = W[q] * (3.0 * (ef - uf) + 9.0 * eu * ef);
+            write_f(u32(c_idx), slots[q], f_loc[q] + s_guo);
+        }
+        // Write exact realized hydrodynamic momentum exchange force into force_field
+        // so F_body = -sum f_ibm holds to machine precision by Newton's 3rd law.
+        force_field[idx] = vec4<f32>(f_ibm, alpha);
+        return;
     }
 
     var u_vel = m_prev.xyz;

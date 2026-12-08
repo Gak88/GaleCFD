@@ -5,6 +5,7 @@ pub mod ice_morph;
 pub mod io;
 pub mod mesh;
 pub mod procedural;
+pub mod rotors_geo;
 pub mod step_import;
 pub mod threemf;
 pub mod vector2d;
@@ -26,6 +27,10 @@ pub use procedural::{
     generate_flat_plate, generate_fpv_wing, generate_naca_4digit, generate_printer_duct_5015,
     generate_server_chassis_2u, generate_slotted_flap_wing, generate_sphere,
     generate_supercritical_sc2_0714, GeometryPreset,
+};
+pub use rotors_geo::{
+    generate_axial_impeller_mesh, generate_centrifugal_impeller_mesh, generate_propeller_mesh,
+    AxialImpellerSpec, PropellerGeoSpec,
 };
 pub use step_import::{load_iges_bytes, load_step_bytes, CadTessellationConfig};
 #[cfg(not(target_arch = "wasm32"))]

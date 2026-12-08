@@ -3,19 +3,19 @@
 Automated GPU validation results running In-Place AA-Pattern `D3Q19` **HRR-Cumulant (Geier et al. 2015 + Jacob et al. 2018)** + **TVD 2nd-order Quadratic Bouzidi SDF** + **WALE (Nicoud & Ducros 1999) & Spalding Wall-Modeled LES** + **Momentum Exchange Method (MEM)** force reduction.
 
 - **GPU:** `NVIDIA GeForce RTX 4070 Ti SUPER` (`Vulkan`)
-- **Overall Status:** **ALL 34 BENCHMARKS PASSED**
+- **Overall Status:** **ALL 39 BENCHMARKS PASSED**
 
 | Benchmark | Grid | Re | Measured | Literature Ref | Pass Band | Rel Error | Speed (MLUPS/s) | VRAM (MiB) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | ---: | ---: | :---: |
-| 1. Cylinder (Z-periodic) | `320×192×4` | 100 | Cd=1.477, St=0.1768 | Cd=1.33, St=0.164 | Cd∈[1.15,1.55], St∈[0.145,0.185] | Cd 11.1%, St 7.8% | 5399.9 | 23.2 | **PASS** |
-| 2. 3D Sphere | `192×96×96` | 100 | Cd=1.151, |Cl|=0.0000 | Cd=1.09, Cl=0.000 | Cd∈[0.95,1.25], |Cl|<0.03 | 5.6% | 2943.6 | 164.7 | **PASS** |
-| 3. 3D Sphere (LES) | `256×128×128` | 1000 | Cd=0.475 | Cd=0.47 | Cd∈[0.38,0.58] | 1.0% | 2769.9 | 453.9 | **PASS** |
-| 4. NACA 0012 (Z-periodic) | `576×256×4` | 50000 | Cl=0.000 / 0.415 / 1.091 | Cl(0°)=0, Cl(5°)≈0.55, Cl(10°)>Cl(5°) | |Cl(0°)|<0.05, Cl(5°)>0.35, Cl(10°)>Cl(5°) | ΔCl(0°)=0.000 | 3439.4 | 64.3 | **PASS** |
+| 1. Cylinder (Z-periodic) | `320×192×4` | 100 | Cd=1.477, St=0.1768 | Cd=1.33, St=0.164 | Cd∈[1.15,1.55], St∈[0.145,0.185] | Cd 11.1%, St 7.8% | 5420.5 | 23.2 | **PASS** |
+| 2. 3D Sphere | `192×96×96` | 100 | Cd=1.151, |Cl|=0.0000 | Cd=1.09, Cl=0.000 | Cd∈[0.95,1.25], |Cl|<0.03 | 5.6% | 2987.3 | 164.7 | **PASS** |
+| 3. 3D Sphere (LES) | `256×128×128` | 1000 | Cd=0.475 | Cd=0.47 | Cd∈[0.38,0.58] | 1.0% | 2782.8 | 453.9 | **PASS** |
+| 4. NACA 0012 (Z-periodic) | `576×256×4` | 50000 | Cl=0.000 / 0.415 / 1.091 | Cl(0°)=0, Cl(5°)≈0.55, Cl(10°)>Cl(5°) | |Cl(0°)|<0.05, Cl(5°)>0.35, Cl(10°)>Cl(5°) | ΔCl(0°)=0.000 | 3356.0 | 64.3 | **PASS** |
 | 5. Atmosphere 0–1500 km + Kn | `analytical` | Kn: 1e-7..1e6 | max_err=0.006%, M1500=3.14 | GOST 4401-81 / US76 | err<=0.5%, solar order, 4 Kn | 0.006% | 0.0 | 0.0 | **PASS** |
-| 6. Porous Darcy-Forchheimer + 45° | `64x12x12` | Darcy+Quad+45deg+F16 | lin=0.02%, quad=0.28%, f16=0.10%, |uy/ux|=1.001 | ΔP=(μDu+½ρFu²)L, tan45°=1.0 | <1% F32, <1.5% F16, [0.85,1.15] | 0.280% | 974.1 | 1.2 | **PASS** |
-| 7. Water & Dual Intake/Exhaust Fans | `48x32x32` | ρ=998.2 kg/m³ | Q=5.59 CFM (2.632 kg/s) | ΔP_scale=814.9× | scale<0.1%, bad=0, Q>0 | 0.0000% | 1439.5 | 6.5 | **PASS** |
-| 8. FluxPlane Mass Conservation | `64x24x24` | m_dot=0.05 kg/s (F32+F16) | m0=0.05002, m1=0.05003, m2=0.05004, f16_drift=0.011% | ∇·(ρu)=0 (m_dot=0.05000) | drift<0.5%, target<1% (F32/F16) | 0.030% | 2680.8 | 4.7 | **PASS** |
-| 9. Scalar + 3MF + .galecfd | `64x24x24` | Sc=0.71 | c=[0.000,1.000], top=1.000, bot=0.000 | c∈[0,1], shear mix, 2 parts | top>0.75, bot<0.25, I/O ok | 0.00% | 1276.7 | 4.0 | **PASS** |
+| 6. Porous Darcy-Forchheimer + 45° | `64x12x12` | Darcy+Quad+45deg+F16 | lin=0.02%, quad=0.28%, f16=0.10%, |uy/ux|=1.001 | ΔP=(μDu+½ρFu²)L, tan45°=1.0 | <1% F32, <1.5% F16, [0.85,1.15] | 0.280% | 918.6 | 1.2 | **PASS** |
+| 7. Water & Dual Intake/Exhaust Fans | `48x32x32` | ρ=998.2 kg/m³ | Q=5.59 CFM (2.632 kg/s) | ΔP_scale=814.9× | scale<0.1%, bad=0, Q>0 | 0.0000% | 1442.6 | 6.5 | **PASS** |
+| 8. FluxPlane Mass Conservation | `64x24x24` | m_dot=0.05 kg/s (F32+F16) | m0=0.05002, m1=0.05003, m2=0.05004, f16_drift=0.011% | ∇·(ρu)=0 (m_dot=0.05000) | drift<0.5%, target<1% (F32/F16) | 0.030% | 2561.7 | 4.7 | **PASS** |
+| 9. Scalar + 3MF + .galecfd | `64x24x24` | Sc=0.71 | c=[0.000,1.000], top=1.000, bot=0.000 | c∈[0,1], shear mix, 2 parts | top>0.75, bot<0.25, I/O ok | 0.00% | 1445.8 | 4.0 | **PASS** |
 | [internal] Darcy Linear Porous Slab (F32) | `module` | owned | dP=5.39 Pa | dP=5.39 Pa | module gate | 0.02% | 0.0 | 0.0 | **PASS** |
 | [internal] Water Dual Intake/Exhaust Density Scaling | `module` | owned | Q=3.69 CFM, scale=814.9x, bad=0 | scale=814.9x, Q>0, bad=0 | module gate | 0.00% | 0.0 | 0.0 | **PASS** |
 | [transport] FluxPlane Mass Conservation (m_dot=0.05 kg/s) | `module` | owned | m0=0.05002, m1=0.05004 kg/s | target=0.05000 kg/s | module gate | 0.08% | 0.0 | 0.0 | **PASS** |
@@ -41,6 +41,11 @@ Automated GPU validation results running In-Place AA-Pattern `D3Q19` **HRR-Cumul
 | [multiphase] Messinger GPU Parity & IPS (Running-Wet vs Evap) | `module` | owned | RW=0.24 kW/m (runback=2.5mm), Evap=6.30 kW/m (0mm), GPU_dn=0.0027 | Energy<0.05%, GPU==CPU, Evap>RW, 0 runback | module gate | 0.27% | 0.0 | 0.0 | **PASS** |
 | [multiphase] Inertial Separator Grade Efficiency (1-50 um) | `module` | owned | eta(1.3um)=2.5%, d50=2.5um, eta(39.2um)=100.0% | Monotonic S-curve: fine<25%, coarse>85% | module gate | 0.00% | 0.0 | 0.0 | **PASS** |
 | [multiphase] Stokes Limits (Stk->0 & Stk->inf) + SLD Splash | `module` | owned | tracer=1.0%, ballistic=100.0%, SLD_ret=0.31 | tracer<8%, ballistic>97%, SLD_ret<0.75 | module gate | 0.00% | 0.0 | 0.0 | **PASS** |
+| [rotors] Froude / BEMT Actuator Disk & ALM Efficiency | `module` | owned | Uw=14.41 m/s (F=14.53), eta=0.77/0.90, swirl=1.14 m/s, ALM_T=5.5N | Froude Uw (<10%), 0.25<eta<=eta_F, swirl>0 | module gate | 0.78% | 0.0 | 0.0 | **PASS** |
+| [rotors] Rotating Cylinder Magnus Effect (spin=0,1,2) | `module` | owned | Cl(0)=-0.000, Cl(1)=2.78, Cl(2)=6.20 | Cl(0)=0, Cl(1)~2.48, Cl(2)~4.8 (Kang/Mittal) | module gate | 12.08% | 0.0 | 0.0 | **PASS** |
+| [rotors] MRF Centrifugal Radial Pressure Equilibrium | `module` | owned | dP_lb=0.003998 | dP_lb=0.004117 (0.5*rho*w^2*dr^2) | module gate | 2.91% | 0.0 | 0.0 | **PASS** |
+| [rotors] 3D Axial Impeller GPU Sliding Mesh P-Q Curve | `module` | owned | Q: 13.10->10.13, dP_lb: -0.00019->+0.00088, m_err=0.44% | Q_free>Q_load, dP_load>dP_free, m_err<3% | module gate | 0.44% | 0.0 | 0.0 | **PASS** |
+| [rotors] Oscillating NACA 0012 Dynamic Stall (k=0.15) | `module` | owned | loop_area=+0.0778, Cl=[-0.21,1.25], drift=0.016% | |loop|>0.015, Cl_max>0.70, drift<1.5% | module gate | 0.02% | 0.0 | 0.0 | **PASS** |
 
 ## Time-Series Artifacts
 

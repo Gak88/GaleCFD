@@ -361,6 +361,8 @@ pub(crate) struct RenderState {
     thermal_ui: crate::panels::thermal_panel::ThermalUiState,
     #[cfg(feature = "multiphase")]
     multiphase_ui: crate::panels::multiphase_panel::MultiphaseUiState,
+    #[cfg(feature = "rotors")]
+    rotors_ui: crate::panels::rotors_panel::RotorsUiState,
 
     error_banner: Option<String>,
     status_banner: Option<String>,
@@ -429,6 +431,8 @@ struct SidebarModel<'a> {
     thermal_ui: &'a mut crate::panels::thermal_panel::ThermalUiState,
     #[cfg(feature = "multiphase")]
     multiphase_ui: &'a mut crate::panels::multiphase_panel::MultiphaseUiState,
+    #[cfg(feature = "rotors")]
+    rotors_ui: &'a mut crate::panels::rotors_panel::RotorsUiState,
     app_mode: &'a mut AppMode,
     error_banner: &'a mut Option<String>,
     status_banner: &'a Option<String>,
@@ -1888,6 +1892,15 @@ fn draw_controls_and_viewport(
                         m.fluid.pressure_pa,
                     );
                 }
+                #[cfg(feature = "rotors")]
+                if m.module_mgr.rotors_enabled {
+                    crate::panels::rotors_panel::draw_rotors_section(
+                        ui,
+                        m.rotors_ui,
+                        f64::from(*m.u_phys),
+                        m.fluid.density_kg_m3,
+                    );
+                }
                 ui.separator();
 
                 if let Some(err) = m.error_banner {
@@ -3164,6 +3177,8 @@ impl RenderState {
             thermal_ui: crate::panels::thermal_panel::ThermalUiState::default(),
             #[cfg(feature = "multiphase")]
             multiphase_ui: crate::panels::multiphase_panel::MultiphaseUiState::default(),
+            #[cfg(feature = "rotors")]
+            rotors_ui: crate::panels::rotors_panel::RotorsUiState::default(),
             error_banner: None,
             status_banner: None,
             lang,
@@ -4319,6 +4334,9 @@ impl RenderState {
                     "multiphase" => {
                         self.module_mgr.multiphase_enabled = enable && cfg!(feature = "multiphase");
                     }
+                    "rotors" => {
+                        self.module_mgr.rotors_enabled = enable && cfg!(feature = "rotors");
+                    }
                     _ => {}
                 }
                 self.refresh_declarative_overlays();
@@ -4471,6 +4489,8 @@ impl RenderState {
                 thermal_ui: &mut self.thermal_ui,
                 #[cfg(feature = "multiphase")]
                 multiphase_ui: &mut self.multiphase_ui,
+                #[cfg(feature = "rotors")]
+                rotors_ui: &mut self.rotors_ui,
                 app_mode: &mut self.app_mode,
                 error_banner: &mut self.error_banner,
                 status_banner: &self.status_banner,
@@ -5624,6 +5644,8 @@ mod tests {
             let mut thermal_ui = crate::panels::thermal_panel::ThermalUiState::default();
             #[cfg(feature = "multiphase")]
             let mut multiphase_ui = crate::panels::multiphase_panel::MultiphaseUiState::default();
+            #[cfg(feature = "rotors")]
+            let mut rotors_ui = crate::panels::rotors_panel::RotorsUiState::default();
             let module_infos = module_mgr.inspect_modules(&gpu, grid_preset, 1_000_000_000, false);
             let full_output = ctx.run(raw_input, |ctx| {
                 let mut model = SidebarModel {
@@ -5634,6 +5656,8 @@ mod tests {
                     thermal_ui: &mut thermal_ui,
                     #[cfg(feature = "multiphase")]
                     multiphase_ui: &mut multiphase_ui,
+                    #[cfg(feature = "rotors")]
+                    rotors_ui: &mut rotors_ui,
                     app_mode: &mut app_mode,
                     error_banner: &mut error_banner,
                     status_banner: &status_banner,

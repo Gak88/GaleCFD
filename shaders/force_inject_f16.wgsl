@@ -11,7 +11,7 @@ struct ForceInjectUniforms {
     parity: u32,
     phase: u32,
     flags: u32,
-    _pad0: u32,
+    mode: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: ForceInjectUniforms;
@@ -19,7 +19,7 @@ struct ForceInjectUniforms {
 @group(0) @binding(2) var<storage, read_write> f_buf_b: array<f16>;
 @group(0) @binding(3) var<storage, read> sdf: array<f32>;
 @group(0) @binding(4) var<storage, read_write> macro_field: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read> force_field: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> force_field: array<vec4<f32>>;
 
 const EX = array<i32, 19>(0, 1, -1, 0, 0, 0, 0, 1, -1, 1, -1, 1, -1, 1, -1, 0, 0, 0, 0);
 const EY = array<i32, 19>(0, 0, 0, 1, -1, 0, 0, 1, 1, -1, -1, 0, 0, 0, 0, 1, -1, 1, -1);
@@ -113,11 +113,21 @@ fn main(
     if sdf[idx] < 0.0 {
         return;
     }
+    if u.mode == 1u && u.phase == 1u {
+        return;
+    }
     let f4 = force_field[idx];
     let f_vec = f4.xyz;
     let q_mass = f4.w;
-    if dot(f_vec, f_vec) < 1.0e-30 && abs(q_mass) < 1.0e-30 {
-        return;
+    if u.mode == 0u {
+        if dot(f_vec, f_vec) < 1.0e-30 && abs(q_mass) < 1.0e-30 {
+            return;
+        }
+    } else {
+        if q_mass <= 1.0e-6 {
+            force_field[idx] = vec4<f32>(0.0);
+            return;
+        }
     }
 
     let x = i32(idx % u.nx);
@@ -172,6 +182,52 @@ fn main(
         }
     }
 
+    let base_seed = (idx * 2654435761u)
+        ^ (u.parity * 3266489917u)
+        ^ (u.phase * 668265263u)
+        ^ bitcast<u32>(m_prev.x)
+        ^ bitcast<u32>(m_prev.y)
+        ^ bitcast<u32>(m_prev.w);
+
+    if u.mode == 1u {
+        if !all_in || rho <= 0.05 {
+            force_field[idx] = vec4<f32>(0.0);
+            return;
+        }
+        let inv_rho = 1.0 / rho;
+        let u_star = vec3<f32>(mx, my, mz) * inv_rho;
+        let alpha = clamp(q_mass, 0.0, 1.0);
+        var f_ibm = (alpha * rho) * (f_vec - u_star);
+        let fm = length(f_ibm);
+        let f_max = 0.25 * rho;
+        if fm > f_max {
+            f_ibm = f_ibm * (f_max / fm);
+        }
+        let u_mid = u_star + 0.5 * f_ibm * inv_rho;
+        var actual_md = 0.0;
+        for (var q = 1u; q < 19u; q = q + 1u) {
+            let c_idx = cells[q];
+            if c_idx < 0 {
+                continue;
+            }
+            let eq = vec3<f32>(f32(EX[q]), f32(EY[q]), f32(EZ[q]));
+            let eu = dot(eq, u_mid);
+            let ef = dot(eq, f_ibm);
+            let uf = dot(u_mid, f_ibm);
+            let s_guo = W[q] * (3.0 * (ef - uf) + 9.0 * eu * ef);
+            let hv = round_f16_sr(f_loc[q] + s_guo, base_seed ^ (q * 2246822519u));
+            if slots[q] < 10u {
+                f_buf_a[slots[q] * u.n_cells + u32(c_idx)] = hv;
+            } else {
+                f_buf_b[(slots[q] - 10u) * u.n_cells + u32(c_idx)] = hv;
+            }
+            actual_md += f32(hv) - f_loc[q];
+        }
+        f_buf_a[idx] = round_f16_sr(f_loc[0] - actual_md, base_seed);
+        force_field[idx] = vec4<f32>(f_ibm, alpha);
+        return;
+    }
+
     var u_vel = m_prev.xyz;
     if all_in && rho > 0.05 {
         let inv_rho = 1.0 / rho;
@@ -181,13 +237,6 @@ fn main(
             u_vel = vec3<f32>(mx, my, mz) * inv_rho;
         }
     }
-
-    let base_seed = (idx * 2654435761u)
-        ^ (u.parity * 3266489917u)
-        ^ (u.phase * 668265263u)
-        ^ bitcast<u32>(m_prev.x)
-        ^ bitcast<u32>(m_prev.y)
-        ^ bitcast<u32>(m_prev.w);
 
     var actual_mass_delta = 0.0;
     for (var q = 1u; q < 19u; q = q + 1u) {

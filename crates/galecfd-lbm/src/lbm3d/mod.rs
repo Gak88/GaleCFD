@@ -21,4 +21,4 @@ pub use galecfd_project::{
     AreaMode, CollisionModel, GridPreset, GroundMode, SimulationMode, StoragePrecision,
     TurbulenceModel,
 };
-pub use solver::Lbm3dSolver;
+pub use solver::{ForceInjectMode, Lbm3dSolver};

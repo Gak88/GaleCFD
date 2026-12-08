@@ -56,6 +56,7 @@ pub struct ModuleManagerState {
     pub thermal_enabled: bool,
     pub analytics_enabled: bool,
     pub multiphase_enabled: bool,
+    pub rotors_enabled: bool,
     pub last_warning: Option<String>,
 }
 
@@ -68,6 +69,7 @@ impl Default for ModuleManagerState {
             thermal_enabled: false,
             analytics_enabled: cfg!(feature = "analytics"),
             multiphase_enabled: false,
+            rotors_enabled: false,
             last_warning: None,
         }
     }
@@ -85,6 +87,7 @@ impl ModuleManagerState {
                 self.thermal_enabled = false;
                 self.analytics_enabled = cfg!(feature = "analytics");
                 self.multiphase_enabled = false;
+                self.rotors_enabled = false;
             }
             TaskProfile::InternalCooling => {
                 self.internal_enabled = cfg!(feature = "internal");
@@ -92,6 +95,7 @@ impl ModuleManagerState {
                 self.thermal_enabled = cfg!(feature = "thermal");
                 self.analytics_enabled = cfg!(feature = "analytics");
                 self.multiphase_enabled = false;
+                self.rotors_enabled = false;
             }
             TaskProfile::Lab2d => {
                 self.internal_enabled = false;
@@ -99,12 +103,13 @@ impl ModuleManagerState {
                 self.thermal_enabled = false;
                 self.analytics_enabled = cfg!(feature = "analytics");
                 self.multiphase_enabled = false;
+                self.rotors_enabled = false;
             }
             TaskProfile::Custom => {}
         }
     }
 
-    /// Applies a comma-separated WebGPU/CLI module override string (e.g. `"internal,transport,thermal,analytics,multiphase"` or `"none"`).
+    /// Applies a comma-separated WebGPU/CLI module override string (e.g. `"internal,transport,thermal,analytics,multiphase,rotors"` or `"none"`).
     pub fn apply_modules_csv(&mut self, csv: &str) {
         self.profile = TaskProfile::Custom;
         let t = csv.trim();
@@ -114,6 +119,7 @@ impl ModuleManagerState {
             self.thermal_enabled = false;
             self.analytics_enabled = false;
             self.multiphase_enabled = false;
+            self.rotors_enabled = false;
             return;
         }
         let mut internal = false;
@@ -121,6 +127,7 @@ impl ModuleManagerState {
         let mut thermal = false;
         let mut analytics = false;
         let mut multiphase = false;
+        let mut rotors = false;
         for part in t.split(',') {
             match part.trim().to_ascii_lowercase().as_str() {
                 "all" => {
@@ -129,12 +136,14 @@ impl ModuleManagerState {
                     thermal = cfg!(feature = "thermal");
                     analytics = cfg!(feature = "analytics");
                     multiphase = cfg!(feature = "multiphase");
+                    rotors = cfg!(feature = "rotors");
                 }
                 "internal" => internal = cfg!(feature = "internal"),
                 "transport" => transport = cfg!(feature = "transport"),
                 "thermal" => thermal = cfg!(feature = "thermal"),
                 "analytics" => analytics = cfg!(feature = "analytics"),
                 "multiphase" => multiphase = cfg!(feature = "multiphase"),
+                "rotors" => rotors = cfg!(feature = "rotors"),
                 _ => {}
             }
         }
@@ -143,6 +152,7 @@ impl ModuleManagerState {
         self.thermal_enabled = thermal;
         self.analytics_enabled = analytics;
         self.multiphase_enabled = multiphase;
+        self.rotors_enabled = rotors;
     }
 
     /// Returns the list of currently active module IDs for `.galecfd.json` compatibility checks.
@@ -163,6 +173,9 @@ impl ModuleManagerState {
         }
         if cfg!(feature = "multiphase") && self.multiphase_enabled {
             ids.push("multiphase");
+        }
+        if cfg!(feature = "rotors") && self.rotors_enabled {
+            ids.push("rotors");
         }
         ids
     }
@@ -288,6 +301,26 @@ impl ModuleManagerState {
                     core_vram_bytes,
                     65_536 * 80 + 4_096,
                     65_536 * 80,
+                    max_binding,
+                    max_buf,
+                ),
+            },
+            ModuleRuntimeInfo {
+                id: "rotors",
+                display_name: "Rotors, Sliding Mesh & Moving IBM",
+                compiled: cfg!(feature = "rotors"),
+                enabled: cfg!(feature = "rotors") && self.rotors_enabled,
+                estimated_vram_bytes: cells * 16 + 16_384,
+                live_vram_bytes: if cfg!(feature = "rotors") && self.rotors_enabled {
+                    cells * 16 + 16_384
+                } else {
+                    0
+                },
+                preflight: preflight_check_with_limits(
+                    grid,
+                    core_vram_bytes,
+                    cells * 16 + 16_384,
+                    cells * 16,
                     max_binding,
                     max_buf,
                 ),

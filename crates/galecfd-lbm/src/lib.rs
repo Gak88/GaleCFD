@@ -33,9 +33,9 @@ pub use lattice::{
 };
 pub use lbm3d::{
     fluid_density_extrema, AreaMode, BodyForce6Dof, CollisionModel, DomainWallMode, FanPort,
-    FanPortRole, FlowAxis, ForceSample, GridPreset, GroundMode, InternalFlowConfig,
-    InternalFlowTelemetry, Lbm3dConfig, Lbm3dSolver, Lbm3dStats, SimulationMode, StoragePrecision,
-    TurbulenceModel, MAX_FAN_PORTS,
+    FanPortRole, FlowAxis, ForceInjectMode, ForceSample, GridPreset, GroundMode,
+    InternalFlowConfig, InternalFlowTelemetry, Lbm3dConfig, Lbm3dSolver, Lbm3dStats,
+    SimulationMode, StoragePrecision, TurbulenceModel, MAX_FAN_PORTS,
 };
 pub use nested::{compute_auto_nested_bounds, NestedGridSolver, NestedLevelSpec};
 pub use porous::{

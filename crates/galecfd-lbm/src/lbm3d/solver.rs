@@ -24,6 +24,18 @@ const SHADER_FORCE_REDUCE: &str = include_str!("../../../../shaders/force_reduce
 const SHADER_FORCE_INJECT_F32: &str = include_str!("../../../../shaders/force_inject.wgsl");
 const SHADER_FORCE_INJECT_F16: &str = include_str!("../../../../shaders/force_inject_f16.wgsl");
 
+/// Coupling mode for an attached volumetric `FieldKey::Force` buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ForceInjectMode {
+    /// 2nd-order Strang-split Guo body force `(fx_lb, fy_lb, fz_lb, q_mass_lb)` (buoyancy, MRF, BEMT/ALM).
+    #[default]
+    BodyForce = 0,
+    /// Exact post-streaming Direct-Forcing IBM where input is `(u_wall_x, u_wall_y, u_wall_z, alpha_relax)`
+    /// and the kernel computes `f_ibm = alpha * rho * (u_wall - u_star)` directly from incoming populations,
+    /// writing the exact realized momentum-exchange force `(f_ibm.xyz, alpha)` back into the buffer.
+    DirectForcingIbm = 1,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct ForceInjectUniformsRaw {
@@ -34,7 +46,7 @@ struct ForceInjectUniformsRaw {
     parity: u32,
     phase: u32,
     flags: u32,
-    _pad0: u32,
+    mode: u32,
 }
 
 pub(super) struct ForceInjectState {
@@ -2571,6 +2583,16 @@ impl Lbm3dSolver {
     /// `(fx_lb, fy_lb, fz_lb, q_mass_lb)` (`FieldKey::Force`) to the AA D3Q19 solver using exact
     /// 2nd-order Dellar/Guo Strang splitting (zero VRAM and zero dispatch cost when detached).
     pub fn attach_force_field(&mut self, force_buf: Option<Arc<wgpu::Buffer>>) {
+        self.attach_force_field_with_mode(force_buf, ForceInjectMode::BodyForce);
+    }
+
+    /// Attaches (or detaches when `None`) a shared `vec4<f32>` buffer with an explicit
+    /// [`ForceInjectMode`] (`BodyForce` or post-streaming `DirectForcingIbm`).
+    pub fn attach_force_field_with_mode(
+        &mut self,
+        force_buf: Option<Arc<wgpu::Buffer>>,
+        mode: ForceInjectMode,
+    ) {
         let Some(buf) = force_buf else {
             self.force_inject = None;
             return;
@@ -2656,7 +2678,7 @@ impl Lbm3dSolver {
                         binding: 5,
                         visibility: wgpu::ShaderStages::COMPUTE,
                         ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            ty: wgpu::BufferBindingType::Storage { read_only: false },
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -2707,7 +2729,7 @@ impl Lbm3dSolver {
                     parity,
                     phase,
                     flags,
-                    _pad0: 0,
+                    mode: mode as u32,
                 };
                 let bytes = bytemuck::bytes_of(&u);
                 raw[slot * 256..slot * 256 + bytes.len()].copy_from_slice(bytes);
