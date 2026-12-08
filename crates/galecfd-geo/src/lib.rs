@@ -1,6 +1,7 @@
 //! Mesh loading (STL/OBJ), procedural aerodynamics test geometries, flat BVH, and parallel SDF voxelization.
 
 pub mod bvh;
+pub mod fsi_export;
 pub mod ice_morph;
 pub mod io;
 pub mod mesh;
@@ -13,6 +14,11 @@ pub mod voxelize;
 pub mod vtk_export;
 
 pub use bvh::Bvh;
+pub use fsi_export::{
+    export_calculix_inp, export_freecad_fem_json, export_fsi_csv, export_fsi_vtp,
+    project_analytical_loads_to_mesh, project_voxel_loads_to_mesh, ConservationMode,
+    FsiProjectionConfig, FsiSurfaceLoad, FsiTriangleLoad,
+};
 pub use ice_morph::{
     compute_vertex_normals, morph_mesh_by_ice_thickness, morph_wing_from_profile_ice,
     IceMorphConfig, IceMorphResult,

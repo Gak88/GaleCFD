@@ -1174,6 +1174,7 @@ dependencies = [
  "galecfd-atmosphere",
  "galecfd-fans",
  "galecfd-fluids",
+ "galecfd-fsi",
  "galecfd-geo",
  "galecfd-gpu",
  "galecfd-internal",
@@ -1201,6 +1202,19 @@ name = "galecfd-fluids"
 version = "1.1.1"
 dependencies = [
  "galecfd-atmosphere",
+]
+
+[[package]]
+name = "galecfd-fsi"
+version = "1.1.1"
+dependencies = [
+ "bytemuck",
+ "galecfd-geo",
+ "galecfd-gpu",
+ "galecfd-lbm",
+ "glam",
+ "web-time",
+ "wgpu",
 ]
 
 [[package]]
@@ -1245,6 +1259,7 @@ dependencies = [
  "galecfd-cli",
  "galecfd-fans",
  "galecfd-fluids",
+ "galecfd-fsi",
  "galecfd-geo",
  "galecfd-gpu",
  "galecfd-internal",

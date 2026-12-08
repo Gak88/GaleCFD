@@ -365,6 +365,8 @@ pub(crate) struct RenderState {
     rotors_ui: crate::panels::rotors_panel::RotorsUiState,
     #[cfg(feature = "rarefied")]
     rarefied_ui: crate::panels::rarefied_panel::RarefiedUiState,
+    #[cfg(feature = "fsi")]
+    fsi_ui: crate::panels::fsi_panel::FsiUiState,
 
     error_banner: Option<String>,
     status_banner: Option<String>,
@@ -437,6 +439,8 @@ struct SidebarModel<'a> {
     rotors_ui: &'a mut crate::panels::rotors_panel::RotorsUiState,
     #[cfg(feature = "rarefied")]
     rarefied_ui: &'a mut crate::panels::rarefied_panel::RarefiedUiState,
+    #[cfg(feature = "fsi")]
+    fsi_ui: &'a mut crate::panels::fsi_panel::FsiUiState,
     app_mode: &'a mut AppMode,
     error_banner: &'a mut Option<String>,
     status_banner: &'a Option<String>,
@@ -1909,6 +1913,10 @@ fn draw_controls_and_viewport(
                 if m.module_mgr.rarefied_enabled {
                     crate::panels::rarefied_panel::draw_rarefied_section(ui, m.rarefied_ui);
                 }
+                #[cfg(feature = "fsi")]
+                if m.module_mgr.fsi_enabled {
+                    crate::panels::fsi_panel::draw_fsi_section(ui, m.fsi_ui);
+                }
                 ui.separator();
 
                 if let Some(err) = m.error_banner {
@@ -3189,6 +3197,8 @@ impl RenderState {
             rotors_ui: crate::panels::rotors_panel::RotorsUiState::default(),
             #[cfg(feature = "rarefied")]
             rarefied_ui: crate::panels::rarefied_panel::RarefiedUiState::default(),
+            #[cfg(feature = "fsi")]
+            fsi_ui: crate::panels::fsi_panel::FsiUiState::default(),
             error_banner: None,
             status_banner: None,
             lang,
@@ -4350,6 +4360,9 @@ impl RenderState {
                     "rarefied" => {
                         self.module_mgr.rarefied_enabled = enable && cfg!(feature = "rarefied");
                     }
+                    "fsi" => {
+                        self.module_mgr.fsi_enabled = enable && cfg!(feature = "fsi");
+                    }
                     _ => {}
                 }
                 self.refresh_declarative_overlays();
@@ -4506,6 +4519,8 @@ impl RenderState {
                 rotors_ui: &mut self.rotors_ui,
                 #[cfg(feature = "rarefied")]
                 rarefied_ui: &mut self.rarefied_ui,
+                #[cfg(feature = "fsi")]
+                fsi_ui: &mut self.fsi_ui,
                 app_mode: &mut self.app_mode,
                 error_banner: &mut self.error_banner,
                 status_banner: &self.status_banner,
@@ -5663,6 +5678,8 @@ mod tests {
             let mut rotors_ui = crate::panels::rotors_panel::RotorsUiState::default();
             #[cfg(feature = "rarefied")]
             let mut rarefied_ui = crate::panels::rarefied_panel::RarefiedUiState::default();
+            #[cfg(feature = "fsi")]
+            let mut fsi_ui = crate::panels::fsi_panel::FsiUiState::default();
             let module_infos = module_mgr.inspect_modules(&gpu, grid_preset, 1_000_000_000, false);
             let full_output = ctx.run(raw_input, |ctx| {
                 let mut model = SidebarModel {
@@ -5677,6 +5694,8 @@ mod tests {
                     rotors_ui: &mut rotors_ui,
                     #[cfg(feature = "rarefied")]
                     rarefied_ui: &mut rarefied_ui,
+                    #[cfg(feature = "fsi")]
+                    fsi_ui: &mut fsi_ui,
                     app_mode: &mut app_mode,
                     error_banner: &mut error_banner,
                     status_banner: &status_banner,

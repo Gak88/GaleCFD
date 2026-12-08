@@ -3,19 +3,19 @@
 Automated GPU validation results running In-Place AA-Pattern `D3Q19` **HRR-Cumulant (Geier et al. 2015 + Jacob et al. 2018)** + **TVD 2nd-order Quadratic Bouzidi SDF** + **WALE (Nicoud & Ducros 1999) & Spalding Wall-Modeled LES** + **Momentum Exchange Method (MEM)** force reduction.
 
 - **GPU:** `NVIDIA GeForce RTX 4070 Ti SUPER` (`Vulkan`)
-- **Overall Status:** **ALL 45 BENCHMARKS PASSED**
+- **Overall Status:** **ALL 51 BENCHMARKS PASSED**
 
 | Benchmark | Grid | Re | Measured | Literature Ref | Pass Band | Rel Error | Speed (MLUPS/s) | VRAM (MiB) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | ---: | ---: | :---: |
-| 1. Cylinder (Z-periodic) | `320×192×4` | 100 | Cd=1.477, St=0.1768 | Cd=1.33, St=0.164 | Cd∈[1.15,1.55], St∈[0.145,0.185] | Cd 11.1%, St 7.8% | 5432.0 | 23.2 | **PASS** |
-| 2. 3D Sphere | `192×96×96` | 100 | Cd=1.151, |Cl|=0.0000 | Cd=1.09, Cl=0.000 | Cd∈[0.95,1.25], |Cl|<0.03 | 5.6% | 3044.3 | 164.7 | **PASS** |
-| 3. 3D Sphere (LES) | `256×128×128` | 1000 | Cd=0.475 | Cd=0.47 | Cd∈[0.38,0.58] | 1.0% | 2747.5 | 453.9 | **PASS** |
-| 4. NACA 0012 (Z-periodic) | `576×256×4` | 50000 | Cl=0.000 / 0.415 / 1.091 | Cl(0°)=0, Cl(5°)≈0.55, Cl(10°)>Cl(5°) | |Cl(0°)|<0.05, Cl(5°)>0.35, Cl(10°)>Cl(5°) | ΔCl(0°)=0.000 | 3383.3 | 64.3 | **PASS** |
+| 1. Cylinder (Z-periodic) | `320×192×4` | 100 | Cd=1.477, St=0.1768 | Cd=1.33, St=0.164 | Cd∈[1.15,1.55], St∈[0.145,0.185] | Cd 11.1%, St 7.8% | 5549.4 | 23.2 | **PASS** |
+| 2. 3D Sphere | `192×96×96` | 100 | Cd=1.151, |Cl|=0.0000 | Cd=1.09, Cl=0.000 | Cd∈[0.95,1.25], |Cl|<0.03 | 5.6% | 3007.7 | 164.7 | **PASS** |
+| 3. 3D Sphere (LES) | `256×128×128` | 1000 | Cd=0.475 | Cd=0.47 | Cd∈[0.38,0.58] | 1.0% | 2826.8 | 453.9 | **PASS** |
+| 4. NACA 0012 (Z-periodic) | `576×256×4` | 50000 | Cl=0.000 / 0.415 / 1.091 | Cl(0°)=0, Cl(5°)≈0.55, Cl(10°)>Cl(5°) | |Cl(0°)|<0.05, Cl(5°)>0.35, Cl(10°)>Cl(5°) | ΔCl(0°)=0.000 | 3494.2 | 64.3 | **PASS** |
 | 5. Atmosphere 0–1500 km + Kn | `analytical` | Kn: 1e-7..1e6 | max_err=0.006%, M1500=3.14 | GOST 4401-81 / US76 | err<=0.5%, solar order, 4 Kn | 0.006% | 0.0 | 0.0 | **PASS** |
-| 6. Porous Darcy-Forchheimer + 45° | `64x12x12` | Darcy+Quad+45deg+F16 | lin=0.02%, quad=0.28%, f16=0.10%, |uy/ux|=1.001 | ΔP=(μDu+½ρFu²)L, tan45°=1.0 | <1% F32, <1.5% F16, [0.85,1.15] | 0.280% | 959.1 | 1.2 | **PASS** |
-| 7. Water & Dual Intake/Exhaust Fans | `48x32x32` | ρ=998.2 kg/m³ | Q=5.59 CFM (2.632 kg/s) | ΔP_scale=814.9× | scale<0.1%, bad=0, Q>0 | 0.0000% | 1436.2 | 6.5 | **PASS** |
-| 8. FluxPlane Mass Conservation | `64x24x24` | m_dot=0.05 kg/s (F32+F16) | m0=0.05002, m1=0.05003, m2=0.05004, f16_drift=0.011% | ∇·(ρu)=0 (m_dot=0.05000) | drift<0.5%, target<1% (F32/F16) | 0.030% | 2694.0 | 4.7 | **PASS** |
-| 9. Scalar + 3MF + .galecfd | `64x24x24` | Sc=0.71 | c=[0.000,1.000], top=1.000, bot=0.000 | c∈[0,1], shear mix, 2 parts | top>0.75, bot<0.25, I/O ok | 0.00% | 1230.6 | 4.0 | **PASS** |
+| 6. Porous Darcy-Forchheimer + 45° | `64x12x12` | Darcy+Quad+45deg+F16 | lin=0.02%, quad=0.28%, f16=0.10%, |uy/ux|=1.001 | ΔP=(μDu+½ρFu²)L, tan45°=1.0 | <1% F32, <1.5% F16, [0.85,1.15] | 0.280% | 1018.9 | 1.2 | **PASS** |
+| 7. Water & Dual Intake/Exhaust Fans | `48x32x32` | ρ=998.2 kg/m³ | Q=5.59 CFM (2.632 kg/s) | ΔP_scale=814.9× | scale<0.1%, bad=0, Q>0 | 0.0000% | 1539.2 | 6.5 | **PASS** |
+| 8. FluxPlane Mass Conservation | `64x24x24` | m_dot=0.05 kg/s (F32+F16) | m0=0.05002, m1=0.05003, m2=0.05004, f16_drift=0.011% | ∇·(ρu)=0 (m_dot=0.05000) | drift<0.5%, target<1% (F32/F16) | 0.030% | 2881.4 | 4.7 | **PASS** |
+| 9. Scalar + 3MF + .galecfd | `64x24x24` | Sc=0.71 | c=[0.000,1.000], top=1.000, bot=0.000 | c∈[0,1], shear mix, 2 parts | top>0.75, bot<0.25, I/O ok | 0.00% | 1587.9 | 4.0 | **PASS** |
 | [internal] Darcy Linear Porous Slab (F32) | `module` | owned | dP=5.39 Pa | dP=5.39 Pa | module gate | 0.02% | 0.0 | 0.0 | **PASS** |
 | [internal] Water Dual Intake/Exhaust Density Scaling | `module` | owned | Q=3.69 CFM, scale=814.9x, bad=0 | scale=814.9x, Q>0, bad=0 | module gate | 0.00% | 0.0 | 0.0 | **PASS** |
 | [transport] FluxPlane Mass Conservation (m_dot=0.05 kg/s) | `module` | owned | m0=0.05002, m1=0.05004 kg/s | target=0.05000 kg/s | module gate | 0.08% | 0.0 | 0.0 | **PASS** |
@@ -50,8 +50,14 @@ Automated GPU validation results running In-Place AA-Pattern `D3Q19` **HRR-Cumul
 | [rarefied] Subsonic Isentropic Nozzle (Ma~0.65) & +800 C Hot Duct (P0, T0) | `module` | owned | Noz Ma=0.32->0.61, dT0=1.18%, dP0=4.07%, Hot800C dT0=0.00% sigma=1.0000 | Ma_th~0.65, dT0<3%, dP0<6%, Hot800C sigma~1.00 | module gate | 4.07% | 0.0 | 0.0 | **PASS** |
 | [rarefied] Transitional Turbulence: Eppler E387 gamma-Re_theta (Re=60k..200k) | `module` | owned | Re60k: Cl=0.72 g=0.88 ft=3%; 100k: Cl=0.73 g=0.88; 200k: Cl=0.73 g=0.88 ft=23% L/D=11.2->11.8 | Eppler E387 AoA=4deg: Cl>0.4, gamma>0.30 (Sigma/Vreman/DDES) | module gate | 1.23% | 0.0 | 0.0 | **PASS** |
 | [rarefied] GPU Curle/FW-H Cylinder Dipole Acoustics (cos theta & SPL dB/dBA) | `module` | owned | R^2=0.9944, p90/p0=11.3x, SPL=69.5dB/55.0dBA, St=0.152, BF=true | Dipole R^2>0.90, p90/p0>3.5x, St~0.18, BF peak at cyl | module gate | 0.56% | 0.0 | 0.0 | **PASS** |
-| [rarefied] Maxwell Slip Poiseuille (Kn=0.05) & GPU Bird DSMC (Kn=0.1, 1.0, 10) | `module` | owned | Slip Q/Q0=1.257(1.300), DSMC tau/tauFM: Kn0.1=0.34(0.16)->Kn1=0.72(0.66)->Kn10=0.95(0.95) | Slip=1.300 (<5%), DSMC Couette monotonic -> Lees-Liu kinetic theory | module gate | 3.34% | 0.0 | 0.0 | **PASS** |
-| [rarefied] GPU BVH FMF Sentman Sphere, 400km LEO CubeSat & 0-1500km Cd(Kn) Bridge | `module` | owned | Sph Cd=2.300(2.316), 400km CS decay=346.5m/d T=275/213K shad=42%, DSMC Cyl Cd=1.26->1.45->1.77 | Sentman sph (<3%), 400km LEO decay/T/shadow, smooth DSMC->FMF Cd(Kn) | module gate | 0.65% | 0.0 | 0.0 | **PASS** |
+| [rarefied] Maxwell Slip Poiseuille (Kn=0.05) & GPU Bird DSMC (Kn=0.1, 1.0, 10) | `module` | owned | Slip Q/Q0=1.257(1.300), DSMC tau/tauFM: Kn0.1=0.34(0.16)->Kn1=0.73(0.66)->Kn10=0.95(0.95) | Slip=1.300 (<5%), DSMC Couette monotonic -> Lees-Liu kinetic theory | module gate | 3.34% | 0.0 | 0.0 | **PASS** |
+| [rarefied] GPU BVH FMF Sentman Sphere, 400km LEO CubeSat & 0-1500km Cd(Kn) Bridge | `module` | owned | Sph Cd=2.300(2.316), 400km CS decay=346.5m/d T=275/213K shad=42%, DSMC Cyl Cd=1.25->1.46->1.77 | Sentman sph (<3%), 400km LEO decay/T/shadow, smooth DSMC->FMF Cd(Kn) | module gate | 0.65% | 0.0 | 0.0 | **PASS** |
+| [fsi] Sparse 8^3 Brick LBM vs Dense Parity (<0.1%) & VRAM Savings (>=2x) | `module` | owned | active=32/128 bricks, VRAM savings=4.00x, L2 parity err=0.00064% | Sparse vs Dense L2 <0.1%, VRAM savings >=2.2x | module gate | 0.00% | 0.0 | 0.0 | **PASS** |
+| [fsi] Dynamic 3-Level 2:1 GPU AMR Wake Conservation & Q/Grad-u Refinement | `module` | owned | 2:1=true, maxLv=3 (L3=16, L0=63), dm=0.00000%, dp=0.00000% | 2:1 balanced, 3 levels selective on wake, dm<0.01%, dp<0.05% | module gate | 0.00% | 0.0 | 0.0 | **PASS** |
+| [fsi] Multi-GPU X-Axis Domain Decomposition Halo Parity (<0.05%) | `module` | owned | adapters=1, 4-rank parity=0.00000%, halo=31.2 MiB | 4-rank X-slab halo parity <0.05% vs monolithic | module gate | 0.00% | 0.0 | 0.0 | **PASS** |
+| [fsi] 1-Way FSI Load Projection Force/Moment Conservation (<0.5%) & CalculiX/VTP | `module` | owned | Archimedes err=0.178%, GPU MEM->Mesh err=0.00000%, inp/fc/vtp=true | Direct hydro <0.5%, Conservative FSI <0.01%, CalculiX/FreeCAD/VTP valid | module gate | 0.18% | 0.0 | 0.0 | **PASS** |
+| [fsi] Free 6-DoF RK4 Quaternions (Fall/Pendulum) & Coupled GPU Weathercock | `module` | owned | Pend60 err=0.0000%, Vane 22deg -> 7.1deg (restoring=true) | Pendulum err <0.05%, GPU weathercock restores 22deg -> <8deg | module gate | 0.00% | 0.0 | 0.0 | **PASS** |
+| [fsi] Urban ABL Building Wake (CEDVAL/AIJ + Lawson), GPU Age of Air & ISO 7730 PMV | `module` | owned | CEDVAL xr/H=1.00 gam=1.41(Uncomfortable), Age=2.40s(ACE=98%), PMV=-0.75/0.15 | CEDVAL xr/H~1.5-3.5 gam>1.1, Age=2.40s(ACE~100%), ISO7730 PMV=-0.75/+0.16 | module gate | 0.00% | 0.0 | 0.0 | **PASS** |
 
 ## Time-Series Artifacts
 

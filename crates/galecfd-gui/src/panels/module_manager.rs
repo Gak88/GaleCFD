@@ -58,6 +58,7 @@ pub struct ModuleManagerState {
     pub multiphase_enabled: bool,
     pub rotors_enabled: bool,
     pub rarefied_enabled: bool,
+    pub fsi_enabled: bool,
     pub last_warning: Option<String>,
 }
 
@@ -72,6 +73,7 @@ impl Default for ModuleManagerState {
             multiphase_enabled: false,
             rotors_enabled: false,
             rarefied_enabled: false,
+            fsi_enabled: false,
             last_warning: None,
         }
     }
@@ -91,6 +93,7 @@ impl ModuleManagerState {
                 self.multiphase_enabled = false;
                 self.rotors_enabled = false;
                 self.rarefied_enabled = false;
+                self.fsi_enabled = false;
             }
             TaskProfile::InternalCooling => {
                 self.internal_enabled = cfg!(feature = "internal");
@@ -100,6 +103,7 @@ impl ModuleManagerState {
                 self.multiphase_enabled = false;
                 self.rotors_enabled = false;
                 self.rarefied_enabled = false;
+                self.fsi_enabled = false;
             }
             TaskProfile::Lab2d => {
                 self.internal_enabled = false;
@@ -109,12 +113,13 @@ impl ModuleManagerState {
                 self.multiphase_enabled = false;
                 self.rotors_enabled = false;
                 self.rarefied_enabled = false;
+                self.fsi_enabled = false;
             }
             TaskProfile::Custom => {}
         }
     }
 
-    /// Applies a comma-separated WebGPU/CLI module override string (e.g. `"internal,transport,thermal,analytics,multiphase,rotors,rarefied"` or `"none"`).
+    /// Applies a comma-separated WebGPU/CLI module override string (e.g. `"internal,transport,thermal,analytics,multiphase,rotors,rarefied,fsi"` or `"none"`).
     pub fn apply_modules_csv(&mut self, csv: &str) {
         self.profile = TaskProfile::Custom;
         let t = csv.trim();
@@ -126,6 +131,7 @@ impl ModuleManagerState {
             self.multiphase_enabled = false;
             self.rotors_enabled = false;
             self.rarefied_enabled = false;
+            self.fsi_enabled = false;
             return;
         }
         let mut internal = false;
@@ -135,6 +141,7 @@ impl ModuleManagerState {
         let mut multiphase = false;
         let mut rotors = false;
         let mut rarefied = false;
+        let mut fsi = false;
         for part in t.split(',') {
             match part.trim().to_ascii_lowercase().as_str() {
                 "all" => {
@@ -145,6 +152,7 @@ impl ModuleManagerState {
                     multiphase = cfg!(feature = "multiphase");
                     rotors = cfg!(feature = "rotors");
                     rarefied = cfg!(feature = "rarefied");
+                    fsi = cfg!(feature = "fsi");
                 }
                 "internal" => internal = cfg!(feature = "internal"),
                 "transport" => transport = cfg!(feature = "transport"),
@@ -153,6 +161,7 @@ impl ModuleManagerState {
                 "multiphase" => multiphase = cfg!(feature = "multiphase"),
                 "rotors" => rotors = cfg!(feature = "rotors"),
                 "rarefied" => rarefied = cfg!(feature = "rarefied"),
+                "fsi" => fsi = cfg!(feature = "fsi"),
                 _ => {}
             }
         }
@@ -163,6 +172,7 @@ impl ModuleManagerState {
         self.multiphase_enabled = multiphase;
         self.rotors_enabled = rotors;
         self.rarefied_enabled = rarefied;
+        self.fsi_enabled = fsi;
     }
 
     /// Returns the list of currently active module IDs for `.galecfd.json` compatibility checks.
@@ -189,6 +199,9 @@ impl ModuleManagerState {
         }
         if cfg!(feature = "rarefied") && self.rarefied_enabled {
             ids.push("rarefied");
+        }
+        if cfg!(feature = "fsi") && self.fsi_enabled {
+            ids.push("fsi");
         }
         ids
     }
@@ -354,6 +367,26 @@ impl ModuleManagerState {
                     core_vram_bytes,
                     24 * 1024 * 1024,
                     8 * 1024 * 1024,
+                    max_binding,
+                    max_buf,
+                ),
+            },
+            ModuleRuntimeInfo {
+                id: "fsi",
+                display_name: "Sparse/AMR, 1-Way FSI, 6-DoF & Urban/HVAC",
+                compiled: cfg!(feature = "fsi"),
+                enabled: cfg!(feature = "fsi") && self.fsi_enabled,
+                estimated_vram_bytes: 32 * 1024 * 1024,
+                live_vram_bytes: if cfg!(feature = "fsi") && self.fsi_enabled {
+                    32 * 1024 * 1024
+                } else {
+                    0
+                },
+                preflight: preflight_check_with_limits(
+                    grid,
+                    core_vram_bytes,
+                    32 * 1024 * 1024,
+                    16 * 1024 * 1024,
                     max_binding,
                     max_buf,
                 ),

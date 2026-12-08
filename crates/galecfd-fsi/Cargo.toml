@@ -1,0 +1,17 @@
+[package]
+name = "galecfd-fsi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD Stage 7 (v1.7) Layer-2 GPU module: 8^3 Sparse Brick LBM, Dynamic 2:1 AMR, Multi-GPU Domain Decomposition, 1-Way FSI, Free 6-DoF RK4, Urban ABL & HVAC Age-of-Air/PMV-PPD"
+
+[dependencies]
+bytemuck.workspace = true
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true
+glam.workspace = true
+web-time.workspace = true
+wgpu.workspace = true

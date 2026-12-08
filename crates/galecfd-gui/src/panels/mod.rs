@@ -8,6 +8,8 @@
 #[cfg(feature = "analytics")]
 pub mod analytics_panel;
 pub mod core_tunnel;
+#[cfg(feature = "fsi")]
+pub mod fsi_panel;
 #[cfg(feature = "internal")]
 pub mod internal_panel;
 pub mod module_manager;
