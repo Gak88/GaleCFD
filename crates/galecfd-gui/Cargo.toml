@@ -11,13 +11,14 @@ keywords = ["cfd", "lbm", "aerodynamics", "wgpu", "simulation"]
 categories = ["science", "simulation", "visualization"]
 
 [features]
-default = ["internal", "transport", "thermal", "analytics", "multiphase", "rotors"]
+default = ["internal", "transport", "thermal", "analytics", "multiphase", "rotors", "rarefied"]
 internal = ["dep:galecfd-internal", "galecfd-cli/internal"]
 transport = ["dep:galecfd-transport", "galecfd-cli/transport"]
 thermal = ["dep:galecfd-thermal", "galecfd-cli/thermal"]
 analytics = ["dep:galecfd-analytics", "galecfd-cli/analytics"]
 multiphase = ["dep:galecfd-multiphase", "galecfd-cli/multiphase"]
 rotors = ["dep:galecfd-rotors", "galecfd-cli/rotors"]
+rarefied = ["dep:galecfd-rarefied", "galecfd-cli/rarefied"]
 lite = []
 
 [package.metadata.deb]
@@ -79,6 +80,7 @@ galecfd-internal = { workspace = true, optional = true }
 galecfd-lbm.workspace = true
 galecfd-multiphase = { workspace = true, optional = true }
 galecfd-project.workspace = true
+galecfd-rarefied = { workspace = true, optional = true }
 galecfd-render.workspace = true
 galecfd-rotors = { workspace = true, optional = true }
 galecfd-thermal = { workspace = true, optional = true }

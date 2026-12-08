@@ -13,6 +13,8 @@ pub mod internal_panel;
 pub mod module_manager;
 #[cfg(feature = "multiphase")]
 pub mod multiphase_panel;
+#[cfg(feature = "rarefied")]
+pub mod rarefied_panel;
 #[cfg(feature = "rotors")]
 pub mod rotors_panel;
 #[cfg(feature = "thermal")]

@@ -1180,6 +1180,7 @@ dependencies = [
  "galecfd-lbm",
  "galecfd-multiphase",
  "galecfd-project",
+ "galecfd-rarefied",
  "galecfd-render",
  "galecfd-rotors",
  "galecfd-thermal",
@@ -1250,6 +1251,7 @@ dependencies = [
  "galecfd-lbm",
  "galecfd-multiphase",
  "galecfd-project",
+ "galecfd-rarefied",
  "galecfd-render",
  "galecfd-rotors",
  "galecfd-thermal",
@@ -1325,6 +1327,23 @@ dependencies = [
  "galecfd-fluids",
  "galecfd-geo",
  "glam",
+]
+
+[[package]]
+name = "galecfd-rarefied"
+version = "1.1.1"
+dependencies = [
+ "bytemuck",
+ "galecfd-atmosphere",
+ "galecfd-fluids",
+ "galecfd-geo",
+ "galecfd-gpu",
+ "galecfd-lbm",
+ "galecfd-project",
+ "glam",
+ "log",
+ "rustfft",
+ "wgpu",
 ]
 
 [[package]]

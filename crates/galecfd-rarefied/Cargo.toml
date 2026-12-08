@@ -1,0 +1,21 @@
+[package]
+name = "galecfd-rarefied"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD Layer-2 module: Subsonic Compressible HRR-CLBM (Ma<=0.65), Transitional Turbulence (Sigma/Vreman/DDES/gamma-Re_theta), GPU Curle/FW-H Aeroacoustics, Maxwell Slip, GPU Bird DSMC, and GPU BVH Free Molecular Flow (70-1500 km)"
+
+[dependencies]
+bytemuck.workspace = true
+galecfd-atmosphere.workspace = true
+galecfd-fluids.workspace = true
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true
+galecfd-project.workspace = true
+glam.workspace = true
+log.workspace = true
+rustfft.workspace = true
+wgpu.workspace = true

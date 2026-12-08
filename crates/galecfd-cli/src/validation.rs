@@ -1057,6 +1057,12 @@ pub fn run_validation_suite() -> Result<bool> {
         let m = galecfd_rotors::RotorsModule::default();
         module_results.extend(m.validation_benchmarks(&gpu)?);
     }
+    #[cfg(feature = "rarefied")]
+    {
+        use galecfd_gpu::PhysicsModule;
+        let m = galecfd_rarefied::RarefiedModule::default();
+        module_results.extend(m.validation_benchmarks(&gpu)?);
+    }
     for mr in module_results {
         results.push(BenchSummary {
             name: format!("[{}] {}", mr.module_id, mr.name),
