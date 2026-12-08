@@ -1,9 +1,12 @@
 //! Automated scientific validation suite (`--validate`) and GPU throughput benchmarks (`--bench`).
 
 use crate::cli::write_telemetry_csv;
-use crate::project::ProjectFile;
-use crate::scene_tree::{ObjectTransform, SceneTree};
-use aero_core::{
+use anyhow::Result;
+use galecfd_geo::{
+    generate_cube, generate_cylinder, generate_naca_4digit, generate_sphere, load_3mf_bytes,
+    voxelize_mesh, write_stored_3mf_bytes, TransformConfig,
+};
+use galecfd_lbm::{
     analytical_darcy_forchheimer_dp, earth_atmosphere, find_fan_preset, AreaMode, DomainWallMode,
     DuctBoundaryConfig, DuctInletMode, DuctOutletMode, FanPort, FanPortRole, FlowAxis, FlowRegime,
     FluidPreset, FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset, Lbm3dConfig,
@@ -11,12 +14,8 @@ use aero_core::{
     ProbeEvaluator, ScalarSourceMode, SimulationMode, SolarActivity, StoragePrecision,
     TurbulenceModel,
 };
-use aero_geo::{
-    generate_cube, generate_cylinder, generate_naca_4digit, generate_sphere, load_3mf_bytes,
-    voxelize_mesh, write_stored_3mf_bytes, TransformConfig,
-};
-use aero_render::{ClipBox, OrbitCamera};
-use anyhow::Result;
+use galecfd_project::{ObjectTransform, ProjectFile, ProjectRuntimeSnapshot, SceneTree};
+use galecfd_render::{ClipBox, OrbitCamera};
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::f64::consts::PI;
 use std::fmt::Write as _;
@@ -729,7 +728,7 @@ fn run_real_fluid_multifan_benchmark(gpu: &GpuContext) -> Result<BenchSummary> {
     let mut solver = Lbm3dSolver::new(gpu.clone(), cfg, &sdf)?;
     let t0 = Instant::now();
     let mut sample = ForceSample::default();
-    let mut telem = aero_core::InternalFlowTelemetry::default();
+    let mut telem = galecfd_lbm::InternalFlowTelemetry::default();
     for _ in 0..60 {
         let (s, tm) = solver.step_and_update_internal_flow(15)?;
         sample = s;
@@ -949,8 +948,26 @@ fn run_scalar_3mf_project_benchmark(gpu: &GpuContext) -> Result<BenchSummary> {
             ..Default::default()
         };
     }
-    let proj = crate::project::project_from_runtime(
-        solver.config(),
+    let c = solver.config();
+    let proj = ProjectFile::from_snapshot(
+        &ProjectRuntimeSnapshot {
+            simulation_mode: c.simulation_mode,
+            nx: c.nx,
+            ny: c.ny,
+            nz: c.nz,
+            u_phys: c.u_phys,
+            u_lb: c.u_lb,
+            l_phys: c.l_phys,
+            re_override: c.re_override,
+            turbulence: c.turbulence,
+            ground_mode: c.ground_mode,
+            precision: c.precision,
+            fluid: &c.fluid,
+            ports: &c.internal_flow.ports,
+            duct_bc: &c.duct_bc,
+            porous_zones: &c.porous_zones,
+            passive_scalar: c.passive_scalar,
+        },
         GridPreset::Fast,
         4.0,
         &tree,
@@ -989,7 +1006,7 @@ fn run_scalar_3mf_project_benchmark(gpu: &GpuContext) -> Result<BenchSummary> {
 
 pub fn run_validation_suite() -> Result<bool> {
     let gpu = GpuContext::new_headless_blocking()?;
-    let results = vec![
+    let mut results = vec![
         run_cylinder_re100(&gpu)?,
         run_sphere_re100(&gpu)?,
         run_sphere_re1000(&gpu)?,
@@ -1000,6 +1017,36 @@ pub fn run_validation_suite() -> Result<bool> {
         run_flux_plane_conservation_benchmark(&gpu)?,
         run_scalar_3mf_project_benchmark(&gpu)?,
     ];
+
+    // Collect owned PhysicsModule benchmarks from compiled Layer-2 crates
+    #[allow(unused_mut)]
+    let mut module_results: Vec<galecfd_gpu::ModuleBenchmarkResult> = Vec::new();
+    #[cfg(feature = "internal")]
+    {
+        use galecfd_gpu::PhysicsModule;
+        let m = galecfd_internal::InternalFlowModule::default();
+        module_results.extend(m.validation_benchmarks(&gpu)?);
+    }
+    #[cfg(feature = "transport")]
+    {
+        use galecfd_gpu::PhysicsModule;
+        let m = galecfd_transport::TransportModule::default();
+        module_results.extend(m.validation_benchmarks(&gpu)?);
+    }
+    for mr in module_results {
+        results.push(BenchSummary {
+            name: format!("[{}] {}", mr.module_id, mr.name),
+            grid: "module".to_string(),
+            reynolds: "owned".to_string(),
+            measured: mr.measured,
+            literature: mr.reference,
+            pass_band: "module gate".to_string(),
+            error_pct: format!("{:.2}%", mr.rel_error_pct),
+            mlups: 0.0,
+            vram_mib: 0.0,
+            passed: mr.passed,
+        });
+    }
 
     let all_passed = results.iter().all(|r| r.passed);
     let total_benchmarks = results.len();

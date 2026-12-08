@@ -1,0 +1,37 @@
+[package]
+name = "galecfd-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD headless GPU CLI, validation suite, and physics audit runner (zero GUI dependencies)"
+
+[features]
+default = ["internal", "transport"]
+internal = ["dep:galecfd-internal"]
+transport = ["dep:galecfd-transport"]
+lite = []
+
+[[bin]]
+name = "galecfd-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+galecfd-atmosphere.workspace = true
+galecfd-fans.workspace = true
+galecfd-fluids.workspace = true
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-internal = { workspace = true, optional = true }
+galecfd-lbm.workspace = true
+galecfd-project.workspace = true
+galecfd-render.workspace = true
+galecfd-transport = { workspace = true, optional = true }
+glam.workspace = true
+log.workspace = true
+rustfft.workspace = true
+web-time.workspace = true
+wgpu.workspace = true

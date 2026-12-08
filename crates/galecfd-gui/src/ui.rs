@@ -1,36 +1,42 @@
 //! Interactive desktop & WebGPU wind-tunnel UI (`winit` + `wgpu` + `egui` + `egui-wgpu`).
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::cli::{write_telemetry_csv, AreaCli, CliArgs, PrecisionCli, Vis3dScalarCli};
 use crate::i18n::{
     detect_initial_lang, fmt1, fmt2, fmt3, fmt5, install_i18n_fonts, save_preferred_lang, Lang,
     TextKey,
 };
-use crate::project::{preset_to_code, project_from_runtime, JsonVal, ProjectFile};
-use crate::scene_tree::{BodyRole, ObjectTransform, SceneTree, SceneZoneBounds};
-use aero_core::{
+use crate::panels::{
+    build_auto_nested_patch, draw_module_manager_section, draw_task_profile_strip,
+    ModuleManagerAction, ModuleManagerState, ModuleRuntimeInfo, TaskProfile,
+};
+use anyhow::Result;
+use egui_plot::{Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points};
+#[cfg(not(target_arch = "wasm32"))]
+use galecfd_cli::cli::{write_telemetry_csv, AreaCli, CliArgs, PrecisionCli, Vis3dScalarCli};
+use galecfd_geo::{
+    load_3mf_bytes, load_mesh_bytes, load_vector2d_bytes, voxelize_mesh, GeometryPreset, Mesh,
+    TransformConfig, Vector2D, VoxelGrid,
+};
+use galecfd_gpu::GpuError;
+use galecfd_lbm::{
     fan_presets_in_category, find_fan_preset, AreaMode, DuctBoundaryConfig, DuctInletMode,
     DuctOutletMode, FanCategory, FanPort, FanPortRole, FanShape, FanSpec, FlowAxis, FlowRegime,
     FluidPreset, FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset, GroundMode,
     InternalFlowTelemetry, Lbm2dConfig, Lbm2dSolver, Lbm3dConfig, Lbm3dSolver, LineRakeSpec,
-    NestedGridSolver, NestedLevelSpec, PassiveScalarConfig, PointProbeSpec, PorousPreset,
-    PorousShape, PorousZone, ProbeEvalRequest, ProbeEvalResults, ProbeEvaluator, ScalarSourceMode,
-    SimulationMode, SolarActivity, StoragePrecision, TurbulenceModel, MAX_FAN_PORTS,
-    MAX_POROUS_ZONES,
+    NestedGridSolver, PassiveScalarConfig, PointProbeSpec, PorousPreset, PorousShape, PorousZone,
+    ProbeEvalRequest, ProbeEvalResults, ProbeEvaluator, ScalarSourceMode, SimulationMode,
+    SolarActivity, StoragePrecision, TurbulenceModel, MAX_FAN_PORTS, MAX_POROUS_ZONES,
 };
-use aero_geo::{
-    load_3mf_bytes, load_mesh_bytes, load_vector2d_bytes, map_mesh_to_nested_level, voxelize_mesh,
-    voxelize_transformed_mesh, GeometryPreset, Mesh, TransformConfig, Vector2D, VoxelGrid,
+use galecfd_project::{
+    preset_to_code, BodyRole, JsonVal, ObjectTransform, ProjectFile, ProjectRuntimeSnapshot,
+    SceneTree, SceneZoneBounds,
 };
-use aero_render::{
+use galecfd_render::{
     ClipBox, Colormap, EmitterMode, MeshSurfaceMode, OrbitCamera, ParticleColorMode,
     QCriterionColorMode, RenderTarget, SceneOptions, SceneRenderer, SliceScalarMode, Vis2dMode,
     Vis2dRenderer,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use aero_render::{GifRecorder, OffscreenTarget};
-use anyhow::Result;
-use egui_plot::{Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points};
+use galecfd_render::{GifRecorder, OffscreenTarget};
 use glam::Vec3;
 use std::collections::VecDeque;
 #[cfg(not(target_arch = "wasm32"))]
@@ -209,7 +215,7 @@ impl TunnelBackend {
     fn set_passive_scalar_config(
         &mut self,
         cfg: PassiveScalarConfig,
-    ) -> std::result::Result<(), aero_core::GpuError> {
+    ) -> std::result::Result<(), GpuError> {
         if let Self::Single(s) = self {
             s.set_passive_scalar_config(cfg)?;
         }
@@ -221,142 +227,6 @@ impl TunnelBackend {
             s.reset_passive_scalar();
         }
     }
-}
-
-/// Constructs a 2:1 nested refinement patch around the transformed mesh inside `coarse_voxel`.
-pub(crate) fn build_auto_nested_patch(
-    coarse_voxel: &VoxelGrid,
-    ground_mode: GroundMode,
-    z_periodic: bool,
-    max_fine_cells: usize,
-) -> (NestedLevelSpec, VoxelGrid) {
-    let nx = coarse_voxel.nx.max(16);
-    let ny = coarse_voxel.ny.max(16);
-    let nz = coarse_voxel.nz.max(4);
-    let max_cells = max_fine_cells.max(16 * 16 * 8);
-
-    let bmin_raw = coarse_voxel.transformed_mesh.bounds_min;
-    let bmax_raw = coarse_voxel.transformed_mesh.bounds_max;
-    let bmin = [
-        if bmin_raw[0].is_finite() {
-            bmin_raw[0]
-        } else {
-            nx as f32 * 0.25
-        },
-        if bmin_raw[1].is_finite() {
-            bmin_raw[1]
-        } else {
-            ny as f32 * 0.25
-        },
-        if bmin_raw[2].is_finite() {
-            bmin_raw[2]
-        } else {
-            nz as f32 * 0.25
-        },
-    ];
-    let bmax = [
-        if bmax_raw[0].is_finite() {
-            bmax_raw[0].max(bmin[0] + 2.0)
-        } else {
-            nx as f32 * 0.50
-        },
-        if bmax_raw[1].is_finite() {
-            bmax_raw[1].max(bmin[1] + 2.0)
-        } else {
-            ny as f32 * 0.75
-        },
-        if bmax_raw[2].is_finite() {
-            bmax_raw[2].max(bmin[2] + 2.0)
-        } else {
-            nz as f32 * 0.75
-        },
-    ];
-
-    let lx = (bmax[0] - bmin[0]).max(4.0);
-    let ly = (bmax[1] - bmin[1]).max(4.0);
-    let lz = (bmax[2] - bmin[2]).max(4.0);
-    let pad_up = 0.35 * lx;
-    let pad_wake = 0.85 * lx;
-    let pad_t = 0.45 * ly.max(lz);
-
-    let mut chosen = (
-        [0_u32; 3],
-        [16_u32, 16_u32, if z_periodic { 2 * nz } else { 8 }],
-    );
-    let mut found = false;
-
-    for &k in &[1.0_f32, 0.75, 0.5, 0.3, 0.15, 0.05, 0.0] {
-        let snap_y0 = !matches!(ground_mode, GroundMode::FreeSlip) && bmin[1] < (k * pad_t + 4.0);
-        let mut x0 = (bmin[0] - k * pad_up).floor().max(2.0) as u32;
-        let mut x1 = (bmax[0] + k * pad_wake).ceil().min((nx - 2) as f32) as u32;
-        if x1 < x0 + 8 {
-            x1 = (x0 + 8).min(nx);
-            x0 = x1.saturating_sub(8);
-        }
-
-        let mut y0 = if snap_y0 {
-            0
-        } else {
-            (bmin[1] - k * pad_t).floor().max(2.0) as u32
-        };
-        let mut y1 = (bmax[1] + k * pad_t).ceil().min((ny - 2) as f32) as u32;
-        if y1 < y0 + 8 {
-            y1 = (y0 + 8).min(ny);
-            y0 = if snap_y0 { 0 } else { y1.saturating_sub(8) };
-        }
-
-        let (z0, z1) = if z_periodic {
-            (0, nz)
-        } else {
-            let mut za = (bmin[2] - k * pad_t).floor().max(2.0) as u32;
-            let mut zb = (bmax[2] + k * pad_t).ceil().min((nz - 2) as f32) as u32;
-            if zb < za + 4 {
-                zb = (za + 4).min(nz);
-                za = zb.saturating_sub(4);
-            }
-            (za, zb)
-        };
-
-        let nx_f = (x1 - x0) * 2;
-        let ny_f = (y1 - y0) * 2;
-        let nz_f = (z1 - z0) * 2;
-        chosen = ([x0, y0, z0], [nx_f, ny_f, nz_f]);
-        if (nx_f as usize) * (ny_f as usize) * (nz_f as usize) <= max_cells {
-            found = true;
-            break;
-        }
-    }
-
-    if !found {
-        let ([mut x0, mut y0, mut z0], [mut nx_f, mut ny_f, mut nz_f]) = chosen;
-        while (nx_f as usize) * (ny_f as usize) * (nz_f as usize) > max_cells {
-            if nx_f > 24 {
-                nx_f = (nx_f * 3 / 4).max(16) & !1;
-                x0 = (x0 + (chosen.1[0] - nx_f) / 4).min(nx - nx_f / 2);
-            } else if ny_f > 24 {
-                ny_f = (ny_f * 3 / 4).max(16) & !1;
-                if y0 != 0 {
-                    y0 = y0.min(ny - ny_f / 2);
-                }
-            } else if !z_periodic && nz_f > 12 {
-                nz_f = (nz_f * 3 / 4).max(8) & !1;
-                z0 = z0.min(nz - nz_f / 2);
-            } else {
-                break;
-            }
-        }
-        chosen = ([x0, y0, z0], [nx_f, ny_f, nz_f]);
-    }
-
-    let (origin, dims) = chosen;
-    let fine_mesh = map_mesh_to_nested_level(&coarse_voxel.transformed_mesh, origin);
-    let fine_voxel = voxelize_transformed_mesh(fine_mesh, dims[0], dims[1], dims[2]);
-    let spec = NestedLevelSpec {
-        origin_in_parent: origin,
-        dims,
-        sdf: fine_voxel.sdf.clone(),
-    };
-    (spec, fine_voxel)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -486,6 +356,7 @@ pub(crate) struct RenderState {
     flux_planes: Vec<FluxPlaneSpec>,
     probe_results: ProbeEvalResults,
     unknown_modules: std::collections::BTreeMap<String, JsonVal>,
+    module_mgr: ModuleManagerState,
 
     error_banner: Option<String>,
     status_banner: Option<String>,
@@ -542,10 +413,13 @@ struct SidebarActions {
     scalar_changed: bool,
     scalar_reset_clicked: bool,
     remove_object_id: Option<u16>,
+    module_action: Option<ModuleManagerAction>,
 }
 
 struct SidebarModel<'a> {
     lang: Lang,
+    module_mgr: &'a ModuleManagerState,
+    module_infos: &'a [ModuleRuntimeInfo],
     app_mode: &'a mut AppMode,
     error_banner: &'a mut Option<String>,
     status_banner: &'a Option<String>,
@@ -1975,6 +1849,12 @@ fn draw_controls_and_viewport(
                     ui.selectable_value(m.app_mode, AppMode::Tunnel3D, lang.tr(TextKey::Tab3d));
                     ui.selectable_value(m.app_mode, AppMode::Karman2D, lang.tr(TextKey::Tab2d));
                 });
+                if let Some(ma) = draw_task_profile_strip(ui, m.module_mgr) {
+                    act.module_action = Some(ma);
+                }
+                if let Some(ma) = draw_module_manager_section(ui, m.module_mgr, m.module_infos) {
+                    act.module_action = Some(ma);
+                }
                 ui.separator();
 
                 if let Some(err) = m.error_banner {
@@ -2196,7 +2076,7 @@ fn draw_controls_and_viewport(
                                     );
                                     ui.label(format!(
                                         "({:.1} m³/h)",
-                                        aero_core::cfm_to_m3h(f64::from(*m.custom_q_cfm))
+                                        galecfd_lbm::cfm_to_m3h(f64::from(*m.custom_q_cfm))
                                     ));
                                 });
                                 ui.horizontal_wrapped(|ui| {
@@ -2208,7 +2088,7 @@ fn draw_controls_and_viewport(
                                     );
                                     ui.label(format!(
                                         "({:.1} mmH₂O)",
-                                        aero_core::pa_to_mmh2o(f64::from(*m.custom_p_pa))
+                                        galecfd_lbm::pa_to_mmh2o(f64::from(*m.custom_p_pa))
                                     ));
                                 });
                                 if ui.button(lang.tr(TextKey::ApplyCustomFan)).clicked() {
@@ -3246,6 +3126,7 @@ impl RenderState {
             flux_planes: Vec::new(),
             probe_results: ProbeEvalResults::default(),
             unknown_modules: std::collections::BTreeMap::new(),
+            module_mgr: ModuleManagerState::default(),
             error_banner: None,
             status_banner: None,
             lang,
@@ -3304,7 +3185,7 @@ impl RenderState {
             fan_presets_in_category(self.fan_category)
                 .into_iter()
                 .next()
-                .unwrap_or_else(|| aero_core::FanPort::default_blower_5015().fan)
+                .unwrap_or_else(|| galecfd_lbm::FanPort::default_blower_5015().fan)
         })
     }
 
@@ -3317,6 +3198,7 @@ impl RenderState {
             self.nested_enabled = false;
         }
         let (nx, ny, nz) = self.grid_preset.dims();
+        #[cfg_attr(not(feature = "internal"), allow(unused_variables))]
         let preset_opt = (!self.is_custom_mesh).then_some(self.preset);
         let is_ground_vehicle = self.sim_mode == SimulationMode::ExternalTunnel
             && !self.is_custom_mesh
@@ -3325,7 +3207,17 @@ impl RenderState {
                 GeometryPreset::Ahmed25Stilts | GeometryPreset::Ahmed35Stilts
             );
         let transform_cfg = if self.sim_mode == SimulationMode::InternalFlow {
-            crate::internal::build_internal_transform(preset_opt, nx, ny, nz, self.aoa_deg)
+            #[cfg(feature = "internal")]
+            {
+                galecfd_internal::build_internal_transform(preset_opt, nx, ny, nz, self.aoa_deg)
+            }
+            #[cfg(not(feature = "internal"))]
+            {
+                TransformConfig {
+                    pitch_aoa_deg: self.aoa_deg,
+                    ..Default::default()
+                }
+            }
         } else if is_ground_vehicle {
             let l_lb = (nx as f32 * 0.36).min(ny as f32 * 0.78);
             let scale = l_lb / self.raw_mesh.extent().x.max(1.0e-6);
@@ -3383,87 +3275,99 @@ impl RenderState {
         }
 
         if self.sim_mode == SimulationMode::InternalFlow {
-            let mut setup = crate::internal::build_internal_flow_setup(
-                preset_opt,
-                &voxel,
-                Some(self.current_fan_spec()),
-                self.fan_pwm_pct,
-                Some(self.fan_axis),
-                self.fan_center_overridden.then_some(self.fan_center_norm),
-            );
-            if self.use_custom_fan_array {
-                setup.internal_flow.ports = self.fan_ports.clone();
-            } else {
-                self.fan_ports = setup.internal_flow.ports.clone();
+            #[cfg(not(feature = "internal"))]
+            {
+                let _ = scene_zone_bounds;
+                self.error_banner = Some(
+                    "Internal Cooling module is not compiled in this Lite build (rebuild with `--features internal`).".to_string(),
+                );
+                self.sim_mode = SimulationMode::ExternalTunnel;
             }
-            if !self.l_phys_overridden {
-                self.l_phys = setup.l_phys;
-            }
-            if let Some(ref zb) = scene_zone_bounds {
-                zb.apply_to_ports(nx, ny, nz, &mut setup.internal_flow.ports);
-                if !zb.fan_bounds_lb.is_empty() {
+            #[cfg(feature = "internal")]
+            {
+                let mut setup = galecfd_internal::build_internal_flow_setup(
+                    preset_opt,
+                    &voxel,
+                    Some(self.current_fan_spec()),
+                    self.fan_pwm_pct,
+                    Some(self.fan_axis),
+                    self.fan_center_overridden.then_some(self.fan_center_norm),
+                );
+                if self.use_custom_fan_array {
+                    setup.internal_flow.ports = self.fan_ports.clone();
+                } else {
                     self.fan_ports = setup.internal_flow.ports.clone();
                 }
-            } else {
-                for fp in &mut setup.internal_flow.ports {
-                    fp.size_lb_override = None;
+                if !self.l_phys_overridden {
+                    self.l_phys = setup.l_phys;
                 }
-            }
-            if !self.fan_center_overridden {
-                if let Some(p0) = setup.internal_flow.ports.first() {
-                    self.fan_center_norm = p0.center_norm;
-                }
-            }
-            let turb = if matches!(self.turbulence_mode, TurbulenceModel::Auto) {
-                TurbulenceModel::Wale
-            } else {
-                self.turbulence_mode
-            };
-            let cfg = Lbm3dConfig {
-                nx,
-                ny,
-                nz,
-                u_phys: setup.u_phys,
-                l_phys: self.l_phys,
-                u_lb: self.u_lb_override.unwrap_or(setup.u_lb),
-                re_override: self.re_override,
-                char_length_lb: voxel.char_length_lb as f32,
-                frontal_area_lb: voxel.frontal_area_lb,
-                planform_area_lb: voxel.planform_area_lb,
-                turbulence: turb,
-                precision: self.precision,
-                simulation_mode: SimulationMode::InternalFlow,
-                internal_flow: setup.internal_flow,
-                fluid: self.fluid.clone(),
-                porous_zones: self.porous_zones.clone(),
-                duct_bc: self.duct_bc.clone(),
-                passive_scalar: self.passive_scalar,
-                ..Default::default()
-            };
-            match Lbm3dSolver::new(self.gpu.clone(), cfg, &voxel.sdf) {
-                Ok(new_solver) => {
-                    self.backend = TunnelBackend::Single(Box::new(new_solver));
-                    self.voxel = voxel;
-                    let active = self.backend.active_solver(false);
-                    self.scene.bind_scene(
-                        &self.gpu.device,
-                        &self.gpu.queue,
-                        active,
-                        &self.voxel.transformed_mesh,
-                    );
-                    if self.passive_scalar.enabled {
-                        self.scene.rebind_scalar(&self.gpu.device, active);
+                if let Some(ref zb) = scene_zone_bounds {
+                    zb.apply_to_ports(nx, ny, nz, &mut setup.internal_flow.ports);
+                    if !zb.fan_bounds_lb.is_empty() {
+                        self.fan_ports = setup.internal_flow.ports.clone();
                     }
-                    self.error_banner = None;
+                } else {
+                    for fp in &mut setup.internal_flow.ports {
+                        fp.size_lb_override = None;
+                    }
                 }
-                Err(e) => {
-                    self.error_banner = Some(fmt1(
-                        self.lang.tr(TextKey::ErrInternalAlloc),
-                        &e.to_string(),
-                    ));
+                if !self.fan_center_overridden {
+                    if let Some(p0) = setup.internal_flow.ports.first() {
+                        self.fan_center_norm = p0.center_norm;
+                    }
                 }
+                let turb = if matches!(self.turbulence_mode, TurbulenceModel::Auto) {
+                    TurbulenceModel::Wale
+                } else {
+                    self.turbulence_mode
+                };
+                let cfg = Lbm3dConfig {
+                    nx,
+                    ny,
+                    nz,
+                    u_phys: setup.u_phys,
+                    l_phys: self.l_phys,
+                    u_lb: self.u_lb_override.unwrap_or(setup.u_lb),
+                    re_override: self.re_override,
+                    char_length_lb: voxel.char_length_lb as f32,
+                    frontal_area_lb: voxel.frontal_area_lb,
+                    planform_area_lb: voxel.planform_area_lb,
+                    turbulence: turb,
+                    precision: self.precision,
+                    simulation_mode: SimulationMode::InternalFlow,
+                    internal_flow: setup.internal_flow,
+                    fluid: self.fluid.clone(),
+                    porous_zones: self.porous_zones.clone(),
+                    duct_bc: self.duct_bc.clone(),
+                    passive_scalar: self.passive_scalar,
+                    ..Default::default()
+                };
+                match Lbm3dSolver::new(self.gpu.clone(), cfg, &voxel.sdf) {
+                    Ok(new_solver) => {
+                        self.backend = TunnelBackend::Single(Box::new(new_solver));
+                        self.voxel = voxel;
+                        let active = self.backend.active_solver(false);
+                        self.scene.bind_scene(
+                            &self.gpu.device,
+                            &self.gpu.queue,
+                            active,
+                            &self.voxel.transformed_mesh,
+                        );
+                        if self.passive_scalar.enabled {
+                            self.scene.rebind_scalar(&self.gpu.device, active);
+                        }
+                        self.refresh_declarative_overlays();
+                        self.error_banner = None;
+                    }
+                    Err(e) => {
+                        self.error_banner = Some(fmt1(
+                            self.lang.tr(TextKey::ErrInternalAlloc),
+                            &e.to_string(),
+                        ));
+                    }
+                }
+                return;
             }
-            return;
         }
 
         if self.nested_enabled {
@@ -4088,7 +3992,7 @@ impl RenderState {
                     padded_row,
                     self.config.format,
                 );
-                match aero_render::save_rgba_png(path, target.width, target.height, &rgba) {
+                match galecfd_render::save_rgba_png(path, target.width, target.height, &rgba) {
                     Ok(()) => {
                         self.status_banner = Some(fmt1(
                             self.lang.tr(TextKey::StatusSavedFile),
@@ -4259,7 +4163,7 @@ impl RenderState {
                 );
                 cap.recorder.push_rgba_frame(&mut rgba)
             }
-            Err(e) => Err(aero_render::RenderError::Gpu(e)),
+            Err(e) => Err(galecfd_render::RenderError::Gpu(e)),
         };
 
         match capture_res {
@@ -4287,10 +4191,102 @@ impl RenderState {
         self.scene.ensure_size(&self.gpu.device, width, height);
     }
 
+    fn refresh_declarative_overlays(&mut self) {
+        #[allow(unused_mut)]
+        let mut overlays = Vec::new();
+        #[cfg(feature = "internal")]
+        if self.module_mgr.internal_enabled {
+            overlays.extend(crate::panels::internal_panel::collect_internal_overlays(
+                &self.fan_ports,
+                &self.porous_zones,
+                &self.duct_bc,
+            ));
+        }
+        #[cfg(feature = "transport")]
+        if self.module_mgr.transport_enabled {
+            overlays.extend(crate::panels::transport_panel::collect_transport_overlays(
+                self.passive_scalar,
+                self.point_probe_enabled.then(|| self.point_probe.clone()),
+                self.line_rake_enabled.then(|| self.line_rake.clone()),
+                &self.flux_planes,
+            ));
+        }
+        let cfg = self.backend.active_solver(self.nested_view_fine).config();
+        self.scene
+            .set_overlays(&self.gpu.device, &overlays, [cfg.nx, cfg.ny, cfg.nz]);
+    }
+
+    fn apply_module_manager_action(&mut self, action: ModuleManagerAction) {
+        match action {
+            ModuleManagerAction::ApplyProfile(prof) => {
+                self.module_mgr.apply_profile(prof);
+                match prof {
+                    TaskProfile::ExternalAero => {
+                        self.app_mode = AppMode::Tunnel3D;
+                        if self.sim_mode != SimulationMode::ExternalTunnel {
+                            self.sim_mode = SimulationMode::ExternalTunnel;
+                            self.rebuild_3d_geometry(true);
+                        }
+                    }
+                    TaskProfile::InternalCooling => {
+                        self.app_mode = AppMode::Tunnel3D;
+                        if cfg!(feature = "internal")
+                            && self.sim_mode != SimulationMode::InternalFlow
+                        {
+                            self.sim_mode = SimulationMode::InternalFlow;
+                            self.rebuild_3d_geometry(true);
+                        }
+                    }
+                    TaskProfile::Lab2d => {
+                        self.app_mode = AppMode::Karman2D;
+                        if self.passive_scalar.enabled {
+                            self.passive_scalar.enabled = false;
+                            let _ = self.backend.set_passive_scalar_config(self.passive_scalar);
+                        }
+                    }
+                    TaskProfile::Custom => {}
+                }
+                self.refresh_declarative_overlays();
+            }
+            ModuleManagerAction::ToggleModule { id, enable } => {
+                self.module_mgr.profile = TaskProfile::Custom;
+                match id {
+                    "internal" => {
+                        self.module_mgr.internal_enabled = enable && cfg!(feature = "internal");
+                        if !self.module_mgr.internal_enabled
+                            && self.sim_mode == SimulationMode::InternalFlow
+                        {
+                            self.sim_mode = SimulationMode::ExternalTunnel;
+                            self.rebuild_3d_geometry(true);
+                        }
+                    }
+                    "transport" => {
+                        self.module_mgr.transport_enabled = enable && cfg!(feature = "transport");
+                        if !self.module_mgr.transport_enabled && self.passive_scalar.enabled {
+                            self.passive_scalar.enabled = false;
+                            let _ = self.backend.set_passive_scalar_config(self.passive_scalar);
+                        }
+                    }
+                    _ => {}
+                }
+                self.refresh_declarative_overlays();
+            }
+            ModuleManagerAction::LowerGridAndEnable { id, new_grid } => {
+                self.grid_preset = new_grid;
+                self.rebuild_3d_geometry(true);
+                self.apply_module_manager_action(ModuleManagerAction::ToggleModule {
+                    id,
+                    enable: true,
+                });
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn format_csv(&self) -> String {
+        #[cfg(feature = "internal")]
         if self.sim_mode == SimulationMode::InternalFlow {
-            return crate::internal::format_internal_telemetry_csv(&self.all_internal_telemetry);
+            return galecfd_internal::format_internal_telemetry_csv(&self.all_internal_telemetry);
         }
         use std::fmt::Write as _;
         let mut out = String::from(
@@ -4328,6 +4324,13 @@ impl RenderState {
                     }
                     crate::wasm::WebCommand::SetLang(l) => {
                         self.set_lang(l, false);
+                    }
+                    crate::wasm::WebCommand::SetProfile(p) => {
+                        self.apply_module_manager_action(ModuleManagerAction::ApplyProfile(p));
+                    }
+                    crate::wasm::WebCommand::SetModulesCsv(csv) => {
+                        self.module_mgr.apply_modules_csv(&csv);
+                        self.refresh_declarative_overlays();
                     }
                 }
             }
@@ -4394,6 +4397,14 @@ impl RenderState {
         let blockage_ratio = self.voxel.blockage_ratio;
         let blockage_warning = self.voxel.blockage_warning;
 
+        let module_infos = self.module_mgr.inspect_modules(
+            &self.gpu,
+            self.grid_preset,
+            self.backend.vram_bytes(),
+            self.backend
+                .active_solver(self.nested_view_fine)
+                .passive_scalar_enabled(),
+        );
         let raw_input = self.egui_winit.take_egui_input(&self.window);
         let mut viewport_rect = egui::Rect::NOTHING;
         let mut act = SidebarActions::default();
@@ -4402,6 +4413,8 @@ impl RenderState {
         let full_output = egui_ctx.run(raw_input, |ctx| {
             let mut model = SidebarModel {
                 lang: self.lang,
+                module_mgr: &self.module_mgr,
+                module_infos: &module_infos,
                 app_mode: &mut self.app_mode,
                 error_banner: &mut self.error_banner,
                 status_banner: &self.status_banner,
@@ -4489,6 +4502,13 @@ impl RenderState {
             (viewport_rect, act) = draw_controls_and_viewport(ctx, &mut model);
         });
 
+        if let Some(ma) = act.module_action {
+            self.apply_module_manager_action(ma);
+        }
+        if act.fan_ports_changed || act.porous_changed || act.duct_bc_changed || act.scalar_changed
+        {
+            self.refresh_declarative_overlays();
+        }
         if act.fluid_changed {
             self.backend.set_fluid(self.fluid.clone());
         }
@@ -4627,8 +4647,26 @@ impl RenderState {
                 }
             }
             if save_project_clicked {
-                let proj = project_from_runtime(
-                    self.backend.telemetry_solver().config(),
+                let c = self.backend.telemetry_solver().config();
+                let proj = ProjectFile::from_snapshot(
+                    &ProjectRuntimeSnapshot {
+                        simulation_mode: c.simulation_mode,
+                        nx: c.nx,
+                        ny: c.ny,
+                        nz: c.nz,
+                        u_phys: c.u_phys,
+                        u_lb: c.u_lb,
+                        l_phys: c.l_phys,
+                        re_override: c.re_override,
+                        turbulence: c.turbulence,
+                        ground_mode: c.ground_mode,
+                        precision: c.precision,
+                        fluid: &c.fluid,
+                        ports: &c.internal_flow.ports,
+                        duct_bc: &c.duct_bc,
+                        porous_zones: &c.porous_zones,
+                        passive_scalar: c.passive_scalar,
+                    },
                     self.grid_preset,
                     self.aoa_deg,
                     &self.scene_tree,
@@ -4696,14 +4734,23 @@ impl RenderState {
                     .add_filter("CSV", &["csv"])
                     .save_file()
                 {
-                    let res = if self.sim_mode == SimulationMode::InternalFlow {
-                        crate::internal::write_internal_telemetry_csv(
-                            &path,
-                            &self.all_internal_telemetry,
-                        )
-                        .map_err(anyhow::Error::from)
-                    } else {
-                        write_telemetry_csv(&path, &self.all_telemetry)
+                    let res = {
+                        #[cfg(feature = "internal")]
+                        {
+                            if self.sim_mode == SimulationMode::InternalFlow {
+                                galecfd_internal::write_internal_telemetry_csv(
+                                    &path,
+                                    &self.all_internal_telemetry,
+                                )
+                                .map_err(anyhow::Error::from)
+                            } else {
+                                write_telemetry_csv(&path, &self.all_telemetry)
+                            }
+                        }
+                        #[cfg(not(feature = "internal"))]
+                        {
+                            write_telemetry_csv(&path, &self.all_telemetry)
+                        }
                     };
                     match res {
                         Ok(()) => {
@@ -4787,8 +4834,26 @@ impl RenderState {
                 crate::wasm::trigger_file_input();
             }
             if save_project_clicked {
-                let proj = project_from_runtime(
-                    self.backend.telemetry_solver().config(),
+                let c = self.backend.telemetry_solver().config();
+                let proj = ProjectFile::from_snapshot(
+                    &ProjectRuntimeSnapshot {
+                        simulation_mode: c.simulation_mode,
+                        nx: c.nx,
+                        ny: c.ny,
+                        nz: c.nz,
+                        u_phys: c.u_phys,
+                        u_lb: c.u_lb,
+                        l_phys: c.l_phys,
+                        re_override: c.re_override,
+                        turbulence: c.turbulence,
+                        ground_mode: c.ground_mode,
+                        precision: c.precision,
+                        fluid: &c.fluid,
+                        ports: &c.internal_flow.ports,
+                        duct_bc: &c.duct_bc,
+                        porous_zones: &c.porous_zones,
+                        passive_scalar: c.passive_scalar,
+                    },
                     self.grid_preset,
                     self.aoa_deg,
                     &self.scene_tree,
@@ -5393,8 +5458,8 @@ mod tests {
         let ctx = egui::Context::default();
         install_i18n_fonts(&ctx);
 
-        let cur_fan = aero_core::find_fan_preset("5015")
-            .unwrap_or_else(|| aero_core::FanPort::default_blower_5015().fan);
+        let cur_fan = galecfd_lbm::find_fan_preset("5015")
+            .unwrap_or_else(|| galecfd_lbm::FanPort::default_blower_5015().fan);
         let mut history = VecDeque::new();
         for step in [100_u64, 200, 300] {
             history.push_back(ForceSample {
@@ -5469,7 +5534,7 @@ mod tests {
             let mut fluid = FluidSpec::default();
             let mut l_phys_val = 0.25_f32;
             let mut l_phys_overridden = false;
-            let mut fan_ports = vec![aero_core::FanPort::default_blower_5015()];
+            let mut fan_ports = vec![galecfd_lbm::FanPort::default_blower_5015()];
             let mut use_custom_fan_array = false;
             let mut selected_fan_idx = 0_usize;
             let mut duct_bc = DuctBoundaryConfig::default();
@@ -5494,9 +5559,13 @@ mod tests {
                 ..Default::default()
             };
 
+            let module_mgr = ModuleManagerState::default();
+            let module_infos = module_mgr.inspect_modules(&gpu, grid_preset, 1_000_000_000, false);
             let full_output = ctx.run(raw_input, |ctx| {
                 let mut model = SidebarModel {
                     lang,
+                    module_mgr: &module_mgr,
+                    module_infos: &module_infos,
                     app_mode: &mut app_mode,
                     error_banner: &mut error_banner,
                     status_banner: &status_banner,

@@ -1,18 +1,18 @@
 //! Deep 9-suite real-world physics audit and numerical edge-case torture suite (`--physics-audit`).
 
 use crate::cli::write_telemetry_csv;
-use aero_core::lattice::CS2;
-use aero_core::{
-    AreaMode, CollisionModel, ForceSample, GpuContext, GridPreset, GroundMode, Lbm3dConfig,
-    Lbm3dSolver, NestedGridSolver, NestedLevelSpec, StoragePrecision, TurbulenceModel,
-};
-use aero_geo::{
+use anyhow::Result;
+use galecfd_geo::{
     generate_ahmed_body_ercoftac, generate_cube, generate_cylinder, generate_eppler_e387,
     generate_flat_plate, generate_naca_4digit, generate_slotted_flap_wing, generate_sphere,
     generate_supercritical_sc2_0714, map_mesh_to_nested_level, voxelize_mesh,
     voxelize_transformed_mesh, Mesh, TransformConfig,
 };
-use anyhow::Result;
+use galecfd_lbm::lattice::CS2;
+use galecfd_lbm::{
+    AreaMode, CollisionModel, ForceSample, GpuContext, GridPreset, GroundMode, Lbm3dConfig,
+    Lbm3dSolver, NestedGridSolver, NestedLevelSpec, StoragePrecision, TurbulenceModel,
+};
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::f64::consts::PI;
 use std::fmt::Write as _;

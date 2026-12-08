@@ -1,26 +1,31 @@
 //! Headless CLI execution for 2D/3D simulations, screenshots, CSV telemetry, and asset generation.
 
-use crate::project::ProjectFile;
-use crate::scene_tree::{SceneTree, SceneZoneBounds};
-use aero_core::{
-    find_fan_preset, AreaMode, DuctBoundaryConfig, DuctInletMode, FanShape, FanSpec, FlowAxis,
-    FlowRegime, FluidPreset, FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset,
-    GroundMode, InternalFlowTelemetry, Lbm2dConfig, Lbm2dSolver, Lbm3dConfig, Lbm3dSolver,
-    NestedGridSolver, PassiveScalarConfig, PorousZone, ProbeEvalRequest, ProbeEvaluator,
-    SimulationMode, SolarActivity, StoragePrecision, TurbulenceModel,
+use crate::profiles::{
+    build_auto_nested_patch, is_supported_locale, resolve_active_modules, RuntimeProfile,
+    SUPPORTED_LOCALE_CODES,
 };
-use aero_geo::{
+use anyhow::{bail, Result};
+use clap::{Parser, ValueEnum};
+use galecfd_geo::{
     load_3mf_file, load_mesh_file, load_vector2d_file, voxelize_mesh, GeometryPreset, Mesh,
     TransformConfig,
 };
-use aero_render::{
+#[cfg(feature = "internal")]
+use galecfd_lbm::InternalFlowTelemetry;
+use galecfd_lbm::{
+    find_fan_preset, AreaMode, DuctBoundaryConfig, DuctInletMode, FanShape, FanSpec, FlowAxis,
+    FlowRegime, FluidPreset, FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset,
+    GroundMode, Lbm2dConfig, Lbm2dSolver, Lbm3dConfig, Lbm3dSolver, NestedGridSolver,
+    PassiveScalarConfig, PorousZone, ProbeEvalRequest, ProbeEvaluator, SimulationMode,
+    SolarActivity, StoragePrecision, TurbulenceModel,
+};
+use galecfd_project::{ProjectFile, SceneTree, SceneZoneBounds};
+use galecfd_render::{
     save_rgba_png, ClipBox, Colormap, EmitterMode, GifRecorder, MeshSurfaceMode, OffscreenTarget,
     OrbitCamera, ParticleColorMode, ParticleSettings, QCriterionColorMode, QCriterionSettings,
     RenderTarget, SceneOptions, SceneRenderer, SliceScalarMode, SliceSettings, Vis2dMode,
     Vis2dRenderer,
 };
-use anyhow::{bail, Result};
-use clap::{Parser, ValueEnum};
 use glam::Vec3;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -499,6 +504,18 @@ pub struct CliArgs {
     /// Recorded frame height in pixels (with `--record-dir` / `--record-gif`)
     #[arg(long, default_value_t = 540)]
     pub frame_height: u32,
+
+    /// Task profile controlling default active Layer-2 physics modules (`full`, `lite`, `aero`, `cooling`, `2d`)
+    #[arg(long, value_enum, default_value_t = RuntimeProfile::default())]
+    pub profile: RuntimeProfile,
+
+    /// Comma-separated list of active Layer-2 physics modules (e.g. `internal,transport` or `none`)
+    #[arg(long)]
+    pub modules: Option<String>,
+
+    /// Fail if a loaded `.galecfd.json` project requires modules not enabled in the current runtime
+    #[arg(long)]
+    pub strict_modules: bool,
 }
 
 impl CliArgs {
@@ -711,14 +728,14 @@ pub fn validate_cli_args(args: &CliArgs) -> Result<()> {
         );
     }
     if let Some(raw_lang) = &args.lang {
-        if crate::i18n::Lang::from_locale_str(raw_lang).is_none() {
-            let supported: Vec<&str> = crate::i18n::Lang::ALL.iter().map(|l| l.code()).collect();
+        if !is_supported_locale(raw_lang) {
             bail!(
                 "Unsupported --lang `{raw_lang}`. Supported: {}",
-                supported.join(", ")
+                SUPPORTED_LOCALE_CODES.join(", ")
             );
         }
     }
+    let _ = resolve_active_modules(args.profile, args.modules.as_deref())?;
     Ok(())
 }
 
@@ -922,8 +939,9 @@ fn resolve_cli_fan(args: &CliArgs, preset_opt: Option<GeometryPreset>) -> Result
     Ok(base)
 }
 
+#[cfg(feature = "internal")]
 fn apply_internal_project_overrides(
-    setup: &mut crate::internal::InternalPresetSetup,
+    setup: &mut galecfd_internal::InternalPresetSetup,
     proj: &ProjectFile,
 ) {
     setup.internal_flow.ports = proj.ports.clone();
@@ -1431,9 +1449,25 @@ fn maybe_init_recorder(
 }
 
 fn run_3d_headless(args: &CliArgs) -> Result<()> {
+    let active_modules = resolve_active_modules(args.profile, args.modules.as_deref())?;
     let gpu = GpuContext::new_headless_blocking()?;
     let project_opt = if let Some(path) = &args.project {
-        Some(ProjectFile::load_file(path).map_err(|e| anyhow::anyhow!("{e}"))?)
+        let proj = ProjectFile::load_file(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let active_refs: Vec<&str> = active_modules.iter().map(String::as_str).collect();
+        if args.strict_modules {
+            proj.check_strict_modules(&active_refs).map_err(|missing| {
+                anyhow::anyhow!(
+                    "Project requires module(s) not enabled in current runtime: {}",
+                    missing.join(", ")
+                )
+            })?;
+        } else if let Err(missing) = proj.check_strict_modules(&active_refs) {
+            log::warn!(
+                "Project references inactive module(s) [{}] (continuing in non-strict mode; unknown module data preserved)",
+                missing.join(", ")
+            );
+        }
+        Some(proj)
     } else {
         None
     };
@@ -1555,7 +1589,14 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
     let voxel = if let Some(ref proj) = project_opt {
         let tree = proj.into_scene_tree();
         let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
-            crate::internal::build_internal_transform(None, nx, ny, nz, aoa_deg)
+            #[cfg(feature = "internal")]
+            {
+                galecfd_internal::build_internal_transform(None, nx, ny, nz, aoa_deg)
+            }
+            #[cfg(not(feature = "internal"))]
+            {
+                bail!("InternalFlow simulation requires the `internal` module feature (rebuild with `--features internal`)")
+            }
         } else {
             TransformConfig {
                 pitch_aoa_deg: aoa_deg,
@@ -1580,7 +1621,14 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         let mut tree = SceneTree::default();
         tree.add_3mf_parts(parts);
         let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
-            crate::internal::build_internal_transform(None, nx, ny, nz, aoa_deg)
+            #[cfg(feature = "internal")]
+            {
+                galecfd_internal::build_internal_transform(None, nx, ny, nz, aoa_deg)
+            }
+            #[cfg(not(feature = "internal"))]
+            {
+                bail!("InternalFlow simulation requires the `internal` module feature (rebuild with `--features internal`)")
+            }
         } else {
             TransformConfig {
                 pitch_aoa_deg: aoa_deg,
@@ -1598,7 +1646,14 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             imported_extent_x_m = Some(mesh.extent().x);
         }
         let transform_cfg = if sim_mode == SimulationMode::InternalFlow {
-            crate::internal::build_internal_transform(preset_opt, nx, ny, nz, aoa_deg)
+            #[cfg(feature = "internal")]
+            {
+                galecfd_internal::build_internal_transform(preset_opt, nx, ny, nz, aoa_deg)
+            }
+            #[cfg(not(feature = "internal"))]
+            {
+                bail!("InternalFlow simulation requires the `internal` module feature (rebuild with `--features internal`)")
+            }
         } else if is_ground_vehicle {
             let l_lb = (nx as f32 * 0.36).min(ny as f32 * 0.78);
             let scale = l_lb / mesh.extent().x.max(1.0e-6);
@@ -1670,93 +1725,100 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         && sim_mode != SimulationMode::InternalFlow;
 
     if sim_mode == SimulationMode::InternalFlow {
-        let mut setup = crate::internal::build_internal_flow_setup(
-            preset_opt,
-            &voxel,
-            fan_override,
-            args.fan_pwm,
-            args.fan_axis.map(FlowAxis::from),
-            None,
-        );
-        if let Some(ref proj) = project_opt {
-            apply_internal_project_overrides(&mut setup, proj);
+        #[cfg(not(feature = "internal"))]
+        {
+            let _ = (&fan_override, &scene_zone_bounds, vox_ms);
+            bail!("InternalFlow simulation requires the `internal` module feature (rebuild with `--features internal`)");
         }
-        if let Some(ref zb) = scene_zone_bounds {
-            zb.apply_to_ports(nx, ny, nz, &mut setup.internal_flow.ports);
-        }
-        let turb = if matches!(turbulence, TurbulenceModel::Auto) {
-            TurbulenceModel::Wale
-        } else {
-            turbulence
-        };
-        let sim_cfg = Lbm3dConfig {
-            nx,
-            ny,
-            nz,
-            u_phys: setup.u_phys,
-            l_phys: l_phys_opt.unwrap_or(setup.l_phys),
-            u_lb: setup.u_lb,
-            re_override: args.re,
-            char_length_lb: voxel.char_length_lb as f32,
-            frontal_area_lb: voxel.frontal_area_lb,
-            planform_area_lb: voxel.planform_area_lb,
-            turbulence: turb,
-            precision,
-            simulation_mode: SimulationMode::InternalFlow,
-            internal_flow: setup.internal_flow,
-            fluid,
-            porous_zones,
-            duct_bc,
-            passive_scalar,
-            ..Default::default()
-        };
-        let mut solver = Lbm3dSolver::new(gpu.clone(), sim_cfg, &voxel.sdf)?;
-        let hints = ScreenshotInternalHints {
-            preset: preset_opt,
-            default_cutaway_z: setup.default_cutaway_z,
-            default_cutaway_y: setup.default_cutaway_y,
-            default_y_slice: setup.default_y_slice,
-            clip_box,
-        };
-        let mut recorder =
-            maybe_init_recorder(args, &gpu, &solver, &voxel.transformed_mesh, false, hints)?;
-        let mut internal_samples: Vec<InternalFlowTelemetry> = Vec::new();
-        let mut last_sample = ForceSample::default();
-        let t0 = Instant::now();
-        let chunk_size = if recorder.is_some() {
-            args.frame_every.max(1)
-        } else {
-            15
-        };
-        let mut remaining = args.steps;
-        while remaining > 0 {
-            let chunk = remaining.min(chunk_size);
-            let (s, telem) = solver.step_and_update_internal_flow(chunk)?;
-            if s.bad_cells > 0 {
-                bail!(
-                    "Internal 3D simulation produced {} NaN/Inf/invalid cells at step {}",
-                    s.bad_cells,
-                    s.step
-                );
+        #[cfg(feature = "internal")]
+        {
+            let mut setup = galecfd_internal::build_internal_flow_setup(
+                preset_opt,
+                &voxel,
+                fan_override,
+                args.fan_pwm,
+                args.fan_axis.map(FlowAxis::from),
+                None,
+            );
+            if let Some(ref proj) = project_opt {
+                apply_internal_project_overrides(&mut setup, proj);
             }
-            last_sample = s;
-            internal_samples.push(telem);
-            if let Some(rec) = recorder.as_mut() {
-                rec.capture_frame(&gpu, &solver, 10)?;
+            if let Some(ref zb) = scene_zone_bounds {
+                zb.apply_to_ports(nx, ny, nz, &mut setup.internal_flow.ports);
             }
-            remaining -= chunk;
-        }
-        if let Some(rec) = recorder {
-            rec.finish()?;
-        }
-        let elapsed = t0.elapsed().as_secs_f64();
-        let mlups = if args.steps > 0 && elapsed > 1.0e-9 {
-            (nx as f64) * (ny as f64) * (nz as f64) * (args.steps as f64) / (elapsed * 1e6)
-        } else {
-            0.0
-        };
-        let last_t = internal_samples.last().copied().unwrap_or_default();
-        println!(
+            let turb = if matches!(turbulence, TurbulenceModel::Auto) {
+                TurbulenceModel::Wale
+            } else {
+                turbulence
+            };
+            let sim_cfg = Lbm3dConfig {
+                nx,
+                ny,
+                nz,
+                u_phys: setup.u_phys,
+                l_phys: l_phys_opt.unwrap_or(setup.l_phys),
+                u_lb: setup.u_lb,
+                re_override: args.re,
+                char_length_lb: voxel.char_length_lb as f32,
+                frontal_area_lb: voxel.frontal_area_lb,
+                planform_area_lb: voxel.planform_area_lb,
+                turbulence: turb,
+                precision,
+                simulation_mode: SimulationMode::InternalFlow,
+                internal_flow: setup.internal_flow,
+                fluid,
+                porous_zones,
+                duct_bc,
+                passive_scalar,
+                ..Default::default()
+            };
+            let mut solver = Lbm3dSolver::new(gpu.clone(), sim_cfg, &voxel.sdf)?;
+            let hints = ScreenshotInternalHints {
+                preset: preset_opt,
+                default_cutaway_z: setup.default_cutaway_z,
+                default_cutaway_y: setup.default_cutaway_y,
+                default_y_slice: setup.default_y_slice,
+                clip_box,
+            };
+            let mut recorder =
+                maybe_init_recorder(args, &gpu, &solver, &voxel.transformed_mesh, false, hints)?;
+            let mut internal_samples: Vec<InternalFlowTelemetry> = Vec::new();
+            let mut last_sample = ForceSample::default();
+            let t0 = Instant::now();
+            let chunk_size = if recorder.is_some() {
+                args.frame_every.max(1)
+            } else {
+                15
+            };
+            let mut remaining = args.steps;
+            while remaining > 0 {
+                let chunk = remaining.min(chunk_size);
+                let (s, telem) = solver.step_and_update_internal_flow(chunk)?;
+                if s.bad_cells > 0 {
+                    bail!(
+                        "Internal 3D simulation produced {} NaN/Inf/invalid cells at step {}",
+                        s.bad_cells,
+                        s.step
+                    );
+                }
+                last_sample = s;
+                internal_samples.push(telem);
+                if let Some(rec) = recorder.as_mut() {
+                    rec.capture_frame(&gpu, &solver, 10)?;
+                }
+                remaining -= chunk;
+            }
+            if let Some(rec) = recorder {
+                rec.finish()?;
+            }
+            let elapsed = t0.elapsed().as_secs_f64();
+            let mlups = if args.steps > 0 && elapsed > 1.0e-9 {
+                (nx as f64) * (ny as f64) * (nz as f64) * (args.steps as f64) / (elapsed * 1e6)
+            } else {
+                0.0
+            };
+            let last_t = internal_samples.last().copied().unwrap_or_default();
+            println!(
             "INTERNAL_FLOW grid={}x{}x{} voxel_ms={:.1} steps={} mlups={:.2} Q_cfm={:.2} Q_m3h={:.2} Q_lpm={:.1} Q_pct={:.1} dP_pa={:.1} dP_mmh2o={:.2} v_exit={:.2} v_peak={:.2} Re_ch={:.0} drift_pct={:.4} bad_cells={} vram_mib={:.2}",
             nx,
             ny,
@@ -1777,35 +1839,36 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             last_sample.bad_cells,
             solver.vram_bytes() as f64 / (1024.0 * 1024.0)
         );
-        if let Some(csv_path) = &args.csv {
-            crate::internal::write_internal_telemetry_csv(csv_path, &internal_samples)?;
-            println!("Saved internal telemetry CSV to {}", csv_path.display());
+            if let Some(csv_path) = &args.csv {
+                galecfd_internal::write_internal_telemetry_csv(csv_path, &internal_samples)?;
+                println!("Saved internal telemetry CSV to {}", csv_path.display());
+            }
+            report_cli_fluid_and_probes(&gpu, &solver, &last_sample, &flux_planes)?;
+            let liquid_extrema = if solver.config().fluid.is_liquid {
+                solver.read_fluid_density_extrema(&voxel.sdf).ok().flatten()
+            } else {
+                None
+            };
+            emit_physics_warnings(solver.config(), &last_sample, None, None, liquid_extrema);
+            if let Some(path) = &args.screenshot {
+                render_headless_screenshot(
+                    args,
+                    &gpu,
+                    &solver,
+                    &voxel.transformed_mesh,
+                    false,
+                    ScreenshotInternalHints {
+                        preset: preset_opt,
+                        default_cutaway_z: setup.default_cutaway_z,
+                        default_cutaway_y: setup.default_cutaway_y,
+                        default_y_slice: setup.default_y_slice,
+                        clip_box,
+                    },
+                    path,
+                )?;
+            }
+            return Ok(());
         }
-        report_cli_fluid_and_probes(&gpu, &solver, &last_sample, &flux_planes)?;
-        let liquid_extrema = if solver.config().fluid.is_liquid {
-            solver.read_fluid_density_extrema(&voxel.sdf).ok().flatten()
-        } else {
-            None
-        };
-        emit_physics_warnings(solver.config(), &last_sample, None, None, liquid_extrema);
-        if let Some(path) = &args.screenshot {
-            render_headless_screenshot(
-                args,
-                &gpu,
-                &solver,
-                &voxel.transformed_mesh,
-                false,
-                ScreenshotInternalHints {
-                    preset: preset_opt,
-                    default_cutaway_z: setup.default_cutaway_z,
-                    default_cutaway_y: setup.default_cutaway_y,
-                    default_y_slice: setup.default_y_slice,
-                    clip_box,
-                },
-                path,
-            )?;
-        }
-        return Ok(());
     }
 
     let ext_hints = ScreenshotInternalHints {
@@ -1815,8 +1878,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
     let mut samples = Vec::new();
     let t0 = Instant::now();
     let (vram_bytes, mlups, render_data, final_sample, final_cfg, liquid_extrema) = if use_nested {
-        let (spec, fine_voxel) =
-            crate::ui::build_auto_nested_patch(&voxel, ground_mode, false, 16_000_000);
+        let (spec, fine_voxel) = build_auto_nested_patch(&voxel, ground_mode, false, 16_000_000);
         let sim_cfg = Lbm3dConfig {
             nx,
             ny,
@@ -2215,7 +2277,7 @@ mod tests {
     #[test]
     fn naca0012_lift_and_drag() {
         let gpu = GpuContext::new_headless_blocking().expect("GPU adapter required");
-        let wing = aero_geo::generate_naca_4digit("0012", 1.0, 2.0, 96, 4, true).expect("NACA");
+        let wing = galecfd_geo::generate_naca_4digit("0012", 1.0, 2.0, 96, 4, true).expect("NACA");
         let (nx, ny, nz) = (256, 128, 4);
         let chord = 64.0_f64;
         let voxel = voxelize_mesh(
@@ -2490,7 +2552,8 @@ mod tests {
         assert!(csv_text.starts_with(
             "step,time_s,cd,cl,cs_side,l_over_d,drag_n,lift_n,side_n,mass_drift_pct\n"
         ));
-        assert!(crate::internal::format_internal_telemetry_csv(&[])
+        #[cfg(feature = "internal")]
+        assert!(galecfd_internal::format_internal_telemetry_csv(&[])
             .starts_with("step,flow_cfm,flow_m3h,flow_lpm,flow_pct_qmax,delta_p_pa,delta_p_mmh2o"));
     }
 
@@ -2638,31 +2701,70 @@ mod tests {
         ));
 
         // Project with simulation_mode=internal and ports: [] must clear preset's default 5015 fan
-        let cube = aero_geo::generate_cube(1.0);
-        let vox = voxelize_mesh(&cube, 32, 24, 24, &TransformConfig::default());
-        let mut setup = crate::internal::build_internal_flow_setup(
-            Some(GeometryPreset::PrinterDuct5015),
-            &vox,
-            None,
-            100.0,
-            None,
-            None,
-        );
-        assert!(!setup.internal_flow.ports.is_empty());
-        let proj_empty_ports = ProjectFile {
-            sim_mode: SimulationMode::InternalFlow,
-            u_phys: 3.7,
-            u_lb: 0.042,
-            ports: Vec::new(),
-            ..Default::default()
-        };
-        apply_internal_project_overrides(&mut setup, &proj_empty_ports);
+        #[cfg(feature = "internal")]
+        {
+            let cube = galecfd_geo::generate_cube(1.0);
+            let vox = voxelize_mesh(&cube, 32, 24, 24, &TransformConfig::default());
+            let mut setup = galecfd_internal::build_internal_flow_setup(
+                Some(GeometryPreset::PrinterDuct5015),
+                &vox,
+                None,
+                100.0,
+                None,
+                None,
+            );
+            assert!(!setup.internal_flow.ports.is_empty());
+            let proj_empty_ports = ProjectFile {
+                sim_mode: SimulationMode::InternalFlow,
+                u_phys: 3.7,
+                u_lb: 0.042,
+                ports: Vec::new(),
+                ..Default::default()
+            };
+            apply_internal_project_overrides(&mut setup, &proj_empty_ports);
+            assert!(
+                setup.internal_flow.ports.is_empty(),
+                "Empty project ports must clear preset default fans"
+            );
+            assert!((setup.u_phys - 3.7).abs() < 1e-6);
+            assert!((setup.u_lb - 0.042).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn cli_profile_modules_and_strict_modules_flags() {
+        let lite = CliArgs::try_parse_from(["galecfd-cli", "--profile", "lite", "--steps", "0"])
+            .expect("parse lite");
+        validate_cli_args(&lite).expect("validate lite");
         assert!(
-            setup.internal_flow.ports.is_empty(),
-            "Empty project ports must clear preset default fans"
+            resolve_active_modules(lite.profile, lite.modules.as_deref())
+                .expect("resolve lite")
+                .is_empty()
         );
-        assert!((setup.u_phys - 3.7).abs() < 1e-6);
-        assert!((setup.u_lb - 0.042).abs() < 1e-6);
+
+        let none = CliArgs::try_parse_from(["galecfd-cli", "--modules", "none", "--steps", "0"])
+            .expect("parse none");
+        validate_cli_args(&none).expect("validate none");
+        assert!(
+            resolve_active_modules(none.profile, none.modules.as_deref())
+                .expect("resolve none")
+                .is_empty()
+        );
+
+        let bad = CliArgs::try_parse_from(["galecfd-cli", "--modules", "quantum_warp"])
+            .expect("parse unknown module");
+        assert!(validate_cli_args(&bad).is_err());
+
+        let strict = CliArgs::try_parse_from([
+            "galecfd-cli",
+            "--profile",
+            "lite",
+            "--strict-modules",
+            "--steps",
+            "0",
+        ])
+        .expect("parse strict");
+        assert!(strict.strict_modules);
     }
 
     #[test]

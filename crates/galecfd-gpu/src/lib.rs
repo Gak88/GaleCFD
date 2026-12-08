@@ -2,6 +2,7 @@
 //! 6-phase deterministic `PhaseScheduler`, pre-flight VRAM checks, and WGSL hook composer.
 
 pub mod context;
+pub mod diagnostics;
 pub mod module;
 pub mod scheduler;
 pub mod wgsl_composer;

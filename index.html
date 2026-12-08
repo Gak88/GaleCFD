@@ -6,7 +6,7 @@
   <title>GaleCFD — 3D WebGPU Virtual Wind Tunnel</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link data-trunk rel="copy-file" href="assets/icon.svg" />
-  <link data-trunk rel="rust" href="crates/aero-app/Cargo.toml" data-bin="galecfd" data-wasm-opt="z" />
+  <link data-trunk rel="rust" href="crates/galecfd-gui/Cargo.toml" data-bin="galecfd" data-wasm-opt="z" />
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -142,6 +142,12 @@
 </head>
 <body>
   <div id="toolbar">
+    <select id="profile-select" aria-label="Task profile">
+      <option value="aero">External Aero</option>
+      <option value="cooling">Internal Cooling</option>
+      <option value="2d">2D Lab</option>
+      <option value="lite">Lite Core</option>
+    </select>
     <span id="toolbar-presets-label">Presets:</span>
     <select id="preset-select" aria-label="Geometry preset">
       <option value="naca0012">NACA 0012 Wing</option>
@@ -738,6 +744,18 @@
       if (loading) loading.style.display = 'none';
       if (detail) detail.textContent = (WEB_I18N[currentLang] || WEB_I18N.en).noGpu;
       if (warn) warn.style.display = 'block';
+    }
+    const profSel = document.getElementById('profile-select');
+    if (profSel) {
+      const urlProf = new URLSearchParams(window.location.search).get('profile');
+      if (urlProf && Array.from(profSel.options).some(o => o.value === urlProf.toLowerCase())) {
+        profSel.value = urlProf.toLowerCase();
+      }
+      profSel.addEventListener('change', () => {
+        if (window.wasmBindings && window.wasmBindings.set_profile_from_js) {
+          window.wasmBindings.set_profile_from_js(profSel.value);
+        }
+      });
     }
     const sel = document.getElementById('preset-select');
     if (sel) {

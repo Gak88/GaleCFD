@@ -367,7 +367,7 @@ mod tests {
         assert!(report.contains("TestGPU (Vulkan)"));
         assert!(report.contains("NACA 0012 Default"));
         assert!(should_record(
-            "aero_core::gpu",
+            "galecfd_gpu::context",
             log::Level::Info,
             log::LevelFilter::Info,
             false

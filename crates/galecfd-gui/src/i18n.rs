@@ -1,10 +1,10 @@
 //! Internationalization (i18n) support for GaleCFD across 25 languages with compact OFL subset fallback fonts.
 
-use aero_core::{
+use galecfd_geo::GeometryPreset;
+use galecfd_lbm::{
     AreaMode, FanCategory, FlowRegime, FluidPreset, GridPreset, GroundMode, PorousPreset,
     SimulationMode, SolarActivity, TurbulenceModel,
 };
-use aero_geo::GeometryPreset;
 use std::sync::{Arc, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]

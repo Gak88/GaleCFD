@@ -1,14 +1,20 @@
 [package]
-name = "aero-app"
+name = "galecfd-gui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Real-time 3D GPU Lattice Boltzmann Virtual Wind Tunnel and Cooling Fan CFD Simulator"
+description = "Real-time 3D GPU Lattice Boltzmann Virtual Wind Tunnel and Cooling Fan CFD Simulator (Desktop & WebGPU)"
 readme = "../../README.md"
 keywords = ["cfd", "lbm", "aerodynamics", "wgpu", "simulation"]
 categories = ["science", "simulation", "visualization"]
+
+[features]
+default = ["internal", "transport"]
+internal = ["dep:galecfd-internal", "galecfd-cli/internal"]
+transport = ["dep:galecfd-transport", "galecfd-cli/transport"]
+lite = []
 
 [package.metadata.deb]
 name = "galecfd"
@@ -18,7 +24,7 @@ license-file = ["../../LICENSE-MIT", "0"]
 extended-description = """\
 GaleCFD is a real-time 3D GPU Lattice Boltzmann (D3Q19 HRR-Cumulant + WALE WMLES) \
 virtual wind tunnel and internal cooling-fan CFD simulator running natively via Vulkan/Metal/DX12 \
-and in browsers via WebGPU. Supports STL, OBJ, DXF, and SVG geometry."""
+and in browsers via WebGPU. Supports STL, OBJ, 3MF, DXF, and SVG geometry."""
 depends = "$auto, libvulkan1, libxkbcommon0"
 section = "science"
 priority = "optional"
@@ -54,23 +60,21 @@ name = "galecfd"
 path = "src/main.rs"
 
 [dependencies]
-aero-core.workspace = true
-aero-geo.workspace = true
-aero-render.workspace = true
-galecfd-atmosphere.workspace = true
-galecfd-fans.workspace = true
-galecfd-fluids.workspace = true
-galecfd-geo.workspace = true
-galecfd-gpu.workspace = true
-galecfd-internal.workspace = true
-galecfd-lbm.workspace = true
-galecfd-project.workspace = true
-galecfd-render.workspace = true
 anyhow.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 egui_plot.workspace = true
+galecfd-atmosphere.workspace = true
+galecfd-fans.workspace = true
+galecfd-fluids.workspace = true
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-internal = { workspace = true, optional = true }
+galecfd-lbm.workspace = true
+galecfd-project.workspace = true
+galecfd-render.workspace = true
+galecfd-transport = { workspace = true, optional = true }
 glam.workspace = true
 log.workspace = true
 web-time.workspace = true
@@ -80,9 +84,9 @@ winit.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 clap.workspace = true
 egui-winit = { workspace = true, features = ["clipboard", "wayland", "x11"] }
+galecfd-cli = { workspace = true, default-features = false, optional = false }
 pollster.workspace = true
 rfd.workspace = true
-rustfft.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook.workspace = true
@@ -92,6 +96,7 @@ wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
     "Window",
+    "Location",
     "Document",
     "Element",
     "HtmlCanvasElement",

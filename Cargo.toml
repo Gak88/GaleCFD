@@ -11,10 +11,8 @@ members = [
     "crates/galecfd-internal",
     "crates/galecfd-transport",
     "crates/galecfd-render",
-    "crates/aero-core",
-    "crates/aero-geo",
-    "crates/aero-render",
-    "crates/aero-app",
+    "crates/galecfd-cli",
+    "crates/galecfd-gui",
 ]
 
 [workspace.package]
@@ -33,10 +31,9 @@ galecfd-project = { path = "crates/galecfd-project" }
 galecfd-gpu = { path = "crates/galecfd-gpu" }
 galecfd-lbm = { path = "crates/galecfd-lbm" }
 galecfd-internal = { path = "crates/galecfd-internal" }
+galecfd-transport = { path = "crates/galecfd-transport" }
 galecfd-render = { path = "crates/galecfd-render" }
-aero-core = { path = "crates/aero-core" }
-aero-geo = { path = "crates/aero-geo" }
-aero-render = { path = "crates/aero-render" }
+galecfd-cli = { path = "crates/galecfd-cli", default-features = false }
 
 wgpu = "27.0.1"
 egui = "0.33.3"

@@ -25,66 +25,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "aero-app"
-version = "1.1.1"
-dependencies = [
- "aero-core",
- "aero-geo",
- "aero-render",
- "anyhow",
- "clap",
- "console_error_panic_hook",
- "egui",
- "egui-wgpu",
- "egui-winit",
- "egui_plot",
- "galecfd-atmosphere",
- "galecfd-fans",
- "galecfd-fluids",
- "galecfd-geo",
- "galecfd-gpu",
- "galecfd-internal",
- "galecfd-lbm",
- "galecfd-project",
- "galecfd-render",
- "getrandom 0.4.3",
- "glam",
- "js-sys",
- "log",
- "pollster",
- "rfd",
- "rustfft",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
- "wgpu",
- "winit",
-]
-
-[[package]]
-name = "aero-core"
-version = "1.1.1"
-dependencies = [
- "galecfd-gpu",
- "galecfd-lbm",
-]
-
-[[package]]
-name = "aero-geo"
-version = "1.1.1"
-dependencies = [
- "galecfd-geo",
-]
-
-[[package]]
-name = "aero-render"
-version = "1.1.1"
-dependencies = [
- "galecfd-render",
-]
-
-[[package]]
 name = "ahash"
 version = "0.8.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1208,6 +1148,29 @@ name = "galecfd-atmosphere"
 version = "1.1.1"
 
 [[package]]
+name = "galecfd-cli"
+version = "1.1.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "galecfd-atmosphere",
+ "galecfd-fans",
+ "galecfd-fluids",
+ "galecfd-geo",
+ "galecfd-gpu",
+ "galecfd-internal",
+ "galecfd-lbm",
+ "galecfd-project",
+ "galecfd-render",
+ "galecfd-transport",
+ "glam",
+ "log",
+ "rustfft",
+ "web-time",
+ "wgpu",
+]
+
+[[package]]
 name = "galecfd-fans"
 version = "1.1.1"
 
@@ -1239,7 +1202,45 @@ dependencies = [
  "log",
  "pollster",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "web-sys",
  "wgpu",
+]
+
+[[package]]
+name = "galecfd-gui"
+version = "1.1.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "console_error_panic_hook",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "egui_plot",
+ "galecfd-atmosphere",
+ "galecfd-cli",
+ "galecfd-fans",
+ "galecfd-fluids",
+ "galecfd-geo",
+ "galecfd-gpu",
+ "galecfd-internal",
+ "galecfd-lbm",
+ "galecfd-project",
+ "galecfd-render",
+ "galecfd-transport",
+ "getrandom 0.4.3",
+ "glam",
+ "js-sys",
+ "log",
+ "pollster",
+ "rfd",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]

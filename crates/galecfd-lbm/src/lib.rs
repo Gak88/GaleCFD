@@ -37,7 +37,7 @@ pub use lbm3d::{
     Lbm3dConfig, Lbm3dSolver, Lbm3dStats, SimulationMode, StoragePrecision, TurbulenceModel,
     MAX_FAN_PORTS,
 };
-pub use nested::{NestedGridSolver, NestedLevelSpec};
+pub use nested::{compute_auto_nested_bounds, NestedGridSolver, NestedLevelSpec};
 pub use porous::{
     analytical_darcy_forchheimer_dp, DuctBoundaryConfig, DuctInletMode, DuctOutletMode,
     PorousPreset, PorousShape, PorousZone, MAX_POROUS_ZONES,

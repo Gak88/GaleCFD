@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build a minimal OFL fallback font subset (`assets/fonts/galecfd_i18n_fallback.ttf`)
-covering all unique characters required by `crates/aero-app/locales/*.txt` and language
+covering all unique characters required by `crates/galecfd-gui/locales/*.txt` and language
 autonyms beyond egui's built-in default fonts (specifically `>= U+1E00`: Vietnamese
 diacritics, arrows, CJK Unified Ideographs, Hiragana, Katakana, and Hangul).
 """
@@ -17,7 +17,7 @@ from pathlib import Path
 from fontTools.ttLib import TTCollection, TTFont
 
 ROOT = Path(__file__).resolve().parent.parent
-LOCALES_DIR = ROOT / "crates" / "aero-app" / "locales"
+LOCALES_DIR = ROOT / "crates" / "galecfd-gui" / "locales"
 DEFAULT_OUT = ROOT / "assets" / "fonts" / "galecfd_i18n_fallback.ttf"
 DEFAULT_SOURCES = [
     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",

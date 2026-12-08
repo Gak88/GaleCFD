@@ -1,9 +1,10 @@
 //! Browser WebGPU/WASM entry point (`wasm32-unknown-unknown`) built with Trunk.
 
 use crate::i18n::{Lang, TextKey};
+use crate::panels::TaskProfile;
 use crate::ui::RenderState;
-use aero_core::GpuContext;
-use aero_geo::GeometryPreset;
+use galecfd_geo::GeometryPreset;
+use galecfd_gpu::{GpuContext, GpuError};
 use std::sync::{mpsc, Arc, Mutex};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -17,6 +18,8 @@ pub(crate) enum WebCommand {
     LoadMesh { name: String, bytes: Vec<u8> },
     SelectPreset(GeometryPreset),
     SetLang(Lang),
+    SetProfile(TaskProfile),
+    SetModulesCsv(String),
 }
 
 static PENDING_EVENTS: Mutex<Vec<WebCommand>> = Mutex::new(Vec::new());
@@ -225,11 +228,52 @@ pub fn load_preset_from_js(name: &str) {
     push_event(WebCommand::SelectPreset(preset));
 }
 
+#[wasm_bindgen]
+pub fn set_profile_from_js(profile: &str) {
+    if let Some(p) = TaskProfile::from_query_str(profile) {
+        push_event(WebCommand::SetProfile(p));
+    }
+}
+
+fn enqueue_url_query_params() {
+    let Some(search) = web_sys::window().and_then(|w| w.location().search().ok()) else {
+        return;
+    };
+    let query = search.strip_prefix('?').unwrap_or(&search);
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        match k.to_ascii_lowercase().as_str() {
+            "profile" => {
+                if let Some(p) = TaskProfile::from_query_str(v) {
+                    push_event(WebCommand::SetProfile(p));
+                }
+            }
+            "modules" => {
+                push_event(WebCommand::SetModulesCsv(v.replace("%2C", ",")));
+            }
+            "lang" => {
+                if let Some(l) = Lang::from_locale_str(v) {
+                    push_event(WebCommand::SetLang(l));
+                }
+            }
+            "preset" => {
+                if let Some(p) = preset_from_web_value(v) {
+                    push_event(WebCommand::SelectPreset(p));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn run_wasm() {
     console_error_panic_hook::set_once();
     crate::diagnostics::init_logging();
     set_web_status(true, None);
     install_browser_file_handlers();
+    enqueue_url_query_params();
 
     let Ok(event_loop) = EventLoop::new() else {
         let msg = "Failed to initialize winit web event loop";
@@ -322,7 +366,7 @@ fn install_browser_file_handlers() {
 type InitPayload = (
     Arc<Window>,
     wgpu::Surface<'static>,
-    Result<GpuContext, aero_core::GpuError>,
+    Result<GpuContext, GpuError>,
 );
 
 #[derive(Default)]

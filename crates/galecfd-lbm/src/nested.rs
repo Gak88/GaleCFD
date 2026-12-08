@@ -22,6 +22,136 @@ pub struct NestedLevelSpec {
     pub sdf: Vec<f32>,
 }
 
+/// Computes an automatically sized 2:1 nested refinement box `(origin_in_parent, fine_dims)`
+/// around an obstacle bounding box `[bmin_raw, bmax_raw]` in parent lattice units while
+/// respecting `max_fine_cells` and optional ground-plane snapping.
+#[must_use]
+pub fn compute_auto_nested_bounds(
+    coarse_dims: [u32; 3],
+    bmin_raw: [f32; 3],
+    bmax_raw: [f32; 3],
+    ground_mode: GroundMode,
+    z_periodic: bool,
+    max_fine_cells: usize,
+) -> ([u32; 3], [u32; 3]) {
+    let nx = coarse_dims[0].max(16);
+    let ny = coarse_dims[1].max(16);
+    let nz = coarse_dims[2].max(4);
+    let max_cells = max_fine_cells.max(16 * 16 * 8);
+
+    let bmin = [
+        if bmin_raw[0].is_finite() {
+            bmin_raw[0]
+        } else {
+            nx as f32 * 0.25
+        },
+        if bmin_raw[1].is_finite() {
+            bmin_raw[1]
+        } else {
+            ny as f32 * 0.25
+        },
+        if bmin_raw[2].is_finite() {
+            bmin_raw[2]
+        } else {
+            nz as f32 * 0.25
+        },
+    ];
+    let bmax = [
+        if bmax_raw[0].is_finite() {
+            bmax_raw[0].max(bmin[0] + 2.0)
+        } else {
+            nx as f32 * 0.50
+        },
+        if bmax_raw[1].is_finite() {
+            bmax_raw[1].max(bmin[1] + 2.0)
+        } else {
+            ny as f32 * 0.75
+        },
+        if bmax_raw[2].is_finite() {
+            bmax_raw[2].max(bmin[2] + 2.0)
+        } else {
+            nz as f32 * 0.75
+        },
+    ];
+
+    let lx = (bmax[0] - bmin[0]).max(4.0);
+    let ly = (bmax[1] - bmin[1]).max(4.0);
+    let lz = (bmax[2] - bmin[2]).max(4.0);
+    let pad_up = 0.35 * lx;
+    let pad_wake = 0.85 * lx;
+    let pad_t = 0.45 * ly.max(lz);
+
+    let mut chosen = (
+        [0_u32; 3],
+        [16_u32, 16_u32, if z_periodic { 2 * nz } else { 8 }],
+    );
+    let mut found = false;
+
+    for &k in &[1.0_f32, 0.75, 0.5, 0.3, 0.15, 0.05, 0.0] {
+        let snap_y0 = !matches!(ground_mode, GroundMode::FreeSlip) && bmin[1] < (k * pad_t + 4.0);
+        let mut x0 = (bmin[0] - k * pad_up).floor().max(2.0) as u32;
+        let mut x1 = (bmax[0] + k * pad_wake).ceil().min((nx - 2) as f32) as u32;
+        if x1 < x0 + 8 {
+            x1 = (x0 + 8).min(nx);
+            x0 = x1.saturating_sub(8);
+        }
+
+        let mut y0 = if snap_y0 {
+            0
+        } else {
+            (bmin[1] - k * pad_t).floor().max(2.0) as u32
+        };
+        let mut y1 = (bmax[1] + k * pad_t).ceil().min((ny - 2) as f32) as u32;
+        if y1 < y0 + 8 {
+            y1 = (y0 + 8).min(ny);
+            y0 = if snap_y0 { 0 } else { y1.saturating_sub(8) };
+        }
+
+        let (z0, z1) = if z_periodic {
+            (0, nz)
+        } else {
+            let mut za = (bmin[2] - k * pad_t).floor().max(2.0) as u32;
+            let mut zb = (bmax[2] + k * pad_t).ceil().min((nz - 2) as f32) as u32;
+            if zb < za + 4 {
+                zb = (za + 4).min(nz);
+                za = zb.saturating_sub(4);
+            }
+            (za, zb)
+        };
+
+        let nx_f = (x1 - x0) * 2;
+        let ny_f = (y1 - y0) * 2;
+        let nz_f = (z1 - z0) * 2;
+        chosen = ([x0, y0, z0], [nx_f, ny_f, nz_f]);
+        if (nx_f as usize) * (ny_f as usize) * (nz_f as usize) <= max_cells {
+            found = true;
+            break;
+        }
+    }
+
+    if !found {
+        let ([mut x0, mut y0, mut z0], [mut nx_f, mut ny_f, mut nz_f]) = chosen;
+        while (nx_f as usize) * (ny_f as usize) * (nz_f as usize) > max_cells {
+            if nx_f > 24 {
+                nx_f = (nx_f * 3 / 4).max(16) & !1;
+                x0 = (x0 + (chosen.1[0] - nx_f) / 4).min(nx - nx_f / 2);
+            } else if ny_f > 24 {
+                ny_f = (ny_f * 3 / 4).max(16) & !1;
+                if y0 != 0 {
+                    y0 = y0.min(ny - ny_f / 2);
+                }
+            } else if !z_periodic && nz_f > 12 {
+                nz_f = (nz_f * 3 / 4).max(8) & !1;
+                z0 = z0.min(nz - nz_f / 2);
+            } else {
+                break;
+            }
+        }
+        chosen = ([x0, y0, z0], [nx_f, ny_f, nz_f]);
+    }
+    chosen
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct CoupleUniformsRaw {
