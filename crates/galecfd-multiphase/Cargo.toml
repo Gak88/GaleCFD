@@ -1,0 +1,19 @@
+[package]
+name = "galecfd-multiphase"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD Layer-2 multiphase dispersed droplets/particles, GPU Schiller-Naumann Lagrangian tracking, 7-bin Langmuir A-E / Rosin-Rammler / SLD splash, Messinger icing thermodynamics, runback water film, and anti-icing IPS sizing"
+
+[dependencies]
+bytemuck.workspace = true
+galecfd-fluids.workspace = true
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true
+galecfd-project.workspace = true
+glam.workspace = true
+log.workspace = true
+wgpu.workspace = true

@@ -11,6 +11,8 @@ pub mod core_tunnel;
 #[cfg(feature = "internal")]
 pub mod internal_panel;
 pub mod module_manager;
+#[cfg(feature = "multiphase")]
+pub mod multiphase_panel;
 #[cfg(feature = "thermal")]
 pub mod thermal_panel;
 #[cfg(feature = "transport")]

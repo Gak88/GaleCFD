@@ -359,6 +359,8 @@ pub(crate) struct RenderState {
     module_mgr: ModuleManagerState,
     #[cfg(feature = "thermal")]
     thermal_ui: crate::panels::thermal_panel::ThermalUiState,
+    #[cfg(feature = "multiphase")]
+    multiphase_ui: crate::panels::multiphase_panel::MultiphaseUiState,
 
     error_banner: Option<String>,
     status_banner: Option<String>,
@@ -425,6 +427,8 @@ struct SidebarModel<'a> {
     module_infos: &'a [ModuleRuntimeInfo],
     #[cfg(feature = "thermal")]
     thermal_ui: &'a mut crate::panels::thermal_panel::ThermalUiState,
+    #[cfg(feature = "multiphase")]
+    multiphase_ui: &'a mut crate::panels::multiphase_panel::MultiphaseUiState,
     app_mode: &'a mut AppMode,
     error_banner: &'a mut Option<String>,
     status_banner: &'a Option<String>,
@@ -1875,6 +1879,15 @@ fn draw_controls_and_viewport(
                         f64::from(*m.u_phys),
                     );
                 }
+                #[cfg(feature = "multiphase")]
+                if m.module_mgr.multiphase_enabled {
+                    crate::panels::multiphase_panel::draw_multiphase_section(
+                        ui,
+                        m.multiphase_ui,
+                        f64::from(*m.u_phys),
+                        m.fluid.pressure_pa,
+                    );
+                }
                 ui.separator();
 
                 if let Some(err) = m.error_banner {
@@ -3149,6 +3162,8 @@ impl RenderState {
             module_mgr: ModuleManagerState::default(),
             #[cfg(feature = "thermal")]
             thermal_ui: crate::panels::thermal_panel::ThermalUiState::default(),
+            #[cfg(feature = "multiphase")]
+            multiphase_ui: crate::panels::multiphase_panel::MultiphaseUiState::default(),
             error_banner: None,
             status_banner: None,
             lang,
@@ -4301,6 +4316,9 @@ impl RenderState {
                     "analytics" => {
                         self.module_mgr.analytics_enabled = enable && cfg!(feature = "analytics");
                     }
+                    "multiphase" => {
+                        self.module_mgr.multiphase_enabled = enable && cfg!(feature = "multiphase");
+                    }
                     _ => {}
                 }
                 self.refresh_declarative_overlays();
@@ -4451,6 +4469,8 @@ impl RenderState {
                 module_infos: &module_infos,
                 #[cfg(feature = "thermal")]
                 thermal_ui: &mut self.thermal_ui,
+                #[cfg(feature = "multiphase")]
+                multiphase_ui: &mut self.multiphase_ui,
                 app_mode: &mut self.app_mode,
                 error_banner: &mut self.error_banner,
                 status_banner: &self.status_banner,
@@ -5602,6 +5622,8 @@ mod tests {
             let module_mgr = ModuleManagerState::default();
             #[cfg(feature = "thermal")]
             let mut thermal_ui = crate::panels::thermal_panel::ThermalUiState::default();
+            #[cfg(feature = "multiphase")]
+            let mut multiphase_ui = crate::panels::multiphase_panel::MultiphaseUiState::default();
             let module_infos = module_mgr.inspect_modules(&gpu, grid_preset, 1_000_000_000, false);
             let full_output = ctx.run(raw_input, |ctx| {
                 let mut model = SidebarModel {
@@ -5610,6 +5632,8 @@ mod tests {
                     module_infos: &module_infos,
                     #[cfg(feature = "thermal")]
                     thermal_ui: &mut thermal_ui,
+                    #[cfg(feature = "multiphase")]
+                    multiphase_ui: &mut multiphase_ui,
                     app_mode: &mut app_mode,
                     error_banner: &mut error_banner,
                     status_banner: &status_banner,

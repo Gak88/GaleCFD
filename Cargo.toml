@@ -12,6 +12,7 @@ members = [
     "crates/galecfd-transport",
     "crates/galecfd-thermal",
     "crates/galecfd-analytics",
+    "crates/galecfd-multiphase",
     "crates/galecfd-render",
     "crates/galecfd-cli",
     "crates/galecfd-gui",
@@ -36,6 +37,7 @@ galecfd-internal = { path = "crates/galecfd-internal" }
 galecfd-transport = { path = "crates/galecfd-transport" }
 galecfd-thermal = { path = "crates/galecfd-thermal" }
 galecfd-analytics = { path = "crates/galecfd-analytics" }
+galecfd-multiphase = { path = "crates/galecfd-multiphase" }
 galecfd-render = { path = "crates/galecfd-render" }
 galecfd-cli = { path = "crates/galecfd-cli", default-features = false }
 

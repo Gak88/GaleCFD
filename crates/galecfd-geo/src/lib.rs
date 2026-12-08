@@ -1,6 +1,7 @@
 //! Mesh loading (STL/OBJ), procedural aerodynamics test geometries, flat BVH, and parallel SDF voxelization.
 
 pub mod bvh;
+pub mod ice_morph;
 pub mod io;
 pub mod mesh;
 pub mod procedural;
@@ -11,6 +12,10 @@ pub mod voxelize;
 pub mod vtk_export;
 
 pub use bvh::Bvh;
+pub use ice_morph::{
+    compute_vertex_normals, morph_mesh_by_ice_thickness, morph_wing_from_profile_ice,
+    IceMorphConfig, IceMorphResult,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use io::load_mesh_file;
 pub use io::{load_mesh_bytes, load_obj_bytes, load_stl_bytes};

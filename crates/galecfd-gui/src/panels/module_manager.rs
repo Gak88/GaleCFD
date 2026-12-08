@@ -55,6 +55,7 @@ pub struct ModuleManagerState {
     pub transport_enabled: bool,
     pub thermal_enabled: bool,
     pub analytics_enabled: bool,
+    pub multiphase_enabled: bool,
     pub last_warning: Option<String>,
 }
 
@@ -66,6 +67,7 @@ impl Default for ModuleManagerState {
             transport_enabled: cfg!(feature = "transport"),
             thermal_enabled: false,
             analytics_enabled: cfg!(feature = "analytics"),
+            multiphase_enabled: false,
             last_warning: None,
         }
     }
@@ -82,24 +84,27 @@ impl ModuleManagerState {
                 self.transport_enabled = cfg!(feature = "transport");
                 self.thermal_enabled = false;
                 self.analytics_enabled = cfg!(feature = "analytics");
+                self.multiphase_enabled = false;
             }
             TaskProfile::InternalCooling => {
                 self.internal_enabled = cfg!(feature = "internal");
                 self.transport_enabled = cfg!(feature = "transport");
                 self.thermal_enabled = cfg!(feature = "thermal");
                 self.analytics_enabled = cfg!(feature = "analytics");
+                self.multiphase_enabled = false;
             }
             TaskProfile::Lab2d => {
                 self.internal_enabled = false;
                 self.transport_enabled = false;
                 self.thermal_enabled = false;
                 self.analytics_enabled = cfg!(feature = "analytics");
+                self.multiphase_enabled = false;
             }
             TaskProfile::Custom => {}
         }
     }
 
-    /// Applies a comma-separated WebGPU/CLI module override string (e.g. `"internal,transport,thermal,analytics"` or `"none"`).
+    /// Applies a comma-separated WebGPU/CLI module override string (e.g. `"internal,transport,thermal,analytics,multiphase"` or `"none"`).
     pub fn apply_modules_csv(&mut self, csv: &str) {
         self.profile = TaskProfile::Custom;
         let t = csv.trim();
@@ -108,12 +113,14 @@ impl ModuleManagerState {
             self.transport_enabled = false;
             self.thermal_enabled = false;
             self.analytics_enabled = false;
+            self.multiphase_enabled = false;
             return;
         }
         let mut internal = false;
         let mut transport = false;
         let mut thermal = false;
         let mut analytics = false;
+        let mut multiphase = false;
         for part in t.split(',') {
             match part.trim().to_ascii_lowercase().as_str() {
                 "all" => {
@@ -121,11 +128,13 @@ impl ModuleManagerState {
                     transport = cfg!(feature = "transport");
                     thermal = cfg!(feature = "thermal");
                     analytics = cfg!(feature = "analytics");
+                    multiphase = cfg!(feature = "multiphase");
                 }
                 "internal" => internal = cfg!(feature = "internal"),
                 "transport" => transport = cfg!(feature = "transport"),
                 "thermal" => thermal = cfg!(feature = "thermal"),
                 "analytics" => analytics = cfg!(feature = "analytics"),
+                "multiphase" => multiphase = cfg!(feature = "multiphase"),
                 _ => {}
             }
         }
@@ -133,6 +142,7 @@ impl ModuleManagerState {
         self.transport_enabled = transport;
         self.thermal_enabled = thermal;
         self.analytics_enabled = analytics;
+        self.multiphase_enabled = multiphase;
     }
 
     /// Returns the list of currently active module IDs for `.galecfd.json` compatibility checks.
@@ -150,6 +160,9 @@ impl ModuleManagerState {
         }
         if cfg!(feature = "analytics") && self.analytics_enabled {
             ids.push("analytics");
+        }
+        if cfg!(feature = "multiphase") && self.multiphase_enabled {
+            ids.push("multiphase");
         }
         ids
     }
@@ -255,6 +268,26 @@ impl ModuleManagerState {
                     core_vram_bytes,
                     0,
                     0,
+                    max_binding,
+                    max_buf,
+                ),
+            },
+            ModuleRuntimeInfo {
+                id: "multiphase",
+                display_name: "Multiphase Droplets & Icing",
+                compiled: cfg!(feature = "multiphase"),
+                enabled: cfg!(feature = "multiphase") && self.multiphase_enabled,
+                estimated_vram_bytes: 65_536 * 80 + 4_096,
+                live_vram_bytes: if cfg!(feature = "multiphase") && self.multiphase_enabled {
+                    65_536 * 80 + 4_096
+                } else {
+                    0
+                },
+                preflight: preflight_check_with_limits(
+                    grid,
+                    core_vram_bytes,
+                    65_536 * 80 + 4_096,
+                    65_536 * 80,
                     max_binding,
                     max_buf,
                 ),

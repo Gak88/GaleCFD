@@ -11,11 +11,12 @@ keywords = ["cfd", "lbm", "aerodynamics", "wgpu", "simulation"]
 categories = ["science", "simulation", "visualization"]
 
 [features]
-default = ["internal", "transport", "thermal", "analytics"]
+default = ["internal", "transport", "thermal", "analytics", "multiphase"]
 internal = ["dep:galecfd-internal", "galecfd-cli/internal"]
 transport = ["dep:galecfd-transport", "galecfd-cli/transport"]
 thermal = ["dep:galecfd-thermal", "galecfd-cli/thermal"]
 analytics = ["dep:galecfd-analytics", "galecfd-cli/analytics"]
+multiphase = ["dep:galecfd-multiphase", "galecfd-cli/multiphase"]
 lite = []
 
 [package.metadata.deb]
@@ -75,6 +76,7 @@ galecfd-geo.workspace = true
 galecfd-gpu.workspace = true
 galecfd-internal = { workspace = true, optional = true }
 galecfd-lbm.workspace = true
+galecfd-multiphase = { workspace = true, optional = true }
 galecfd-project.workspace = true
 galecfd-render.workspace = true
 galecfd-thermal = { workspace = true, optional = true }

@@ -1178,6 +1178,7 @@ dependencies = [
  "galecfd-gpu",
  "galecfd-internal",
  "galecfd-lbm",
+ "galecfd-multiphase",
  "galecfd-project",
  "galecfd-render",
  "galecfd-thermal",
@@ -1246,6 +1247,7 @@ dependencies = [
  "galecfd-gpu",
  "galecfd-internal",
  "galecfd-lbm",
+ "galecfd-multiphase",
  "galecfd-project",
  "galecfd-render",
  "galecfd-thermal",
@@ -1293,6 +1295,21 @@ dependencies = [
  "pollster",
  "thiserror 2.0.21",
  "web-time",
+ "wgpu",
+]
+
+[[package]]
+name = "galecfd-multiphase"
+version = "1.1.1"
+dependencies = [
+ "bytemuck",
+ "galecfd-fluids",
+ "galecfd-geo",
+ "galecfd-gpu",
+ "galecfd-lbm",
+ "galecfd-project",
+ "glam",
+ "log",
  "wgpu",
 ]
 
