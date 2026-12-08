@@ -6,7 +6,7 @@ use crate::i18n::{
     detect_initial_lang, fmt1, fmt2, fmt3, fmt5, install_i18n_fonts, save_preferred_lang, Lang,
     TextKey,
 };
-use crate::project::{preset_to_code, ProjectFile};
+use crate::project::{preset_to_code, project_from_runtime, JsonVal, ProjectFile};
 use crate::scene_tree::{BodyRole, ObjectTransform, SceneTree, SceneZoneBounds};
 use aero_core::{
     fan_presets_in_category, find_fan_preset, AreaMode, DuctBoundaryConfig, DuctInletMode,
@@ -485,6 +485,7 @@ pub(crate) struct RenderState {
     line_rake: LineRakeSpec,
     flux_planes: Vec<FluxPlaneSpec>,
     probe_results: ProbeEvalResults,
+    unknown_modules: std::collections::BTreeMap<String, JsonVal>,
 
     error_banner: Option<String>,
     status_banner: Option<String>,
@@ -3244,6 +3245,7 @@ impl RenderState {
             line_rake: LineRakeSpec::default(),
             flux_planes: Vec::new(),
             probe_results: ProbeEvalResults::default(),
+            unknown_modules: std::collections::BTreeMap::new(),
             error_banner: None,
             status_banner: None,
             lang,
@@ -3731,6 +3733,7 @@ impl RenderState {
         self.flux_planes = proj.flux_planes;
         self.scene_opts.clip_box = proj.clip_box;
         self.camera = proj.camera;
+        self.unknown_modules = proj.unknown_modules;
         self.nested_enabled = false;
         self.error_banner = None;
         self.status_banner = Some(fmt1(
@@ -4624,7 +4627,7 @@ impl RenderState {
                 }
             }
             if save_project_clicked {
-                let proj = ProjectFile::from_runtime(
+                let proj = project_from_runtime(
                     self.backend.telemetry_solver().config(),
                     self.grid_preset,
                     self.aoa_deg,
@@ -4634,6 +4637,7 @@ impl RenderState {
                     self.flux_planes.clone(),
                     self.scene_opts.clip_box,
                     &self.camera,
+                    self.unknown_modules.clone(),
                 );
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name("project.galecfd")
@@ -4782,7 +4786,7 @@ impl RenderState {
                 crate::wasm::trigger_file_input();
             }
             if save_project_clicked {
-                let proj = ProjectFile::from_runtime(
+                let proj = project_from_runtime(
                     self.backend.telemetry_solver().config(),
                     self.grid_preset,
                     self.aoa_deg,
@@ -4792,6 +4796,7 @@ impl RenderState {
                     self.flux_planes.clone(),
                     self.scene_opts.clip_box,
                     &self.camera,
+                    self.unknown_modules.clone(),
                 );
                 crate::wasm::download_project_json("project.galecfd", &proj.to_json());
             }

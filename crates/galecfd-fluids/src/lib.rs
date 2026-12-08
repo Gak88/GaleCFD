@@ -1,11 +1,13 @@
 //! Working fluid library (`Air`, `Water`, `Water-Glycol 50/50`, `Dielectric Oil`, `Helium`,
 //! `Argon`, `Mars CO2`, `Methane`, and custom mixtures) plus dimensionless numbers (`Re`, `Ma`, `Kn`, dew point).
 
-use crate::atmosphere::{
+use galecfd_atmosphere::{
     earth_atmosphere, sutherland_air_viscosity, AtmosphereState, FlowRegime, SolarActivity,
     AIR_MOLAR_MASS_KG_KMOL, BOLTZMANN_J_K, UNIVERSAL_GAS_CONST_JKMOL_K,
 };
-use crate::lattice::AIR_DENSITY_KG_M3;
+
+/// Reference sea-level air density `[kg/m^3]` (ISA / GOST 4401-81).
+pub const AIR_DENSITY_KG_M3: f64 = 1.225;
 
 /// Built-in working fluid presets across aerodynamics, liquid cooling, cryogenics/gas, and Mars flight.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

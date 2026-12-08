@@ -949,7 +949,7 @@ fn run_scalar_3mf_project_benchmark(gpu: &GpuContext) -> Result<BenchSummary> {
             ..Default::default()
         };
     }
-    let proj = ProjectFile::from_runtime(
+    let proj = crate::project::project_from_runtime(
         solver.config(),
         GridPreset::Fast,
         4.0,
@@ -959,6 +959,7 @@ fn run_scalar_3mf_project_benchmark(gpu: &GpuContext) -> Result<BenchSummary> {
         Vec::new(),
         ClipBox::default(),
         &OrbitCamera::default(),
+        std::collections::BTreeMap::new(),
     );
     let json = proj.to_json();
     let parsed_proj = ProjectFile::from_json(&json).map_err(|e| anyhow::anyhow!("{e}"))?;

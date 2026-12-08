@@ -26,7 +26,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aero-app"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aero-core",
  "aero-geo",
@@ -38,6 +38,11 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "egui_plot",
+ "galecfd-atmosphere",
+ "galecfd-fans",
+ "galecfd-fluids",
+ "galecfd-geo",
+ "galecfd-project",
  "getrandom 0.4.3",
  "glam",
  "js-sys",
@@ -55,9 +60,13 @@ dependencies = [
 
 [[package]]
 name = "aero-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytemuck",
+ "galecfd-atmosphere",
+ "galecfd-fans",
+ "galecfd-fluids",
+ "galecfd-project",
  "glam",
  "log",
  "pollster",
@@ -68,23 +77,19 @@ dependencies = [
 
 [[package]]
 name = "aero-geo"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
- "bytemuck",
- "glam",
- "miniz_oxide 0.8.9",
- "rayon",
- "thiserror 2.0.21",
- "tobj",
+ "galecfd-geo",
 ]
 
 [[package]]
 name = "aero-render"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aero-core",
  "aero-geo",
  "bytemuck",
+ "galecfd-project",
  "gif",
  "glam",
  "png 0.17.16",
@@ -1209,6 +1214,45 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "galecfd-atmosphere"
+version = "1.1.1"
+
+[[package]]
+name = "galecfd-fans"
+version = "1.1.1"
+
+[[package]]
+name = "galecfd-fluids"
+version = "1.1.1"
+dependencies = [
+ "galecfd-atmosphere",
+]
+
+[[package]]
+name = "galecfd-geo"
+version = "1.1.1"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "miniz_oxide 0.8.9",
+ "rayon",
+ "thiserror 2.0.21",
+ "tobj",
+]
+
+[[package]]
+name = "galecfd-project"
+version = "1.1.1"
+dependencies = [
+ "bytemuck",
+ "galecfd-atmosphere",
+ "galecfd-fans",
+ "galecfd-fluids",
+ "galecfd-geo",
+ "glam",
 ]
 
 [[package]]

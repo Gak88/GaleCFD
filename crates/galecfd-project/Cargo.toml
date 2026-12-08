@@ -1,0 +1,19 @@
+[package]
+name = "galecfd-project"
+version = "1.1.1"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure-CPU SceneTree assembly manager, solver/module specification structs, and zero-panic .galecfd JSON project serializer with modular namespace and strict-modules validation"
+readme = "README.md"
+keywords = ["cfd", "project", "scene-tree", "json", "simulation"]
+categories = ["science", "simulation"]
+
+[dependencies]
+bytemuck.workspace = true
+galecfd-atmosphere.workspace = true
+galecfd-fans.workspace = true
+galecfd-fluids.workspace = true
+galecfd-geo.workspace = true
+glam.workspace = true

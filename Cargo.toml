@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/galecfd-atmosphere",
+    "crates/galecfd-fluids",
+    "crates/galecfd-fans",
+    "crates/galecfd-geo",
+    "crates/galecfd-project",
     "crates/aero-core",
     "crates/aero-geo",
     "crates/aero-render",
@@ -8,13 +13,18 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["Gak88", "GaleCFD Contributors"]
 repository = "https://github.com/Gak88/GaleCFD"
 
 [workspace.dependencies]
+galecfd-atmosphere = { path = "crates/galecfd-atmosphere" }
+galecfd-fluids = { path = "crates/galecfd-fluids" }
+galecfd-fans = { path = "crates/galecfd-fans" }
+galecfd-geo = { path = "crates/galecfd-geo" }
+galecfd-project = { path = "crates/galecfd-project" }
 aero-core = { path = "crates/aero-core" }
 aero-geo = { path = "crates/aero-geo" }
 aero-render = { path = "crates/aero-render" }

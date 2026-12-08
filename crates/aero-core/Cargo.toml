@@ -8,6 +8,10 @@ repository.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+galecfd-atmosphere.workspace = true
+galecfd-fans.workspace = true
+galecfd-fluids.workspace = true
+galecfd-project.workspace = true
 glam.workspace = true
 log.workspace = true
 thiserror.workspace = true

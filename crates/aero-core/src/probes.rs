@@ -11,20 +11,7 @@ use std::sync::mpsc;
 
 const SHADER_PROBES: &str = include_str!("../../../shaders/probes.wgsl");
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct PointProbeSpec {
-    pub name: String,
-    pub pos_norm: [f32; 3],
-}
-
-impl Default for PointProbeSpec {
-    fn default() -> Self {
-        Self {
-            name: "Probe 1".to_string(),
-            pos_norm: [0.55, 0.50, 0.50],
-        }
-    }
-}
+pub use galecfd_project::{FluxPlaneSpec, LineRakeSpec, PointProbeSpec};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PointProbeReading {
@@ -37,25 +24,6 @@ pub struct PointProbeReading {
     pub mach: f64,
     pub scalar_c: f64,
     pub in_fluid: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct LineRakeSpec {
-    pub name: String,
-    pub start_norm: [f32; 3],
-    pub end_norm: [f32; 3],
-    pub num_samples: usize,
-}
-
-impl Default for LineRakeSpec {
-    fn default() -> Self {
-        Self {
-            name: "Wake Rake".to_string(),
-            start_norm: [0.55, 0.15, 0.50],
-            end_norm: [0.55, 0.85, 0.50],
-            num_samples: 32,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -101,28 +69,6 @@ impl LineRakeReading {
             );
         }
         out
-    }
-}
-
-/// Arbitrarily oriented rectangular flux measurement plane in normalized `[0, 1]^3` coordinates.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FluxPlaneSpec {
-    pub name: String,
-    pub center_norm: [f32; 3],
-    pub normal: [f32; 3],
-    pub span_u: f32,
-    pub span_v: f32,
-}
-
-impl Default for FluxPlaneSpec {
-    fn default() -> Self {
-        Self {
-            name: "Flux Plane 1".to_string(),
-            center_norm: [0.50, 0.50, 0.50],
-            normal: [1.0, 0.0, 0.0],
-            span_u: 1.0,
-            span_v: 1.0,
-        }
     }
 }
 

@@ -6,44 +6,7 @@ use wgpu::util::DeviceExt;
 
 const SHADER_PASSIVE_SCALAR: &str = include_str!("../../../shaders/passive_scalar.wgsl");
 
-/// Spatial injection pattern for dimensionless tracer concentration `c in [0, 1]`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum ScalarSourceMode {
-    /// Inject `c = 1.0` across the entire tunnel inlet (`x <= 1`).
-    InletFace,
-    /// Inject `c = 1.0` on upper half (`y >= ny/2`) of tunnel inlet to visualize shear/jet mixing.
-    #[default]
-    InletTopHalf,
-    /// Inject `c = 1.0` near active internal fan ports / source box.
-    FanPorts,
-    /// User-defined normalized injection box `[min_norm, max_norm]` in `[0, 1]^3`.
-    BoxRegion {
-        min_norm: [f32; 3],
-        max_norm: [f32; 3],
-    },
-}
-
-/// Configuration for dimensionless tracer transport & moist-air RH% / dew-point mapping.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PassiveScalarConfig {
-    pub enabled: bool,
-    pub schmidt_number: f32,
-    pub source_mode: ScalarSourceMode,
-    pub ambient_rh_pct: f32,
-    pub source_rh_pct: f32,
-}
-
-impl Default for PassiveScalarConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            schmidt_number: 0.71,
-            source_mode: ScalarSourceMode::InletTopHalf,
-            ambient_rh_pct: 35.0,
-            source_rh_pct: 90.0,
-        }
-    }
-}
+pub use galecfd_project::{PassiveScalarConfig, ScalarSourceMode};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]

@@ -1,0 +1,13 @@
+[package]
+name = "galecfd-atmosphere"
+version = "1.1.1"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Zero-dependency Earth standard & upper atmosphere model (0-1500 km ISA/GOST 4401-81 + US76/NRLMSISE-00) and Knudsen flow-regime classifier"
+readme = "README.md"
+keywords = ["atmosphere", "isa", "aerospace", "knudsen", "cfd"]
+categories = ["science", "aerospace", "simulation"]
+
+[dependencies]

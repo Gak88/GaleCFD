@@ -1,7 +1,210 @@
 //! Built-in 5-category cooling fan & blower preset library with P–Q curves and affinity laws.
 
-use crate::lattice::AIR_DENSITY_KG_M3;
 use std::f64::consts::PI;
+
+/// Reference sea-level air density `[kg/m^3]` used for fan P–Q density affinity scaling.
+pub const AIR_DENSITY_KG_M3: f64 = 1.225;
+pub const MAX_FAN_PORTS: usize = 8;
+
+/// Flow direction axis for an internal fan or blower port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowAxis {
+    PosX,
+    NegX,
+    PosY,
+    NegY,
+    PosZ,
+    NegZ,
+}
+
+impl FlowAxis {
+    pub const ALL: &'static [Self] = &[
+        Self::PosX,
+        Self::NegX,
+        Self::PosY,
+        Self::NegY,
+        Self::PosZ,
+        Self::NegZ,
+    ];
+
+    #[must_use]
+    pub fn unit_vec(&self) -> [f32; 3] {
+        match self {
+            Self::PosX => [1.0, 0.0, 0.0],
+            Self::NegX => [-1.0, 0.0, 0.0],
+            Self::PosY => [0.0, 1.0, 0.0],
+            Self::NegY => [0.0, -1.0, 0.0],
+            Self::PosZ => [0.0, 0.0, 1.0],
+            Self::NegZ => [0.0, 0.0, -1.0],
+        }
+    }
+
+    #[must_use]
+    pub fn index(&self) -> u32 {
+        match self {
+            Self::PosX => 0,
+            Self::NegX => 1,
+            Self::PosY => 2,
+            Self::NegY => 3,
+            Self::PosZ => 4,
+            Self::NegZ => 5,
+        }
+    }
+
+    #[must_use]
+    pub fn pair_index(&self) -> u32 {
+        self.index() >> 1
+    }
+
+    #[must_use]
+    pub fn sign(&self) -> i32 {
+        if (self.index() & 1) == 0 {
+            1
+        } else {
+            -1
+        }
+    }
+
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::PosX => "+X",
+            Self::NegX => "-X",
+            Self::PosY => "+Y",
+            Self::NegY => "-Y",
+            Self::PosZ => "+Z",
+            Self::NegZ => "-Z",
+        }
+    }
+}
+
+/// Domain face boundary condition in `SimulationMode::InternalFlow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DomainWallMode {
+    NoSlip,
+    AmbientOutlet,
+}
+
+/// Role of an internal flow port (`Intake` supplies air into enclosure; `Exhaust` extracts it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FanPortRole {
+    #[default]
+    Intake,
+    Exhaust,
+}
+
+/// Single fan or radial-blower port inside or attached to an enclosure/duct.
+#[derive(Clone, Debug)]
+pub struct FanPort {
+    pub name: String,
+    pub enabled: bool,
+    pub role: FanPortRole,
+    pub fan: FanSpec,
+    /// Normalized domain position `[0.0..=1.0]^3`.
+    pub center_norm: [f32; 3],
+    pub axis: FlowAxis,
+    /// PWM speed setpoint `[20.0..=100.0]%` (affinity-scaled).
+    pub pwm_pct: f32,
+    /// Optional explicit aperture size `[span_a_lb, span_b_lb]` in lattice cells.
+    pub size_lb_override: Option<[f32; 2]>,
+    /// Apply acoustically decoupled upstream suction layer one cell behind the fan plane.
+    pub has_suction: bool,
+    /// Current dynamically settled operating discharge speed in lattice units (updated from P–Q curve).
+    pub u_fan_lb: f32,
+    /// Current operating discharge lattice density setpoint for matched characteristic impedance.
+    pub rho_op_lb: f32,
+}
+
+impl FanPort {
+    #[must_use]
+    pub fn new(fan: FanSpec, center_norm: [f32; 3], axis: FlowAxis, pwm_pct: f32) -> Self {
+        let pwm = if pwm_pct.is_finite() {
+            pwm_pct.clamp(20.0, 100.0)
+        } else {
+            100.0
+        };
+        let u_lb = fan.recommended_u_lb(pwm);
+        Self {
+            name: fan.name.clone(),
+            enabled: true,
+            role: FanPortRole::Intake,
+            fan,
+            center_norm,
+            axis,
+            pwm_pct: pwm,
+            size_lb_override: None,
+            has_suction: true,
+            u_fan_lb: u_lb,
+            rho_op_lb: 1.0,
+        }
+    }
+
+    #[must_use]
+    pub fn default_blower_5015() -> Self {
+        let fan = find_fan_preset("5015").unwrap_or_else(|| {
+            FanSpec::custom(
+                "5015",
+                FanShape::RadialBlower {
+                    width_mm: 20.0,
+                    height_mm: 15.0,
+                },
+                5.8,
+                260.0,
+                0.0,
+            )
+        });
+        Self::new(fan, [0.12, 0.5, 0.5], FlowAxis::PosX, 100.0)
+    }
+}
+
+/// Configuration for `SimulationMode::InternalFlow`.
+#[derive(Clone, Debug)]
+pub struct InternalFlowConfig {
+    /// Face modes ordered `[-X, +X, -Y, +Y, -Z, +Z]`.
+    pub face_modes: [DomainWallMode; 6],
+    pub ports: Vec<FanPort>,
+    pub dx_phys_override: Option<f64>,
+    pub pq_relaxation: f32,
+}
+
+impl Default for InternalFlowConfig {
+    fn default() -> Self {
+        Self {
+            face_modes: [
+                DomainWallMode::NoSlip,
+                DomainWallMode::AmbientOutlet,
+                DomainWallMode::NoSlip,
+                DomainWallMode::NoSlip,
+                DomainWallMode::NoSlip,
+                DomainWallMode::NoSlip,
+            ],
+            ports: Vec::new(),
+            dx_phys_override: None,
+            pq_relaxation: 0.45,
+        }
+    }
+}
+
+/// Real-time volumetric, static-pressure, and jet telemetry for `InternalFlow`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InternalFlowTelemetry {
+    pub step: u64,
+    pub flow_cfm: f64,
+    pub flow_m3h: f64,
+    pub flow_lpm: f64,
+    pub mass_flow_kg_s: f64,
+    pub flow_pct_qmax: f64,
+    pub delta_p_pa: f64,
+    pub delta_p_mmh2o: f64,
+    pub mean_exit_vel_ms: f64,
+    pub peak_exit_vel_ms: f64,
+    pub channel_re: f64,
+    pub operating_u_lb: f64,
+    pub fan_rho_mean: f64,
+    pub ambient_rho_mean: f64,
+    pub fan_q_max_cfm: f64,
+    pub fan_p_max_pa: f64,
+}
 
 pub const PA_PER_MMH2O: f64 = 9.806_65;
 pub const M3S_PER_CFM: f64 = 0.000_471_947_443_2;

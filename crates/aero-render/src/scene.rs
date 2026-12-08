@@ -13,59 +13,7 @@ pub struct RenderTarget<'a> {
     pub viewport: Option<[f32; 4]>,
 }
 
-/// Interactive axis-aligned 3D clipping box in normalized domain coordinates `[0, 1]^3`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ClipBox {
-    pub enabled: bool,
-    pub min_frac: [f32; 3],
-    pub max_frac: [f32; 3],
-}
-
-impl Default for ClipBox {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            min_frac: [0.0, 0.0, 0.0],
-            max_frac: [1.0, 1.0, 1.0],
-        }
-    }
-}
-
-impl ClipBox {
-    /// Returns `(clip_min_lat_with_enable_w, clip_max_lat)` in `[0..nx-1, 0..ny-1, 0..nz-1]`.
-    #[must_use]
-    pub fn lattice_bounds(&self, nx: u32, ny: u32, nz: u32) -> ([f32; 4], [f32; 4]) {
-        if !self.enabled {
-            return ([0.0, 0.0, 0.0, 0.0], [nx as f32, ny as f32, nz as f32, 0.0]);
-        }
-        let dims = [
-            (nx.saturating_sub(1)) as f32,
-            (ny.saturating_sub(1)) as f32,
-            (nz.saturating_sub(1)) as f32,
-        ];
-        let mut bmin = [0.0_f32; 4];
-        let mut bmax = [0.0_f32; 4];
-        for a in 0..3 {
-            let lo = self.min_frac[a].clamp(0.0, 1.0);
-            let hi = self.max_frac[a].clamp(lo, 1.0);
-            bmin[a] = lo * dims[a];
-            bmax[a] = hi * dims[a];
-        }
-        bmin[3] = 1.0;
-        (bmin, bmax)
-    }
-
-    #[must_use]
-    pub fn world_bounds(&self, nx: u32, ny: u32, nz: u32) -> (glam::Vec3, glam::Vec3) {
-        let (bmin, bmax) = self.lattice_bounds(nx, ny, nz);
-        let inv_ny = 1.0 / (ny.max(1) as f32);
-        let half = glam::Vec3::new(0.5 * nx as f32, 0.5 * ny as f32, 0.5 * nz as f32);
-        (
-            (glam::Vec3::new(bmin[0], bmin[1], bmin[2]) - half) * inv_ny,
-            (glam::Vec3::new(bmax[0], bmax[1], bmax[2]) - half) * inv_ny,
-        )
-    }
-}
+pub use galecfd_project::ClipBox;
 
 #[derive(Clone, Debug)]
 pub struct SceneOptions {
