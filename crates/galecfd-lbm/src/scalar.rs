@@ -2,6 +2,7 @@
 
 use crate::gpu::{GpuContext, GpuError};
 use bytemuck::{Pod, Zeroable};
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 const SHADER_PASSIVE_SCALAR: &str = include_str!("../../../shaders/passive_scalar.wgsl");
@@ -25,8 +26,8 @@ struct ScalarUniforms {
     fan_box_max: [[f32; 4]; 8],
 }
 
-pub(crate) struct PassiveScalarState {
-    buffers: [wgpu::Buffer; 2],
+pub struct PassiveScalarState {
+    buffers: [Arc<wgpu::Buffer>; 2],
     uniform_buffer: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     bind_groups: [wgpu::BindGroup; 2],
@@ -36,7 +37,7 @@ pub(crate) struct PassiveScalarState {
 
 impl PassiveScalarState {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
+    pub fn new(
         gpu: &GpuContext,
         nx: u32,
         ny: u32,
@@ -52,24 +53,26 @@ impl PassiveScalarState {
         gpu.ensure_storage_binding_fits(bytes)?;
 
         let init = vec![0.0_f32; n];
-        let b0 = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("passive-scalar-a"),
-                contents: bytemuck::cast_slice(&init),
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
-            });
-        let b1 = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("passive-scalar-b"),
-                contents: bytemuck::cast_slice(&init),
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
-            });
+        let b0 = Arc::new(
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("passive-scalar-a"),
+                    contents: bytemuck::cast_slice(&init),
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_SRC
+                        | wgpu::BufferUsages::COPY_DST,
+                }),
+        );
+        let b1 = Arc::new(
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("passive-scalar-b"),
+                    contents: bytemuck::cast_slice(&init),
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_SRC
+                        | wgpu::BufferUsages::COPY_DST,
+                }),
+        );
 
         let uni = Self::build_uniforms(nx, ny, nz, cfg, fan_boxes_lb, nu_lb);
         let uniform_buffer = gpu
@@ -276,7 +279,7 @@ impl PassiveScalarState {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn update_uniforms(
+    pub fn update_uniforms(
         &self,
         queue: &wgpu::Queue,
         nx: u32,
@@ -290,7 +293,7 @@ impl PassiveScalarState {
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uni));
     }
 
-    pub(crate) fn reset(&mut self, queue: &wgpu::Queue, n: usize) {
+    pub fn reset(&mut self, queue: &wgpu::Queue, n: usize) {
         let zeros = vec![0.0_f32; n];
         let raw = bytemuck::cast_slice(&zeros);
         queue.write_buffer(&self.buffers[0], 0, raw);
@@ -298,7 +301,7 @@ impl PassiveScalarState {
         self.active_slot = 0;
     }
 
-    pub(crate) fn step_in_encoder(
+    pub fn step_in_encoder(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         nx: u32,
@@ -316,12 +319,20 @@ impl PassiveScalarState {
     }
 
     #[inline]
-    pub(crate) fn active_buffer(&self) -> &wgpu::Buffer {
-        &self.buffers[self.active_slot]
+    #[must_use]
+    pub fn active_buffer(&self) -> &wgpu::Buffer {
+        self.buffers[self.active_slot].as_ref()
     }
 
     #[inline]
-    pub(crate) fn vram_bytes(&self) -> u64 {
+    #[must_use]
+    pub fn active_buffer_arc(&self) -> Arc<wgpu::Buffer> {
+        Arc::clone(&self.buffers[self.active_slot])
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn vram_bytes(&self) -> u64 {
         self.vram_bytes
     }
 }

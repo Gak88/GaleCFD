@@ -1,7 +1,7 @@
 //! Fullscreen GPU renderer for the 2D D2Q9 vorticity / velocity field.
 
-use aero_core::Lbm2dSolver;
 use bytemuck::{Pod, Zeroable};
+use galecfd_lbm::Lbm2dSolver;
 use wgpu::util::DeviceExt;
 
 const SHADER_VIS2D: &str = include_str!("../../../shaders/vis2d.wgsl");

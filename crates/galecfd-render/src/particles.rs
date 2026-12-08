@@ -1,8 +1,10 @@
 //! 200,000+ GPU RK2 tracer particles / streamline ribbons (`shaders/particles.wgsl`).
 
-use aero_core::{FanShape, Lbm3dSolver, SimulationMode};
-use aero_geo::Mesh;
 use bytemuck::{Pod, Zeroable};
+use galecfd_fans::FanShape;
+use galecfd_geo::Mesh;
+use galecfd_lbm::Lbm3dSolver;
+use galecfd_project::SimulationMode;
 use glam::Mat4;
 use wgpu::util::DeviceExt;
 

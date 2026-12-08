@@ -7,14 +7,4 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-aero-core.workspace = true
-aero-geo.workspace = true
-bytemuck.workspace = true
-galecfd-project.workspace = true
-glam.workspace = true
-png.workspace = true
-thiserror.workspace = true
-wgpu.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-gif.workspace = true
+galecfd-render.workspace = true

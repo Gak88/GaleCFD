@@ -4701,6 +4701,7 @@ impl RenderState {
                             &path,
                             &self.all_internal_telemetry,
                         )
+                        .map_err(anyhow::Error::from)
                     } else {
                         write_telemetry_csv(&path, &self.all_telemetry)
                     };

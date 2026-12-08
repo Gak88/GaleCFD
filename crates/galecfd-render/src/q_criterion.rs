@@ -1,7 +1,7 @@
 //! 3D Q-criterion vortex core extraction & volumetric depth-clipped raymarcher (`shaders/q_criterion.wgsl`).
 
-use aero_core::Lbm3dSolver;
 use bytemuck::{Pod, Zeroable};
+use galecfd_lbm::Lbm3dSolver;
 use glam::{Mat4, Vec3};
 
 use crate::OrbitCamera;

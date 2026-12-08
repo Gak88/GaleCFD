@@ -1,0 +1,18 @@
+[package]
+name = "galecfd-transport"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD Layer-2 transport & diagnostics module: TVD passive scalar / RH% humidity, GPU PointProbe, LineRake, and FluxPlane mass-conservation integrators"
+keywords = ["cfd", "scalar", "humidity", "probes", "wgpu"]
+categories = ["science", "simulation"]
+
+[dependencies]
+galecfd-fans.workspace = true
+galecfd-fluids.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true
+galecfd-project.workspace = true
+wgpu.workspace = true

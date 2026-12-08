@@ -4,8 +4,8 @@ struct SliceUniforms {
     ny: u32,
     nz: u32,
     axis: u32,       // 0 = X plane, 1 = Y plane, 2 = Z plane
-    scalar_mode: u32, // 0 = |u|, 1 = Cp, 2 = |omega|, 3 = PassiveScalar
-    colormap: u32,    // 0 = Turbo, 1 = Viridis, 2 = Coolwarm
+    scalar_mode: u32, // 0 = |u|, 1 = Cp, 2 = |omega|, 3 = PassiveScalar, 4 = DeclarativeField
+    colormap: u32,    // 0 = Turbo, 1 = Viridis, 2 = Coolwarm, 3 = Inferno
     has_scalar: u32,
     _pad1: u32,
     slice_frac: f32,
@@ -14,6 +14,7 @@ struct SliceUniforms {
     _pad2: f32,
     clip_min_lat: vec4<f32>,
     clip_max_lat: vec4<f32>,
+    field_range: vec4<f32>, // (min_val, max_val, 0, 0) for scalar_mode == 4
 };
 
 @group(0) @binding(0) var<uniform> s: SliceUniforms;
@@ -151,13 +152,32 @@ fn colormap_coolwarm(t_in: f32) -> vec3<f32> {
     return mix(mid, hi, (t - 0.5) * 2.0);
 }
 
+fn colormap_inferno(t_in: f32) -> vec3<f32> {
+    let t = clamp(t_in, 0.0, 1.0);
+    let c0 = vec3<f32>(0.001, 0.000, 0.014);
+    let c1 = vec3<f32>(0.258, 0.039, 0.406);
+    let c2 = vec3<f32>(0.578, 0.148, 0.404);
+    let c3 = vec3<f32>(0.865, 0.317, 0.226);
+    let c4 = vec3<f32>(0.988, 0.998, 0.645);
+    if t < 0.25 {
+        return mix(c0, c1, t * 4.0);
+    } else if t < 0.5 {
+        return mix(c1, c2, (t - 0.25) * 4.0);
+    } else if t < 0.75 {
+        return mix(c2, c3, (t - 0.5) * 4.0);
+    }
+    return mix(c3, c4, (t - 0.75) * 4.0);
+}
+
 fn eval_colormap(t: f32) -> vec3<f32> {
     if s.colormap == 0u {
         return colormap_turbo(t);
     } else if s.colormap == 1u {
         return colormap_viridis(t);
+    } else if s.colormap == 2u {
+        return colormap_coolwarm(t);
     }
-    return colormap_coolwarm(t);
+    return colormap_inferno(t);
 }
 
 fn sample_scalar(p: vec3<f32>) -> f32 {
@@ -211,6 +231,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let rgb = colormap_smoke(c);
         let a = s.opacity * clamp(0.18 + 0.82 * c, 0.0, 1.0);
         return vec4<f32>(rgb, a);
+    }
+
+    if s.scalar_mode == 4u {
+        let raw = sample_scalar(in.lat_pos);
+        let span = max(s.field_range.y - s.field_range.x, 1e-6);
+        let t_field = clamp((raw - s.field_range.x) / span, 0.0, 1.0);
+        let rgb = eval_colormap(t_field);
+        return vec4<f32>(rgb, s.opacity);
     }
 
     let m = sample_macro(in.lat_pos);

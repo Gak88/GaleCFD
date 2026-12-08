@@ -1,8 +1,8 @@
 //! Offscreen GPU render target and PNG screenshot export.
 
 #[cfg(not(target_arch = "wasm32"))]
-use aero_core::GpuContext;
-use aero_core::GpuError;
+use galecfd_gpu::GpuContext;
+use galecfd_gpu::GpuError;
 use std::path::Path;
 use thiserror::Error;
 

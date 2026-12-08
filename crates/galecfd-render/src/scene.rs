@@ -1,11 +1,13 @@
 //! Unified 3D scene compositor (tunnel wireframe + 3D surface Cp mesh + cutting planes + GPU streamlines).
 
 use crate::{
-    MeshDrawConfig, MeshRenderer, MeshSurfaceMode, OrbitCamera, ParticleRenderer, ParticleSettings,
-    QCriterionRenderer, QCriterionSettings, SliceRenderer, SliceSettings, WireframeRenderer,
+    MeshDrawConfig, MeshRenderer, MeshSurfaceMode, OrbitCamera, OverlayRenderer, ParticleRenderer,
+    ParticleSettings, QCriterionRenderer, QCriterionSettings, SliceRenderer, SliceSettings,
+    WireframeRenderer,
 };
-use aero_core::Lbm3dSolver;
-use aero_geo::Mesh;
+use galecfd_geo::Mesh;
+use galecfd_gpu::OverlayPrimitive;
+use galecfd_lbm::Lbm3dSolver;
 
 #[derive(Clone, Copy)]
 pub struct RenderTarget<'a> {
@@ -46,6 +48,7 @@ impl Default for SceneOptions {
 
 pub struct SceneRenderer {
     pub wireframe: WireframeRenderer,
+    pub overlays: OverlayRenderer,
     pub mesh: MeshRenderer,
     pub slices: SliceRenderer,
     pub particles: ParticleRenderer,
@@ -68,6 +71,7 @@ impl SceneRenderer {
         let (depth_texture, depth_view) = Self::create_depth(device, width.max(1), height.max(1));
         Self {
             wireframe: WireframeRenderer::new(device, target_format),
+            overlays: OverlayRenderer::new(device, target_format),
             mesh: MeshRenderer::new(device, target_format),
             slices: SliceRenderer::new(device, target_format),
             particles: ParticleRenderer::new(device, target_format, particle_count),
@@ -135,6 +139,16 @@ impl SceneRenderer {
 
     pub fn rebind_scalar(&mut self, device: &wgpu::Device, solver: &Lbm3dSolver) {
         self.slices.bind_solver(device, solver);
+    }
+
+    /// Uploads declarative overlays collected from all active [`galecfd_gpu::PhysicsModule`]s.
+    pub fn set_overlays(
+        &mut self,
+        device: &wgpu::Device,
+        primitives: &[OverlayPrimitive],
+        dims: [u32; 3],
+    ) {
+        self.overlays.upload_overlays(device, primitives, dims);
     }
 
     pub fn advect_particles(
@@ -244,6 +258,7 @@ impl SceneRenderer {
             if options.show_wireframe {
                 self.wireframe.render(queue, &mut rpass, view_proj);
             }
+            self.overlays.render(queue, &mut rpass, view_proj);
             self.slices.render(
                 queue,
                 &mut rpass,

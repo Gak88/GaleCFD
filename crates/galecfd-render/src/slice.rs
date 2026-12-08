@@ -1,7 +1,8 @@
 //! Interactive 3D X/Y/Z cutting plane renderer (`shaders/slice_vis.wgsl`).
 
-use aero_core::Lbm3dSolver;
 use bytemuck::{Pod, Zeroable};
+use galecfd_gpu::{SimulationWorld, VisualFieldDesc};
+use galecfd_lbm::Lbm3dSolver;
 use glam::Mat4;
 use wgpu::util::DeviceExt;
 
@@ -13,6 +14,7 @@ pub enum SliceScalarMode {
     PressureCp = 1,
     Vorticity = 2,
     PassiveScalar = 3,
+    DeclarativeField = 4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +22,7 @@ pub enum Colormap {
     Turbo = 0,
     Viridis = 1,
     Coolwarm = 2,
+    Inferno = 3,
 }
 
 #[derive(Clone, Debug)]
@@ -33,6 +36,8 @@ pub struct SliceSettings {
     pub scalar_mode: SliceScalarMode,
     pub colormap: Colormap,
     pub opacity: f32,
+    /// Value range `[min, max]` for `SliceScalarMode::DeclarativeField`.
+    pub declarative_range: [f32; 2],
 }
 
 impl Default for SliceSettings {
@@ -47,6 +52,7 @@ impl Default for SliceSettings {
             scalar_mode: SliceScalarMode::Velocity,
             colormap: Colormap::Turbo,
             opacity: 0.92,
+            declarative_range: [0.0, 1.0],
         }
     }
 }
@@ -69,6 +75,7 @@ struct SliceUniforms {
     _pad2: f32,
     clip_min_lat: [f32; 4],
     clip_max_lat: [f32; 4],
+    field_range: [f32; 4],
 }
 
 pub struct SliceRenderer {
@@ -218,6 +225,46 @@ impl SliceRenderer {
         }
     }
 
+    /// Declaratively binds any scalar `f32` field registered in [`SimulationWorld`] by a
+    /// [`galecfd_gpu::PhysicsModule`] (e.g. `Temperature`, `SolidTemp`, `IceThickness`, `Scalar`, `AgeOfAir`).
+    /// Returns `true` if the buffer existed in `world` and was bound.
+    pub fn bind_world_field(
+        &mut self,
+        device: &wgpu::Device,
+        solver: &Lbm3dSolver,
+        world: &SimulationWorld,
+        desc: &VisualFieldDesc,
+    ) -> bool {
+        let Some(entry) = world.get(&desc.field_key) else {
+            return false;
+        };
+        for axis in 0..3 {
+            self.bind_groups[axis] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(&format!("slice-bg-world-{axis}")),
+                layout: &self.bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniform_buffers[axis].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: solver.macro_buffer().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: solver.sdf_buffer().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: entry.buffer.as_entire_binding(),
+                    },
+                ],
+            }));
+        }
+        true
+    }
+
     pub fn render<'a>(
         &'a self,
         queue: &wgpu::Queue,
@@ -229,7 +276,10 @@ impl SliceRenderer {
     ) {
         let cfg = solver.config();
         let (clip_min_lat, clip_max_lat) = clip_box.lattice_bounds(cfg.nx, cfg.ny, cfg.nz);
-        let has_scalar = u32::from(solver.passive_scalar_enabled());
+        let has_scalar = u32::from(
+            solver.passive_scalar_enabled()
+                || settings.scalar_mode == SliceScalarMode::DeclarativeField,
+        );
         let axes = [
             (0u32, settings.x_enabled, settings.x_frac),
             (1u32, settings.y_enabled, settings.y_frac),
@@ -260,6 +310,12 @@ impl SliceRenderer {
                 _pad2: 0.0,
                 clip_min_lat,
                 clip_max_lat,
+                field_range: [
+                    settings.declarative_range[0],
+                    settings.declarative_range[1],
+                    0.0,
+                    0.0,
+                ],
             };
             queue.write_buffer(
                 &self.uniform_buffers[axis as usize],

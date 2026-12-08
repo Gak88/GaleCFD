@@ -1,0 +1,23 @@
+[package]
+name = "galecfd-render"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD Layer-2 GPU visualization engine with declarative field & overlay bridges"
+
+[dependencies]
+bytemuck.workspace = true
+galecfd-fans.workspace = true
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true
+galecfd-project.workspace = true
+glam.workspace = true
+png.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+gif.workspace = true

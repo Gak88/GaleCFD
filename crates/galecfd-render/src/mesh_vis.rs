@@ -1,8 +1,8 @@
 //! 3D shaded & surface-Cp STL/OBJ mesh renderer (`shaders/mesh_cp.wgsl`).
 
-use aero_core::Lbm3dSolver;
-use aero_geo::Mesh;
 use bytemuck::{Pod, Zeroable};
+use galecfd_geo::Mesh;
+use galecfd_lbm::Lbm3dSolver;
 use wgpu::util::DeviceExt;
 
 const SHADER_MESH_CP: &str = include_str!("../../../shaders/mesh_cp.wgsl");

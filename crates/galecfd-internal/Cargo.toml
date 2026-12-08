@@ -1,0 +1,20 @@
+[package]
+name = "galecfd-internal"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD Layer-2 internal flow module: multi-fan P-Q arrays (Intake/Exhaust), semi-implicit anisotropic Darcy-Forchheimer porous zones, and duct MassFlow/Pressure boundary conditions"
+keywords = ["cfd", "fans", "porous", "darcy-forchheimer", "cooling"]
+categories = ["science", "simulation"]
+
+[dependencies]
+galecfd-atmosphere.workspace = true
+galecfd-fans.workspace = true
+galecfd-fluids.workspace = true
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true
+galecfd-project.workspace = true
+wgpu.workspace = true
