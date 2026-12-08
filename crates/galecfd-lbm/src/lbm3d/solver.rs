@@ -19,6 +19,28 @@ const SHADER_BOUNDARY_AA_F32: &str = include_str!("../../../../shaders/boundary_
 const SHADER_AA_F16: &str = include_str!("../../../../shaders/lbm_d3q19_aa_f16.wgsl");
 const SHADER_BOUNDARY_AA_F16: &str = include_str!("../../../../shaders/boundary_aa_f16.wgsl");
 const SHADER_FORCE_REDUCE: &str = include_str!("../../../../shaders/force_reduce.wgsl");
+const SHADER_FORCE_INJECT_F32: &str = include_str!("../../../../shaders/force_inject.wgsl");
+const SHADER_FORCE_INJECT_F16: &str = include_str!("../../../../shaders/force_inject_f16.wgsl");
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct ForceInjectUniformsRaw {
+    nx: u32,
+    ny: u32,
+    nz: u32,
+    n_cells: u32,
+    parity: u32,
+    phase: u32,
+    flags: u32,
+    _pad0: u32,
+}
+
+pub(super) struct ForceInjectState {
+    pipeline: wgpu::ComputePipeline,
+    _uniform_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    _force_buffer: Arc<wgpu::Buffer>,
+}
 
 pub(super) struct AaGpuState {
     pub(super) is_f16: bool,
@@ -91,6 +113,7 @@ pub struct Lbm3dSolver {
     pub(super) reduce_bgl: wgpu::BindGroupLayout,
     pub(super) reduce_bind_group: wgpu::BindGroup,
     pub(super) backend: SolverBackend,
+    pub(super) force_inject: Option<ForceInjectState>,
 
     pub(super) pending_force_rx: Option<PendingForceRx>,
 }
@@ -844,6 +867,7 @@ impl Lbm3dSolver {
                 reduce_bgl,
                 reduce_bind_group,
                 backend: SolverBackend::Aa(Box::new(aa)),
+                force_inject: None,
                 pending_force_rx: None,
             };
             solver.write_aa_uniform_slots(1, false);
@@ -939,6 +963,7 @@ impl Lbm3dSolver {
                 reduce_bgl,
                 reduce_bind_group,
                 backend: SolverBackend::PackedF16(Box::new(packed_backend)),
+                force_inject: None,
                 pending_force_rx: None,
             })
         }
@@ -2146,6 +2171,13 @@ impl Lbm3dSolver {
                     cpass.dispatch_workgroups(dispatch_bnd.0, dispatch_bnd.1, 1);
                 }
 
+                if let Some(fi) = &self.force_inject {
+                    let fi_off = (parity * 2) * 256;
+                    cpass.set_pipeline(&fi.pipeline);
+                    cpass.set_bind_group(0, &fi.bind_group, &[fi_off]);
+                    cpass.dispatch_workgroups(dispatch_macro.0, dispatch_macro.1, 1);
+                }
+
                 if parity == 0 {
                     cpass.set_pipeline(&aa.even_pipeline);
                 } else {
@@ -2153,6 +2185,13 @@ impl Lbm3dSolver {
                 }
                 cpass.set_bind_group(0, &aa.step_bgs[vel_slot], &[dyn_off]);
                 cpass.dispatch_workgroups(dispatch_tiles.0, dispatch_tiles.1, 1);
+
+                if let Some(fi) = &self.force_inject {
+                    let fi_off = (parity * 2 + 1) * 256;
+                    cpass.set_pipeline(&fi.pipeline);
+                    cpass.set_bind_group(0, &fi.bind_group, &[fi_off]);
+                    cpass.dispatch_workgroups(dispatch_macro.0, dispatch_macro.1, 1);
+                }
 
                 if reduce_forces && is_last {
                     cpass.set_pipeline(&aa.macro_stats_pipeline);
@@ -2175,6 +2214,272 @@ impl Lbm3dSolver {
                 }
             }
         }
+    }
+
+    /// Encodes exactly one AA D3Q19 step (boundary + optional pre-force + collide/stream + optional post-force)
+    /// into `encoder` using the pre-uploaded coupled uniform slots `60`/`61` (see [`Self::prepare_coupled_uniforms`]).
+    pub fn encode_coupled_step(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let SolverBackend::Aa(aa) = &self.backend else {
+            return;
+        };
+        let dispatch_tiles = dispatch_2d_for_wgs(aa.num_active_tiles);
+        let dispatch_bnd = dispatch_2d_for_wgs(aa.num_boundary_wgs);
+        let n_cells = (self.config.nx * self.config.ny * self.config.nz).max(1);
+        let dispatch_macro = dispatch_2d_for_wgs(n_cells.div_ceil(64));
+
+        let parity = (self.step_count & 1) as u32;
+        let dyn_off = (60 + parity) * 256;
+        let vel_slot = parity as usize;
+
+        {
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("d3q19-aa-coupled-step"),
+                timestamp_writes: None,
+            });
+            if aa.num_boundary_links > 0 {
+                cpass.set_pipeline(&aa.boundary_pre_pipeline);
+                cpass.set_bind_group(0, &aa.boundary_bgs[vel_slot], &[dyn_off]);
+                cpass.dispatch_workgroups(dispatch_bnd.0, dispatch_bnd.1, 1);
+
+                cpass.set_pipeline(&aa.boundary_apply_pipeline);
+                cpass.set_bind_group(0, &aa.boundary_bgs[vel_slot], &[dyn_off]);
+                cpass.dispatch_workgroups(dispatch_bnd.0, dispatch_bnd.1, 1);
+            }
+            if let Some(fi) = &self.force_inject {
+                let fi_off = (parity * 2) * 256;
+                cpass.set_pipeline(&fi.pipeline);
+                cpass.set_bind_group(0, &fi.bind_group, &[fi_off]);
+                cpass.dispatch_workgroups(dispatch_macro.0, dispatch_macro.1, 1);
+            }
+            if parity == 0 {
+                cpass.set_pipeline(&aa.even_pipeline);
+            } else {
+                cpass.set_pipeline(&aa.odd_pipeline);
+            }
+            cpass.set_bind_group(0, &aa.step_bgs[vel_slot], &[dyn_off]);
+            cpass.dispatch_workgroups(dispatch_tiles.0, dispatch_tiles.1, 1);
+
+            if let Some(fi) = &self.force_inject {
+                let fi_off = (parity * 2 + 1) * 256;
+                cpass.set_pipeline(&fi.pipeline);
+                cpass.set_bind_group(0, &fi.bind_group, &[fi_off]);
+                cpass.dispatch_workgroups(dispatch_macro.0, dispatch_macro.1, 1);
+            }
+        }
+        self.step_count += 1;
+    }
+
+    /// Reference to the solver's shared [`GpuContext`].
+    #[must_use]
+    pub fn gpu(&self) -> &GpuContext {
+        &self.gpu
+    }
+
+    /// Returns `true` if a volumetric `FieldKey::Force` buffer is attached for Strang-split injection.
+    #[must_use]
+    pub fn has_force_field(&self) -> bool {
+        self.force_inject.is_some()
+    }
+
+    /// Attaches (or detaches when `None`) a shared `vec4<f32>` volumetric force/source buffer
+    /// `(fx_lb, fy_lb, fz_lb, q_mass_lb)` (`FieldKey::Force`) to the AA D3Q19 solver using exact
+    /// 2nd-order Dellar/Guo Strang splitting (zero VRAM and zero dispatch cost when detached).
+    pub fn attach_force_field(&mut self, force_buf: Option<Arc<wgpu::Buffer>>) {
+        let Some(buf) = force_buf else {
+            self.force_inject = None;
+            return;
+        };
+        let SolverBackend::Aa(aa) = &self.backend else {
+            log::warn!("attach_force_field is not supported on PackedF16 backend; ignoring");
+            self.force_inject = None;
+            return;
+        };
+        let wgsl = if aa.is_f16 {
+            SHADER_FORCE_INJECT_F16
+        } else {
+            SHADER_FORCE_INJECT_F32
+        };
+        let shader = self
+            .gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("force_inject.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+            });
+        let bgl = self
+            .gpu
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("force-inject-bgl"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: true,
+                            min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
+                                ForceInjectUniformsRaw,
+                            >(
+                            )
+                                as u64),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: false },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: false },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: false },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 5,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+        let pl_layout = self
+            .gpu
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("force-inject-layout"),
+                bind_group_layouts: &[&bgl],
+                push_constant_ranges: &[],
+            });
+        let pipeline = self
+            .gpu
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("force-inject-pipeline"),
+                layout: Some(&pl_layout),
+                module: &shader,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        // 4 static slots of 256 bytes: (parity=0,phase=0), (0,1), (1,0), (1,1)
+        let mut raw = vec![0_u8; 4 * 256];
+        let mut flags = 0_u32;
+        if self.config.z_periodic {
+            flags |= 1;
+        }
+        if self.config.x_periodic {
+            flags |= 2;
+        }
+        if self.config.y_periodic {
+            flags |= 4;
+        }
+        let n_cells = self.config.nx * self.config.ny * self.config.nz;
+        for parity in 0..2_u32 {
+            for phase in 0..2_u32 {
+                let slot = (parity * 2 + phase) as usize;
+                let u = ForceInjectUniformsRaw {
+                    nx: self.config.nx,
+                    ny: self.config.ny,
+                    nz: self.config.nz,
+                    n_cells,
+                    parity,
+                    phase,
+                    flags,
+                    _pad0: 0,
+                };
+                let bytes = bytemuck::bytes_of(&u);
+                raw[slot * 256..slot * 256 + bytes.len()].copy_from_slice(bytes);
+            }
+        }
+        let uniform_buffer =
+            self.gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("force-inject-uniforms"),
+                    contents: &raw,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                });
+        let u_size =
+            std::num::NonZeroU64::new(std::mem::size_of::<ForceInjectUniformsRaw>() as u64);
+        let bind_group = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("force-inject-bg"),
+                layout: &bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &uniform_buffer,
+                            offset: 0,
+                            size: u_size,
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: aa.f_buf_a.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: aa.f_buf_b.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: self.sdf_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: self.macro_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: buf.as_entire_binding(),
+                    },
+                ],
+            });
+        self.force_inject = Some(ForceInjectState {
+            pipeline,
+            _uniform_buffer: uniform_buffer,
+            bind_group,
+            _force_buffer: buf,
+        });
     }
 
     /// Shared `Arc<wgpu::Buffer>` handle for `FieldKey::Macro` (zero-copy `SimulationWorld` registration).

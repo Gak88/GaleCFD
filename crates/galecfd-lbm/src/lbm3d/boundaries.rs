@@ -332,7 +332,7 @@ impl Lbm3dSolver {
         } else {
             per_step_count as usize
         };
-        let always_macro = self.config.passive_scalar.enabled;
+        let always_macro = self.config.passive_scalar.enabled || self.force_inject.is_some();
         let mut buf = vec![0_u8; used_slots * 256];
         for i in 0..per_step_count {
             let step_val = self.step_count + u64::from(i);
@@ -362,6 +362,28 @@ impl Lbm3dSolver {
             }
         }
         self.gpu.queue.write_buffer(&aa.uniform_buffer, 0, &buf);
+    }
+
+    /// Uploads steady-state dynamic uniform slots `60` (`parity = 0`) and `61` (`parity = 1`)
+    /// with `write_macro = true` so coupled Layer-2 physics modules (`galecfd-thermal`,
+    /// `galecfd-rotors`, etc.) can encode hundreds of interleaved `(LBM + Module)` steps inside
+    /// a single `wgpu::CommandEncoder` with zero CPU-GPU synchronization.
+    pub fn prepare_coupled_uniforms(&self) {
+        let SolverBackend::Aa(aa) = &self.backend else {
+            return;
+        };
+        let u_sz = std::mem::size_of::<AaUniforms>();
+        let mut buf = [0_u8; 512];
+        let step_val = self
+            .step_count
+            .max(u64::from(self.ramp_steps) + self.ramp_start_step);
+        let u0 = self.build_aa_uniform(step_val, 0, true, false);
+        let u1 = self.build_aa_uniform(step_val + 1, 1, true, false);
+        buf[0..u_sz].copy_from_slice(bytemuck::bytes_of(&u0));
+        buf[256..256 + u_sz].copy_from_slice(bytemuck::bytes_of(&u1));
+        self.gpu
+            .queue
+            .write_buffer(&aa.uniform_buffer, 60 * 256, &buf);
     }
 
     pub(super) fn passive_scalar_source_boxes(config: &Lbm3dConfig) -> Vec<([f32; 3], [f32; 3])> {

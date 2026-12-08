@@ -1,0 +1,19 @@
+[package]
+name = "galecfd-thermal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GaleCFD Layer-2 thermal physics module: 173-1273 K NASA Glenn/Sutherland thermo, GPU D3Q7 thermal LBM, 3D buoyancy, CHT solid conduction, contact resistance, radiation, and Low-Mach variable density"
+
+[dependencies]
+bytemuck.workspace = true
+galecfd-fluids.workspace = true
+galecfd-geo.workspace = true
+galecfd-gpu.workspace = true
+galecfd-lbm.workspace = true
+galecfd-project.workspace = true
+glam.workspace = true
+log.workspace = true
+wgpu.workspace = true

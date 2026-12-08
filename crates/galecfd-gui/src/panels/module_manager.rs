@@ -53,6 +53,7 @@ pub struct ModuleManagerState {
     pub profile: TaskProfile,
     pub internal_enabled: bool,
     pub transport_enabled: bool,
+    pub thermal_enabled: bool,
     pub last_warning: Option<String>,
 }
 
@@ -62,6 +63,7 @@ impl Default for ModuleManagerState {
             profile: TaskProfile::ExternalAero,
             internal_enabled: cfg!(feature = "internal"),
             transport_enabled: cfg!(feature = "transport"),
+            thermal_enabled: false,
             last_warning: None,
         }
     }
@@ -76,43 +78,51 @@ impl ModuleManagerState {
             TaskProfile::ExternalAero => {
                 self.internal_enabled = false;
                 self.transport_enabled = cfg!(feature = "transport");
+                self.thermal_enabled = false;
             }
             TaskProfile::InternalCooling => {
                 self.internal_enabled = cfg!(feature = "internal");
                 self.transport_enabled = cfg!(feature = "transport");
+                self.thermal_enabled = cfg!(feature = "thermal");
             }
             TaskProfile::Lab2d => {
                 self.internal_enabled = false;
                 self.transport_enabled = false;
+                self.thermal_enabled = false;
             }
             TaskProfile::Custom => {}
         }
     }
 
-    /// Applies a comma-separated WebGPU/CLI module override string (e.g. `"internal,transport"` or `"none"`).
+    /// Applies a comma-separated WebGPU/CLI module override string (e.g. `"internal,transport,thermal"` or `"none"`).
     pub fn apply_modules_csv(&mut self, csv: &str) {
         self.profile = TaskProfile::Custom;
         let t = csv.trim();
         if t.eq_ignore_ascii_case("none") || t.is_empty() {
             self.internal_enabled = false;
             self.transport_enabled = false;
+            self.thermal_enabled = false;
             return;
         }
         let mut internal = false;
         let mut transport = false;
+        let mut thermal = false;
         for part in t.split(',') {
             match part.trim().to_ascii_lowercase().as_str() {
                 "all" => {
                     internal = cfg!(feature = "internal");
                     transport = cfg!(feature = "transport");
+                    thermal = cfg!(feature = "thermal");
                 }
                 "internal" => internal = cfg!(feature = "internal"),
                 "transport" => transport = cfg!(feature = "transport"),
+                "thermal" => thermal = cfg!(feature = "thermal"),
                 _ => {}
             }
         }
         self.internal_enabled = internal;
         self.transport_enabled = transport;
+        self.thermal_enabled = thermal;
     }
 
     /// Returns the list of currently active module IDs for `.galecfd.json` compatibility checks.
@@ -124,6 +134,9 @@ impl ModuleManagerState {
         }
         if cfg!(feature = "transport") && self.transport_enabled {
             ids.push("transport");
+        }
+        if cfg!(feature = "thermal") && self.thermal_enabled {
+            ids.push("thermal");
         }
         ids
     }
@@ -165,6 +178,18 @@ impl ModuleManagerState {
             max_buf,
         );
 
+        // `thermal` D3Q7 populations + temp/flux/force/bc buffers (~96 B/cell, max binding 28 B/cell)
+        let thermal_single = cells * 28;
+        let thermal_est = cells * 96;
+        let thermal_pre = preflight_check_with_limits(
+            grid,
+            core_vram_bytes,
+            thermal_est,
+            thermal_single,
+            max_binding,
+            max_buf,
+        );
+
         vec![
             ModuleRuntimeInfo {
                 id: "internal",
@@ -191,6 +216,19 @@ impl ModuleManagerState {
                     0
                 },
                 preflight: transport_pre,
+            },
+            ModuleRuntimeInfo {
+                id: "thermal",
+                display_name: "Thermal, Buoyancy & CHT",
+                compiled: cfg!(feature = "thermal"),
+                enabled: cfg!(feature = "thermal") && self.thermal_enabled,
+                estimated_vram_bytes: thermal_est,
+                live_vram_bytes: if cfg!(feature = "thermal") && self.thermal_enabled {
+                    thermal_est
+                } else {
+                    0
+                },
+                preflight: thermal_pre,
             },
         ]
     }

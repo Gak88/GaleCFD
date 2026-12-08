@@ -516,6 +516,30 @@ pub struct CliArgs {
     /// Fail if a loaded `.galecfd.json` project requires modules not enabled in the current runtime
     #[arg(long)]
     pub strict_modules: bool,
+
+    /// Enable coupled GPU D3Q7 thermal physics (`173..1273 K`, buoyancy, CHT, Low-Mach)
+    #[arg(long)]
+    pub thermal: bool,
+
+    /// Reference fluid temperature in Kelvin `[173..1273]` for thermal physics
+    #[arg(long, default_value_t = 300.0)]
+    pub t_ref: f64,
+
+    /// Prescribed isothermal obstacle wall temperature in Kelvin `[173..1273]`
+    #[arg(long)]
+    pub t_wall: Option<f64>,
+
+    /// Prescribed constant obstacle wall heat flux `[W/m²]`
+    #[arg(long)]
+    pub q_wall: Option<f64>,
+
+    /// Arbitrary 3D gravity vector `gx,gy,gz` in `m/s²` (e.g. `0,-9.81,0`, `0,9.81,0`, or `0,0,0`)
+    #[arg(long)]
+    pub gravity: Option<String>,
+
+    /// Enable Low-Mach Variable-Density thermal mode (`rho = p_0/(R T)`, up to 1273 K)
+    #[arg(long)]
+    pub low_mach: bool,
 }
 
 impl CliArgs {
@@ -733,6 +757,36 @@ pub fn validate_cli_args(args: &CliArgs) -> Result<()> {
                 "Unsupported --lang `{raw_lang}`. Supported: {}",
                 SUPPORTED_LOCALE_CODES.join(", ")
             );
+        }
+    }
+    if !args.t_ref.is_finite() || !(173.0..=1273.0).contains(&args.t_ref) {
+        bail!(
+            "--t-ref must be finite and within [173, 1273] K, got {}",
+            args.t_ref
+        );
+    }
+    if let Some(tw) = args.t_wall {
+        if !tw.is_finite() || !(173.0..=1273.0).contains(&tw) {
+            bail!("--t-wall must be finite and within [173, 1273] K, got {tw}");
+        }
+    }
+    if let Some(qw) = args.q_wall {
+        if !qw.is_finite() || qw.abs() > 1.0e8 {
+            bail!("--q-wall must be finite and within [-1e8, 1e8] W/m², got {qw}");
+        }
+    }
+    if let Some(raw_g) = &args.gravity {
+        let comps: Vec<&str> = raw_g.split(',').map(str::trim).collect();
+        if comps.len() != 3 {
+            bail!("--gravity expects 3 comma-separated floats `gx,gy,gz`, got `{raw_g}`");
+        }
+        for c in comps {
+            let v: f64 = c
+                .parse()
+                .map_err(|_| anyhow::anyhow!("Invalid float `{c}` in --gravity `{raw_g}`"))?;
+            if !v.is_finite() || v.abs() > 1000.0 {
+                bail!("--gravity component `{v}` out of finite range [-1000, 1000] m/s²");
+            }
         }
     }
     let _ = resolve_active_modules(args.profile, args.modules.as_deref())?;

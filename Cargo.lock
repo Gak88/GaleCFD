@@ -1162,6 +1162,7 @@ dependencies = [
  "galecfd-lbm",
  "galecfd-project",
  "galecfd-render",
+ "galecfd-thermal",
  "galecfd-transport",
  "glam",
  "log",
@@ -1228,6 +1229,7 @@ dependencies = [
  "galecfd-lbm",
  "galecfd-project",
  "galecfd-render",
+ "galecfd-thermal",
  "galecfd-transport",
  "getrandom 0.4.3",
  "glam",
@@ -1301,6 +1303,21 @@ dependencies = [
  "glam",
  "png 0.17.16",
  "thiserror 2.0.21",
+ "wgpu",
+]
+
+[[package]]
+name = "galecfd-thermal"
+version = "1.1.1"
+dependencies = [
+ "bytemuck",
+ "galecfd-fluids",
+ "galecfd-geo",
+ "galecfd-gpu",
+ "galecfd-lbm",
+ "galecfd-project",
+ "glam",
+ "log",
  "wgpu",
 ]
 

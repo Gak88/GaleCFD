@@ -10,6 +10,7 @@ members = [
     "crates/galecfd-lbm",
     "crates/galecfd-internal",
     "crates/galecfd-transport",
+    "crates/galecfd-thermal",
     "crates/galecfd-render",
     "crates/galecfd-cli",
     "crates/galecfd-gui",
@@ -32,6 +33,7 @@ galecfd-gpu = { path = "crates/galecfd-gpu" }
 galecfd-lbm = { path = "crates/galecfd-lbm" }
 galecfd-internal = { path = "crates/galecfd-internal" }
 galecfd-transport = { path = "crates/galecfd-transport" }
+galecfd-thermal = { path = "crates/galecfd-thermal" }
 galecfd-render = { path = "crates/galecfd-render" }
 galecfd-cli = { path = "crates/galecfd-cli", default-features = false }
 

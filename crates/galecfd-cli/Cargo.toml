@@ -8,9 +8,10 @@ repository.workspace = true
 description = "GaleCFD headless GPU CLI, validation suite, and physics audit runner (zero GUI dependencies)"
 
 [features]
-default = ["internal", "transport"]
+default = ["internal", "transport", "thermal"]
 internal = ["dep:galecfd-internal"]
 transport = ["dep:galecfd-transport"]
+thermal = ["dep:galecfd-thermal"]
 lite = []
 
 [[bin]]
@@ -29,6 +30,7 @@ galecfd-internal = { workspace = true, optional = true }
 galecfd-lbm.workspace = true
 galecfd-project.workspace = true
 galecfd-render.workspace = true
+galecfd-thermal = { workspace = true, optional = true }
 galecfd-transport = { workspace = true, optional = true }
 glam.workspace = true
 log.workspace = true

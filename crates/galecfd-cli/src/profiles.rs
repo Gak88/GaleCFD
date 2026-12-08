@@ -122,6 +122,8 @@ pub fn compiled_module_ids() -> Vec<&'static str> {
     mods.push("internal");
     #[cfg(feature = "transport")]
     mods.push("transport");
+    #[cfg(feature = "thermal")]
+    mods.push("thermal");
     mods
 }
 
@@ -166,7 +168,7 @@ pub fn resolve_active_modules(
     }
 
     let desired: &[&str] = match profile {
-        RuntimeProfile::Full | RuntimeProfile::Cooling => &["internal", "transport"],
+        RuntimeProfile::Full | RuntimeProfile::Cooling => &["internal", "transport", "thermal"],
         RuntimeProfile::Aero => &["transport"],
         RuntimeProfile::Lite | RuntimeProfile::Lab2d => &[],
     };

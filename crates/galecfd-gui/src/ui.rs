@@ -357,6 +357,8 @@ pub(crate) struct RenderState {
     probe_results: ProbeEvalResults,
     unknown_modules: std::collections::BTreeMap<String, JsonVal>,
     module_mgr: ModuleManagerState,
+    #[cfg(feature = "thermal")]
+    thermal_ui: crate::panels::thermal_panel::ThermalUiState,
 
     error_banner: Option<String>,
     status_banner: Option<String>,
@@ -414,12 +416,15 @@ struct SidebarActions {
     scalar_reset_clicked: bool,
     remove_object_id: Option<u16>,
     module_action: Option<ModuleManagerAction>,
+    thermal_changed: bool,
 }
 
 struct SidebarModel<'a> {
     lang: Lang,
     module_mgr: &'a ModuleManagerState,
     module_infos: &'a [ModuleRuntimeInfo],
+    #[cfg(feature = "thermal")]
+    thermal_ui: &'a mut crate::panels::thermal_panel::ThermalUiState,
     app_mode: &'a mut AppMode,
     error_banner: &'a mut Option<String>,
     status_banner: &'a Option<String>,
@@ -1855,6 +1860,12 @@ fn draw_controls_and_viewport(
                 if let Some(ma) = draw_module_manager_section(ui, m.module_mgr, m.module_infos) {
                     act.module_action = Some(ma);
                 }
+                #[cfg(feature = "thermal")]
+                if m.module_mgr.thermal_enabled
+                    && crate::panels::thermal_panel::draw_thermal_section(ui, m.thermal_ui)
+                {
+                    act.thermal_changed = true;
+                }
                 ui.separator();
 
                 if let Some(err) = m.error_banner {
@@ -3127,6 +3138,8 @@ impl RenderState {
             probe_results: ProbeEvalResults::default(),
             unknown_modules: std::collections::BTreeMap::new(),
             module_mgr: ModuleManagerState::default(),
+            #[cfg(feature = "thermal")]
+            thermal_ui: crate::panels::thermal_panel::ThermalUiState::default(),
             error_banner: None,
             status_banner: None,
             lang,
@@ -4211,6 +4224,12 @@ impl RenderState {
                 &self.flux_planes,
             ));
         }
+        #[cfg(feature = "thermal")]
+        if self.module_mgr.thermal_enabled {
+            overlays.extend(crate::panels::thermal_panel::collect_thermal_overlays(
+                &self.thermal_ui,
+            ));
+        }
         let cfg = self.backend.active_solver(self.nested_view_fine).config();
         self.scene
             .set_overlays(&self.gpu.device, &overlays, [cfg.nx, cfg.ny, cfg.nz]);
@@ -4266,6 +4285,9 @@ impl RenderState {
                             self.passive_scalar.enabled = false;
                             let _ = self.backend.set_passive_scalar_config(self.passive_scalar);
                         }
+                    }
+                    "thermal" => {
+                        self.module_mgr.thermal_enabled = enable && cfg!(feature = "thermal");
                     }
                     _ => {}
                 }
@@ -4415,6 +4437,8 @@ impl RenderState {
                 lang: self.lang,
                 module_mgr: &self.module_mgr,
                 module_infos: &module_infos,
+                #[cfg(feature = "thermal")]
+                thermal_ui: &mut self.thermal_ui,
                 app_mode: &mut self.app_mode,
                 error_banner: &mut self.error_banner,
                 status_banner: &self.status_banner,
@@ -4505,7 +4529,11 @@ impl RenderState {
         if let Some(ma) = act.module_action {
             self.apply_module_manager_action(ma);
         }
-        if act.fan_ports_changed || act.porous_changed || act.duct_bc_changed || act.scalar_changed
+        if act.fan_ports_changed
+            || act.porous_changed
+            || act.duct_bc_changed
+            || act.scalar_changed
+            || act.thermal_changed
         {
             self.refresh_declarative_overlays();
         }
@@ -5560,12 +5588,16 @@ mod tests {
             };
 
             let module_mgr = ModuleManagerState::default();
+            #[cfg(feature = "thermal")]
+            let mut thermal_ui = crate::panels::thermal_panel::ThermalUiState::default();
             let module_infos = module_mgr.inspect_modules(&gpu, grid_preset, 1_000_000_000, false);
             let full_output = ctx.run(raw_input, |ctx| {
                 let mut model = SidebarModel {
                     lang,
                     module_mgr: &module_mgr,
                     module_infos: &module_infos,
+                    #[cfg(feature = "thermal")]
+                    thermal_ui: &mut thermal_ui,
                     app_mode: &mut app_mode,
                     error_banner: &mut error_banner,
                     status_banner: &status_banner,

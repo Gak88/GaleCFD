@@ -3,11 +3,14 @@
 //! - `module_manager`: always compiled (Task Profile picker + live runtime Module Manager + VRAM preflight)
 //! - `internal_panel`: compiled when `feature = "internal"` (`InternalFlowModule`)
 //! - `transport_panel`: compiled when `feature = "transport"` (`TransportModule`)
+//! - `thermal_panel`: compiled when `feature = "thermal"` (`ThermalModule`)
 
 pub mod core_tunnel;
 #[cfg(feature = "internal")]
 pub mod internal_panel;
 pub mod module_manager;
+#[cfg(feature = "thermal")]
+pub mod thermal_panel;
 #[cfg(feature = "transport")]
 pub mod transport_panel;
 
