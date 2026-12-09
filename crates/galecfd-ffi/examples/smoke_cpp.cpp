@@ -6,7 +6,7 @@
 int main() {
     const uint32_t maj = galecfd_version_major();
     const uint32_t min = galecfd_version_minor();
-    if (maj != 1 || min != 8) {
+    if (maj != 1 || min != 2) {
         std::fprintf(stderr, "unexpected version %u.%u\n", maj, min);
         return 1;
     }

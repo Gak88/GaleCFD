@@ -8,7 +8,7 @@ import platform
 from pathlib import Path
 from typing import Optional, Tuple
 
-__version__ = "1.8.0"
+__version__ = "1.2.0"
 
 
 class GaleAtmosphere(ctypes.Structure):

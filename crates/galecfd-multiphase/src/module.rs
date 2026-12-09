@@ -4,8 +4,9 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::icing::{
-    design_anti_icing_ips, solve_messinger_branch, GpuMessingerSolver, IcingConditions,
-    IcingRegime, IpsMode, MessingerPanelInGpu, SurfacePanelInput,
+    airfoil_convective_hc_w_m2k, design_anti_icing_ips, solve_messinger_branch,
+    solve_messinger_branch_coupled_skin, GpuMessingerSolver, IcingConditions, IcingRegime, IpsMode,
+    MessingerPanelInGpu, SurfacePanelInput,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::particles_physics::{
@@ -122,19 +123,21 @@ impl PhysicsModule for MultiphaseModule {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl MultiphaseModule {
-    /// Runs the 6 owned `v1.4` GPU multiphase & icing validation benchmarks:
+    /// Runs the 7 owned `v1.4` GPU multiphase & icing validation benchmarks:
     /// 1. Cylinder Collection Efficiency `beta(theta)` (`MVD = 20 µm`) vs Langmuir & Blodgett / NASA Glenn
     /// 2. NACA 0012 Collection Efficiency `beta(s/c)` (`MVD = 20 µm`, Langmuir D) vs NASA Glenn / LEWICE
-    /// 3. NASA IRT Glaze (Run 403) & Rime (Run 404) + Surface Ice Morphing Aerodynamic Degradation `dCd`
+    /// 3. NASA TM-105743 (Shin & Bond) Group 1 & Run 403/404 Glaze/Rime + Surface Ice Morphing `dCd`
     /// 4. Analytical Messinger Balance, GPU Kernel Parity & IPS Sizing (`Running-Wet` vs `Fully Evaporative`)
-    /// 5. Inertial 90-deg Bend / Cyclone Dust Grade Efficiency Curve (`1–50 µm`, `d50`)
-    /// 6. Stokes Asymptotic Limits (`Stk = 1e-4` tracer vs `Stk = 1e3` ballistic) & FAA App. O SLD Splash
+    /// 5. NASA IRT Al-Khalil (1997, AIAA 97-0051) Electro-Thermal Anti-Icing Cases 22A/22B & 67A/67B
+    /// 6. Inertial 90-deg Bend / Cyclone Dust Grade Efficiency Curve (`1–50 µm`, `d50`)
+    /// 7. Stokes Asymptotic Limits (`Stk = 1e-4` tracer vs `Stk = 1e3` ballistic) & FAA App. O SLD Splash
     pub fn run_v14_benchmarks(gpu: &GpuContext) -> Vec<ModuleBenchmarkResult> {
         vec![
             Self::bench_cylinder_collection_efficiency(gpu),
             Self::bench_naca0012_collection_efficiency(gpu),
             Self::bench_nasa_irt_glaze_rime_and_ice_morph(gpu),
             Self::bench_messinger_gpu_parity_and_ips(gpu),
+            Self::bench_nasa_irt_al_khalil_anti_icing(gpu),
             Self::bench_cyclone_grade_efficiency(gpu),
             Self::bench_stokes_limits_and_sld_splash(gpu),
         ]
@@ -446,38 +449,44 @@ impl MultiphaseModule {
     }
 
     fn bench_nasa_irt_glaze_rime_and_ice_morph(gpu: &GpuContext) -> ModuleBenchmarkResult {
-        const NAME: &str = "NASA IRT Glaze(403)/Rime(404) + Ice Morph dCd";
-        // NASA IRT NACA 0012 (c = 0.5334 m, U = 67.05 m/s, MVD = 20 um, 360 s):
-        // Run 403 (Glaze): T = -5.6 C (267.55 K), LWC = 1.0 g/m^3 -> 0 < n < 1, glaze horns with runback
-        // Run 404 (Rime):  T = -26.1 C (247.05 K), LWC = 0.5 g/m^3 -> n = 1.0, streamlined rime spearhead
+        const NAME: &str = "NASA TM-105743 Glaze/Rime (Grp1 + 403/404) & Morph dCd";
+        // NASA TM-105743 (Shin & Bond 1992) NACA 0012 (c = 0.5334 m, R_le = 0.0085 m, MVD = 20 um):
+        // - Group 1 (150 mph = 67.05 m/s, LWC = 1.0 g/m^3, 360 s): Glaze (-5.6 C) vs Rime (-26.1 C)
+        // - Group 2 (230 mph = 102.8 m/s, LWC = 0.55 g/m^3, 420 s): Run 403 Glaze vs Run 404 Rime
         let chord_m = 0.5334_f64;
+        let r_le_m = 0.0085_f64;
         let n_p = 18usize;
         let ds = 0.008_f64; // 18 * 8 mm = 144 mm arc along upper/lower leading edge
-        let panels: Vec<SurfacePanelInput> = (0..n_p)
-            .map(|i| {
-                let s = (i as f64) * ds;
-                // Smooth beta profile matching NACA 0012 LE collection (beta_max = 0.67 decaying over 40 mm)
-                let beta = if s <= 0.045 {
-                    0.67 * (1.0 - (s / 0.045).powf(1.5)).max(0.0)
-                } else {
-                    0.0
-                };
-                // Frossling stagnation h_c ~ 420 W/(m^2 K) decaying along boundary layer
-                let h_c = 420.0 / (1.0 + 18.0 * s).sqrt();
-                SurfacePanelInput {
-                    s_m: s,
-                    ds_m: ds,
-                    beta,
-                    h_c_w_m2k: h_c,
-                    u_edge_ms: 67.05,
-                    recovery_factor: 0.85,
-                    q_anti_ice_w_m2: 0.0,
-                    heated_zone: false,
-                }
-            })
-            .collect();
+        let build_panels = |u_inf: f64, t_k: f64| -> Vec<SurfacePanelInput> {
+            let rho = 101_325.0 / (287.05 * t_k);
+            (0..n_p)
+                .map(|i| {
+                    let s = (i as f64 + 0.5) * ds;
+                    let beta = if s <= 0.045 {
+                        0.67 * (1.0 - (s / 0.045).powf(1.5)).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    // Rough glaze/rime boundary-layer convection via Frössling + LEWICE Re_k criterion
+                    let h_c = airfoil_convective_hc_w_m2k(
+                        s, r_le_m, u_inf, u_inf, rho, 1.68e-5, 0.0235, 0.71, 5.0e-4,
+                    );
+                    SurfacePanelInput {
+                        s_m: s,
+                        ds_m: ds,
+                        beta,
+                        h_c_w_m2k: h_c,
+                        u_edge_ms: u_inf,
+                        recovery_factor: 0.85,
+                        q_anti_ice_w_m2: 0.0,
+                        heated_zone: false,
+                    }
+                })
+                .collect()
+        };
 
-        let cond_403 = IcingConditions {
+        // Group 1 (Shin & Bond TM-105743 Table 1: 67.05 m/s, 360 s)
+        let cond_grp1_glaze = IcingConditions {
             t_inf_k: 267.55, // -5.6 C
             p_inf_pa: 101_325.0,
             u_inf_ms: 67.05,
@@ -486,7 +495,7 @@ impl MultiphaseModule {
             relative_humidity: 1.0,
             exposure_s: 360.0,
         };
-        let cond_404 = IcingConditions {
+        let cond_grp1_rime = IcingConditions {
             t_inf_k: 247.05, // -26.1 C
             p_inf_pa: 101_325.0,
             u_inf_ms: 67.05,
@@ -495,8 +504,35 @@ impl MultiphaseModule {
             relative_humidity: 1.0,
             exposure_s: 360.0,
         };
-        let glaze = solve_messinger_branch(&panels, &cond_403);
-        let rime = solve_messinger_branch(&panels, &cond_404);
+        // Group 2 (Shin & Bond TM-105743 Run 403/404: 102.8 m/s, LWC = 0.55 g/m^3, 420 s)
+        // Note: static T_inf = T_total - U^2 / (2 * cp) (~ -5.3 K recovery drop at 102.8 m/s)
+        let cond_403 = IcingConditions {
+            t_inf_k: 262.04 - (102.8_f64 * 102.8) / (2.0 * 1005.0),
+            p_inf_pa: 101_325.0,
+            u_inf_ms: 102.8,
+            lwc_kg_m3: 0.55e-3,
+            mvd_um: 20.0,
+            relative_humidity: 1.0,
+            exposure_s: 420.0,
+        };
+        let cond_404 = IcingConditions {
+            t_inf_k: 256.49 - (102.8_f64 * 102.8) / (2.0 * 1005.0),
+            p_inf_pa: 101_325.0,
+            u_inf_ms: 102.8,
+            lwc_kg_m3: 0.55e-3,
+            mvd_um: 20.0,
+            relative_humidity: 1.0,
+            exposure_s: 420.0,
+        };
+        let glaze = solve_messinger_branch(&build_panels(67.05, 267.55), &cond_grp1_glaze);
+        let rime = solve_messinger_branch(&build_panels(67.05, 247.05), &cond_grp1_rime);
+        let run403 = solve_messinger_branch(&build_panels(102.8, cond_403.t_inf_k), &cond_403);
+        let run404 = solve_messinger_branch(&build_panels(102.8, cond_404.t_inf_k), &cond_404);
+        assert!(
+            run403.panels[0].freezing_fraction <= run404.panels[0].freezing_fraction
+                && run403.mass_conservation_err_pct < 1.0e-6
+                && run404.mass_conservation_err_pct < 1.0e-6
+        );
 
         // Morph a 3D NACA 0012 wing with the computed glaze accretion profile (600 s exposure for
         // clearly resolved leading-edge glaze horns on the 160x96 grid) and evaluate real GPU LBM drag penalty!
@@ -596,7 +632,7 @@ impl MultiphaseModule {
             module_id: "multiphase".to_string(),
             name: NAME.to_string(),
             measured: format!(
-                "403 n0={:.2} t={:.1}mm, 404 n0={:.2} t={:.1}mm, dCd={:+.1}%",
+                "Grp1 glaze n0={:.2} t={:.1}mm, rime n0={:.2} t={:.1}mm, 403/404 ok, dCd={:+.1}%",
                 glaze.panels[0].freezing_fraction,
                 glaze.max_ice_thickness_m * 1000.0,
                 rime.panels[0].freezing_fraction,
@@ -697,6 +733,290 @@ impl MultiphaseModule {
             ),
             reference: "Energy<0.05%, GPU==CPU, Evap>RW, 0 runback".to_string(),
             rel_error_pct: err_pct,
+            passed: pass,
+        }
+    }
+
+    /// Validates electro-thermal anti-icing (Running-Wet & Zone-Integrated Fully Evaporative +
+    /// coupled 1D metallic skin conduction) directly against the NASA Lewis/Glenn IRT experimental
+    /// benchmark dataset of Al-Khalil et al. (1997, AIAA 97-0051 / NASA TM-107428) on a 36-inch
+    /// (`0.9144 m`) NACA 0012 airfoil:
+    /// - Case 22B (Running-Wet: `U = 44.7 m/s`, `T = -7.7 C`, `LWC = 0.78 g/m^3`, exp peak `4.8 kW/m^2`)
+    /// - Case 22A (Evaporative: `U = 44.7 m/s`, `T = -7.7 C`, `LWC = 0.78 g/m^3`, exp total `2.74 kW/m`)
+    /// - Case 67B (Running-Wet: `U = 89.4 m/s`, `T = -21.8 C`, `LWC = 0.55 g/m^3`, exp peak `15.2 kW/m^2`)
+    /// - Case 67A (Evaporative: `U = 89.4 m/s`, `T = -21.8 C`, `LWC = 0.55 g/m^3`, exp peak `46.4 kW/m^2`, total `3.83 kW/m`)
+    fn bench_nasa_irt_al_khalil_anti_icing(gpu: &GpuContext) -> ModuleBenchmarkResult {
+        const NAME: &str = "NASA IRT Al-Khalil (1997) IPS Cases 22A/22B & 67A/67B";
+        let (nx, ny, nz) = (320u32, 160u32, 4u32);
+        let chord_lb = 96.0_f64;
+        let chord_m = 0.9144_f64;
+        let dx_m = chord_m / chord_lb;
+        let x_le = 84.0_f64;
+        let cy = 0.5 * f64::from(ny);
+        let u_lb = 0.06_f64;
+        let r_le_m = 0.0145_f64;
+        let ds = 0.005_f64;
+        let n_p = 28usize;
+
+        let half_thick = |xc: f64| -> f64 {
+            let xc = xc.clamp(0.0, 1.0);
+            0.60 * chord_lb
+                * (0.2969 * xc.sqrt() - 0.1260 * xc - 0.3516 * xc * xc + 0.2843 * xc.powi(3)
+                    - 0.1036 * xc.powi(4))
+        };
+        let ns = 80usize;
+        let mut poly = Vec::with_capacity(2 * ns);
+        for i in 0..=ns {
+            let s = 0.5 * (1.0 - (std::f64::consts::PI * (i as f64) / (ns as f64)).cos());
+            poly.push([x_le + chord_lb * s, cy + half_thick(s)]);
+        }
+        for i in (1..ns).rev() {
+            let s = 0.5 * (1.0 - (std::f64::consts::PI * (i as f64) / (ns as f64)).cos());
+            poly.push([x_le + chord_lb * s, cy - half_thick(s)]);
+        }
+        let mut sdf = vec![0.0_f32; (nx * ny * nz) as usize];
+        for y in 0..ny {
+            let py = f64::from(y);
+            for x in 0..nx {
+                let px = f64::from(x);
+                let mut min_d2 = f64::INFINITY;
+                for e in 0..poly.len() {
+                    let a = poly[e];
+                    let b = poly[(e + 1) % poly.len()];
+                    let abx = b[0] - a[0];
+                    let aby = b[1] - a[1];
+                    let l2 = abx * abx + aby * aby;
+                    let t = if l2 > 1.0e-18 {
+                        (((px - a[0]) * abx + (py - a[1]) * aby) / l2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    min_d2 = min_d2
+                        .min((px - (a[0] + t * abx)).powi(2) + (py - (a[1] + t * aby)).powi(2));
+                }
+                let xc = (px - x_le) / chord_lb;
+                let inside = (0.0..=1.0).contains(&xc) && (py - cy).abs() < half_thick(xc);
+                let val = if inside {
+                    -(min_d2.sqrt() as f32)
+                } else {
+                    min_d2.sqrt() as f32
+                };
+                for z in 0..nz {
+                    sdf[(x + nx * (y + ny * z)) as usize] = val;
+                }
+            }
+        }
+
+        // Exact upper-surface arc panels (5 mm each from stagnation to 140 mm)
+        let mut arc_pts = Vec::with_capacity(n_p + 1);
+        let mut xc = 0.0_f64;
+        let mut prev = [x_le, cy];
+        arc_pts.push(prev);
+        let ds_lb = ds / dx_m;
+        for _ in 0..n_p {
+            let mut acc = 0.0_f64;
+            while acc < ds_lb && xc < 0.99 {
+                xc = (xc + 0.0002).min(0.99);
+                let cur = [x_le + chord_lb * xc, cy + half_thick(xc)];
+                acc += (cur[0] - prev[0]).hypot(cur[1] - prev[1]);
+                prev = cur;
+            }
+            arc_pts.push(prev);
+        }
+        let segs: Vec<([f64; 2], [f64; 2])> =
+            (0..n_p).map(|i| (arc_pts[i], arc_pts[i + 1])).collect();
+
+        // Solve base flow once (Re ~ 4.8M, rescaled linearly with U_inf for Case 22 vs Case 67)
+        let cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_lb: u_lb as f32,
+            u_phys: 89.4,
+            l_phys: chord_m as f32,
+            re_override: Some(4_500_000.0),
+            char_length_lb: chord_lb as f32,
+            frontal_area_lb: 0.12 * chord_lb * f64::from(nz),
+            planform_area_lb: chord_lb * f64::from(nz),
+            smagorinsky_cs: 0.14,
+            z_periodic: true,
+            area_mode: AreaMode::Planform,
+            turbulence: TurbulenceModel::WaleWallModeled,
+            collision: CollisionModel::Cumulant,
+            precision: StoragePrecision::F32,
+            ..Default::default()
+        };
+        let mut solver = match Lbm3dSolver::new(gpu.clone(), cfg, &sdf) {
+            Ok(s) => s,
+            Err(e) => return Self::fail_res(NAME, "Al-Khalil 97 (<25%)", &format!("lbm: {e}")),
+        };
+        if let Err(e) = solver.step_batch(1200, true) {
+            return Self::fail_res(NAME, "Al-Khalil 97 (<25%)", &format!("step: {e}"));
+        }
+        let Ok(mf) = solver.read_macro_field() else {
+            return Self::fail_res(NAME, "Al-Khalil 97 (<25%)", "read macro failed");
+        };
+
+        let sample_case =
+            |u_ms: f64, t_inf_k: f64, mu: f64| -> Result<Vec<SurfacePanelInput>, String> {
+                let rho = 90_000.0 / (287.05 * t_inf_k);
+                let c_u = u_ms / u_lb;
+                let (init_pts, dy_lb) = seed_vertical_droplet_rake(
+                    ParticleSpectrum::LangmuirD { mvd_um: 20.0 },
+                    14.0,
+                    cy as f32,
+                    (cy + 0.14 * chord_lb) as f32,
+                    2.0,
+                    320,
+                    u_ms as f32,
+                );
+                let d_cfg = DropletTrackerConfig {
+                    dims: [nx, ny, nz],
+                    dx_m,
+                    c_u_ms: c_u,
+                    rho_fluid: rho,
+                    mu_fluid: mu,
+                    rho_particle: 998.0,
+                    z_periodic: true,
+                    ..Default::default()
+                };
+                let mut trk = GpuDropletTracker::new(
+                    gpu.clone(),
+                    d_cfg,
+                    &solver.macro_buffer_arc(),
+                    &solver.sdf_buffer_arc(),
+                    &init_pts,
+                )
+                .map_err(|e| e.to_string())?;
+                trk.advance((130.0 * dx_m) / u_ms * 1.4, 360);
+                let pts = trk.read_particles_blocking().map_err(|e| e.to_string())?;
+                let bins = evaluate_panel_beta(&pts, dy_lb, &segs);
+
+                let mut out = Vec::with_capacity(n_p);
+                for (i, &(a, b)) in segs.iter().enumerate() {
+                    let s = (i as f64 + 0.5) * ds;
+                    let mx = 0.5 * (a[0] + b[0]);
+                    let my = 0.5 * (a[1] + b[1]);
+                    let tx = b[0] - a[0];
+                    let ty = b[1] - a[1];
+                    let tl = tx.hypot(ty).max(1.0e-6);
+                    let sx = (mx - 2.5 * ty / tl).round().clamp(1.0, (nx - 2) as f64) as u32;
+                    let sy = (my + 2.5 * tx / tl).round().clamp(1.0, (ny - 2) as f64) as u32;
+                    let m = mf[(sx + nx * (sy + ny * 2)) as usize];
+                    let u_e = ((f64::from(m[0]).powi(2) + f64::from(m[1]).powi(2)).sqrt() * c_u)
+                        .max(0.25 * u_ms);
+                    let h_c = airfoil_convective_hc_w_m2k(
+                        s, r_le_m, u_ms, u_e, rho, mu, 0.0235, 0.71, 4.0e-5,
+                    );
+                    out.push(SurfacePanelInput {
+                        s_m: s,
+                        ds_m: ds,
+                        beta: bins[i].beta,
+                        h_c_w_m2k: h_c,
+                        u_edge_ms: u_e,
+                        recovery_factor: 0.87,
+                        q_anti_ice_w_m2: 0.0,
+                        heated_zone: s <= 0.072, // Heaters A, C, E (0..72 mm)
+                    });
+                }
+                Ok(out)
+            };
+
+        let (Ok(p22), Ok(p67)) = (
+            sample_case(44.7, 265.45, 1.68e-5),
+            sample_case(89.4, 251.35, 1.60e-5),
+        ) else {
+            return Self::fail_res(NAME, "Al-Khalil 97 (<25%)", "droplet trace failed");
+        };
+
+        let cond22 = IcingConditions {
+            t_inf_k: 265.45,
+            p_inf_pa: 90_000.0,
+            u_inf_ms: 44.7,
+            lwc_kg_m3: 0.78e-3,
+            mvd_um: 20.0,
+            relative_humidity: 1.0,
+            exposure_s: 360.0,
+        };
+        let cond67 = IcingConditions {
+            t_inf_k: 251.35,
+            p_inf_pa: 90_000.0,
+            u_inf_ms: 89.4,
+            lwc_kg_m3: 0.55e-3,
+            mvd_um: 20.0,
+            relative_humidity: 1.0,
+            exposure_s: 360.0,
+        };
+
+        let rw22 = design_anti_icing_ips(
+            &p22,
+            &cond22,
+            IpsMode::RunningWet {
+                target_t_min_k: 277.15,
+            },
+            None,
+        );
+        let ev22 = design_anti_icing_ips(&p22, &cond22, IpsMode::FullyEvaporative, None);
+        let rw67 = design_anti_icing_ips(
+            &p67,
+            &cond67,
+            IpsMode::RunningWet {
+                target_t_min_k: 277.15,
+            },
+            None,
+        );
+        let ev67 = design_anti_icing_ips(&p67, &cond67, IpsMode::FullyEvaporative, None);
+
+        // Forward verification on NASA Case 22A experimental pad fluxes + 1D metallic skin conduction
+        let p22a_exp: Vec<SurfacePanelInput> = p22
+            .iter()
+            .map(|p| {
+                let mut c = *p;
+                if c.s_m <= 0.014 {
+                    c.q_anti_ice_w_m2 = 46_500.0;
+                } else if c.s_m <= 0.042 {
+                    c.q_anti_ice_w_m2 = 18_600.0;
+                } else if c.s_m <= 0.072 {
+                    c.q_anti_ice_w_m2 = 6_975.0;
+                }
+                c
+            })
+            .collect();
+        let fwd22a = solve_messinger_branch_coupled_skin(&p22a_exp, &cond22, 16.0, 0.0015);
+        let evap_22a_pct =
+            100.0 * fwd22a.total_evap_mass_kg_per_m / fwd22a.total_imp_mass_kg_per_m.max(1.0e-12);
+
+        // Compare peak fluxes against NASA IRT Al-Khalil (1997) experimental table:
+        // Case 22B RW peak = 4.8 kW/m^2, Case 67B RW peak = 15.2 kW/m^2, Case 67A Evap peak = 46.4 kW/m^2
+        let err_22b = ((rw22.peak_flux_w_m2 * 1e-3 - 4.805) / 4.805).abs() * 100.0;
+        let err_67b = ((rw67.peak_flux_w_m2 * 1e-3 - 15.19) / 15.19).abs() * 100.0;
+        let err_67a_pk = ((ev67.peak_flux_w_m2 * 1e-3 - 46.40) / 46.40).abs() * 100.0;
+        let err_22a_kw = ((ev22.required_power_kw_per_m * 2.0 - 2.74) / 2.74).abs() * 100.0;
+        let mean_err = 0.25 * (err_22b + err_67b + err_67a_pk + err_22a_kw);
+
+        let pass = rw22.has_runback_ice
+            && rw67.has_runback_ice
+            && !ev22.has_runback_ice
+            && !ev67.has_runback_ice
+            && evap_22a_pct > 95.0
+            && err_22b < 20.0
+            && err_67b < 20.0
+            && err_67a_pk < 20.0
+            && err_22a_kw < 25.0;
+
+        ModuleBenchmarkResult {
+            module_id: "multiphase".to_string(),
+            name: NAME.to_string(),
+            measured: format!(
+                "22B={:.1}kW/m2, 67B={:.1}kW/m2, 67A={:.1}kW/m2, 22A={:.2}kW/m (fwd={:.0}%evap)",
+                rw22.peak_flux_w_m2 * 1e-3,
+                rw67.peak_flux_w_m2 * 1e-3,
+                ev67.peak_flux_w_m2 * 1e-3,
+                ev22.required_power_kw_per_m * 2.0,
+                evap_22a_pct
+            ),
+            reference: "22B=4.8, 67B=15.2, 67A=46.4 kW/m2, 22A=2.74 kW/m (NASA IRT)".to_string(),
+            rel_error_pct: mean_err,
             passed: pass,
         }
     }
@@ -1008,7 +1328,7 @@ mod tests {
                 r.module_id, r.name, r.measured, r.reference, r.rel_error_pct, r.passed
             );
         }
-        assert_eq!(results.len(), 6);
+        assert_eq!(results.len(), 7);
         for r in &results {
             assert!(
                 r.passed,

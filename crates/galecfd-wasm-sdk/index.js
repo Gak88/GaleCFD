@@ -1,5 +1,5 @@
 /**
- * @galecfd/webgpu — TypeScript / JavaScript WebGPU & Remote Worker SDK for GaleCFD v1.8
+ * @galecfd/webgpu — TypeScript / JavaScript WebGPU & Remote Worker SDK for GaleCFD v1.2
  */
 
 export function buildEmbedUrl(options) {

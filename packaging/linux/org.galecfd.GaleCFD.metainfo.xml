@@ -28,6 +28,15 @@
   <url type="bugtracker">https://github.com/Gak88/GaleCFD/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.2.0" date="2026-12-09">
+      <description>
+        <p>
+          Major release v1.2.0 introducing the modular galecfd-* physics architecture across thermal CHT,
+          R&amp;D analytics, NASA IRT validated anti-icing/multiphase, rotating machinery, subsonic compressibility
+          and rarefied flight (70-1500 km), sparse/AMR/6-DoF/1-Way FSI, shape optimization, and multi-language SDKs.
+        </p>
+      </description>
+    </release>
     <release version="1.0.2" date="2026-12-02">
       <description>
         <p>

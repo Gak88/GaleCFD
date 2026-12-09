@@ -1,7 +1,8 @@
 //! Feature-gated Multiphase Droplet / Messinger Icing & IPS Sizing GUI panel (`#[cfg(feature = "multiphase")]`).
 
 use galecfd_multiphase::{
-    design_anti_icing_ips, solve_messinger_branch, IcingConditions, IpsMode, SurfacePanelInput,
+    airfoil_convective_hc_w_m2k, design_anti_icing_ips, solve_messinger_branch, IcingConditions,
+    IpsMode, SurfacePanelInput,
 };
 
 /// Interactive GUI parameters for aircraft icing & anti-icing IPS design.
@@ -74,20 +75,41 @@ pub fn draw_multiphase_section(
                 relative_humidity: 1.0,
                 exposure_s: state.exposure_s,
             };
-            let panels: Vec<SurfacePanelInput> = (0..12)
-                .map(|i| SurfacePanelInput {
-                    s_m: (i as f64) * 0.012,
-                    ds_m: 0.012,
-                    beta: if i < 4 {
-                        0.67 * (1.0 - (i as f64) / 4.2)
-                    } else {
-                        0.0
-                    },
-                    h_c_w_m2k: 360.0 / (1.0 + 0.18 * (i as f64)).sqrt(),
-                    u_edge_ms: cond.u_inf_ms,
-                    recovery_factor: 0.85,
-                    q_anti_ice_w_m2: 0.0,
-                    heated_zone: i < 4,
+            let rho_air = cond.p_inf_pa / (287.05 * cond.t_inf_k.max(180.0));
+            let roughness_k = if state.ips_mode_idx == 0 {
+                5.0e-4 // Iced rough glaze/rime surface
+            } else {
+                4.0e-5 // Clean heated metallic anti-icing skin with thin liquid film
+            };
+            let panels: Vec<SurfacePanelInput> = (0..16)
+                .map(|i| {
+                    let s = (i as f64 + 0.5) * 0.012;
+                    let u_e = cond.u_inf_ms * (0.35 + 0.80 * (1.0 - (-s / 0.025).exp()));
+                    let h_c = airfoil_convective_hc_w_m2k(
+                        s,
+                        0.015,
+                        cond.u_inf_ms,
+                        u_e,
+                        rho_air,
+                        1.68e-5,
+                        0.0235,
+                        0.71,
+                        roughness_k,
+                    );
+                    SurfacePanelInput {
+                        s_m: s,
+                        ds_m: 0.012,
+                        beta: if i < 4 {
+                            0.67 * (1.0 - (i as f64) / 4.2)
+                        } else {
+                            0.0
+                        },
+                        h_c_w_m2k: h_c,
+                        u_edge_ms: u_e,
+                        recovery_factor: 0.87,
+                        q_anti_ice_w_m2: 0.0,
+                        heated_zone: i < 6, // 72 mm heated leading-edge apron (Al-Khalil / slat scale)
+                    }
                 })
                 .collect();
 
@@ -109,12 +131,14 @@ pub fn draw_multiphase_section(
                         IpsMode::RunningWet {
                             target_t_min_k: 274.15,
                         },
-                        Some(0.002),
+                        Some(0.00085),
                     );
+                    let t_bleed_c = ips.required_bleed_temp_k.unwrap_or(273.15) - 273.15;
                     ui.label(format!(
-                        "Running-Wet IPS: {:.2} kW/m (peak {:.1} kW/m²)",
+                        "Running-Wet IPS: {:.2} kW/m (peak {:.1} kW/m², T_bleed≈{:.0}°C)",
                         ips.required_power_kw_per_m,
-                        ips.peak_flux_w_m2 * 1.0e-3
+                        ips.peak_flux_w_m2 * 1.0e-3,
+                        t_bleed_c
                     ));
                     if ips.has_runback_ice {
                         ui.colored_label(
@@ -131,12 +155,20 @@ pub fn draw_multiphase_section(
                         &panels,
                         &cond,
                         IpsMode::FullyEvaporative,
-                        Some(0.002),
+                        Some(0.00085),
                     );
+                    let t_skin_c = ips
+                        .panels
+                        .iter()
+                        .map(|r| r.t_surface_k - 273.15)
+                        .fold(0.0_f64, f64::max);
+                    let t_bleed_c = ips.required_bleed_temp_k.unwrap_or(273.15) - 273.15;
                     ui.label(format!(
-                        "Fully Evaporative IPS: {:.2} kW/m (peak {:.1} kW/m², 0 runback)",
+                        "Fully Evaporative IPS: {:.2} kW/m (peak {:.1} kW/m², T_skin={:.0}°C, T_bleed≈{:.0}°C, 0 runback)",
                         ips.required_power_kw_per_m,
-                        ips.peak_flux_w_m2 * 1.0e-3
+                        ips.peak_flux_w_m2 * 1.0e-3,
+                        t_skin_c,
+                        t_bleed_c
                     ));
                 }
             }

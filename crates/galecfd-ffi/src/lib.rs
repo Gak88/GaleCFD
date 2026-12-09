@@ -91,7 +91,7 @@ pub extern "C" fn galecfd_version_major() -> u32 {
 
 #[no_mangle]
 pub extern "C" fn galecfd_version_minor() -> u32 {
-    8
+    2
 }
 
 #[no_mangle]
@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn c_abi_null_guards_atmosphere_fluid_pmv_and_gpu_sim_work() {
         assert_eq!(galecfd_version_major(), 1);
-        assert_eq!(galecfd_version_minor(), 8);
+        assert_eq!(galecfd_version_minor(), 2);
         assert_eq!(
             galecfd_atmosphere_eval(0.0, 1, std::ptr::null_mut()),
             GALECFD_ERR_NULL_PTR

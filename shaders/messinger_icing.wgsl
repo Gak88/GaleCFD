@@ -85,64 +85,71 @@ fn main(
     let m_evap_f = max(hm_coeff * (e_f - e_inf), 0.0);
 
     let q_conv_f = h_c * (T_FREEZE - u.t_inf_k);
-    let q_evap_f = m_evap_f * L_EVAP;
+    let m_evap_f_eff = min(m_evap_f, m_tot);
+    let q_evap_f = m_evap_f_eff * L_EVAP;
     let q_sens_imp = m_imp * CP_WATER * (T_FREEZE - u.t_inf_k);
     let q_sens_in = m_in * CP_WATER * (t_in - T_FREEZE);
 
     var n_freeze = 0.0;
     var t_s = T_FREEZE;
-    var m_evap = m_evap_f;
+    var m_evap = m_evap_f_eff;
     var q_conv = q_conv_f;
     var q_evap = q_evap_f;
 
     if m_tot > 1.0e-12 {
         let q_cool_net = q_conv_f + q_evap_f + q_sens_imp - q_aero - q_anti - q_sens_in;
-        let n_raw = q_cool_net / (m_tot * L_FUSION);
-        if n_raw <= 0.0 {
+        let q_lat_max = max(m_tot - m_evap_f_eff, 0.0) * L_FUSION;
+        if q_cool_net <= 0.0 {
             n_freeze = 0.0;
-            // Solve wet surface equilibrium T_s > T_FREEZE (4 damped Newton iterations)
-            t_s = T_FREEZE + 1.0;
-            for (var it = 0u; it < 6u; it = it + 1u) {
-                let es = sat_vapor_pressure_pa(t_s);
-                let es_p = sat_vapor_pressure_pa(t_s + 0.1);
-                let des = (es_p - es) * 10.0;
+            // Strictly monotonic bisection for wet equilibrium T_s >= T_FREEZE (immune to dryout kink oscillation)
+            var t_lo = T_FREEZE;
+            var t_hi = clamp(u.t_inf_k + (q_anti + q_aero) / h_c + 20.0, 500.0, 2500.0);
+            for (var it = 0u; it < 28u; it = it + 1u) {
+                let mid = 0.5 * (t_lo + t_hi);
+                let es = sat_vapor_pressure_pa(mid);
                 let me = min(max(hm_coeff * (es - e_inf), 0.0), m_tot);
-                let dme = select(0.0, hm_coeff * des, hm_coeff * (es - e_inf) < m_tot && es > e_inf);
-                let f_bal = h_c * (t_s - u.t_inf_k) + me * L_EVAP + m_imp * CP_WATER * (t_s - u.t_inf_k)
-                    - m_in * CP_WATER * (t_in - t_s) - q_aero - q_anti;
-                let df = h_c + dme * L_EVAP + m_tot * CP_WATER;
-                t_s = clamp(t_s - f_bal / max(df, 1.0), T_FREEZE, 450.0);
+                let f_bal = h_c * (mid - u.t_inf_k) + me * L_EVAP + m_imp * CP_WATER * (mid - u.t_inf_k)
+                    - m_in * CP_WATER * (t_in - mid) - q_aero - q_anti;
+                if f_bal < 0.0 {
+                    t_lo = mid;
+                } else {
+                    t_hi = mid;
+                }
             }
+            t_s = 0.5 * (t_lo + t_hi);
             m_evap = min(max(hm_coeff * (sat_vapor_pressure_pa(t_s) - e_inf), 0.0), m_tot);
             q_conv = h_c * (t_s - u.t_inf_k);
             q_evap = m_evap * L_EVAP;
-        } else if n_raw >= 1.0 {
+        } else if q_cool_net >= q_lat_max {
             n_freeze = 1.0;
-            // Rime equilibrium T_s <= T_FREEZE with sublimation & solid ice sensible cooling
-            t_s = u.t_inf_k + 2.0;
-            for (var it = 0u; it < 6u; it = it + 1u) {
-                let es = sat_vapor_pressure_pa(t_s);
-                let es_p = sat_vapor_pressure_pa(t_s + 0.1);
-                let des = (es_p - es) * 10.0;
+            // Strictly monotonic bisection for rime equilibrium T_s <= T_FREEZE
+            var t_lo = 180.0;
+            var t_hi = T_FREEZE;
+            for (var it = 0u; it < 26u; it = it + 1u) {
+                let mid = 0.5 * (t_lo + t_hi);
+                let es = sat_vapor_pressure_pa(mid);
                 let me = min(max(hm_coeff * (es - e_inf), 0.0), m_tot);
-                let dme = select(0.0, hm_coeff * des, hm_coeff * (es - e_inf) < m_tot && es > e_inf);
                 let m_ice = max(m_tot - me, 0.0);
-                let f_bal = h_c * (t_s - u.t_inf_k) + me * L_SUB
+                let f_bal = h_c * (mid - u.t_inf_k) + me * L_SUB
                     + m_imp * CP_WATER * (T_FREEZE - u.t_inf_k)
-                    - m_ice * (L_FUSION + CP_ICE * (T_FREEZE - t_s))
+                    - m_ice * (L_FUSION + CP_ICE * (T_FREEZE - mid))
                     - q_aero - q_anti - q_sens_in;
-                let df = h_c + dme * (L_SUB + L_FUSION) + m_ice * CP_ICE;
-                t_s = clamp(t_s - f_bal / max(df, 1.0), 180.0, T_FREEZE);
+                if f_bal < 0.0 {
+                    t_lo = mid;
+                } else {
+                    t_hi = mid;
+                }
             }
+            t_s = 0.5 * (t_lo + t_hi);
             m_evap = min(max(hm_coeff * (sat_vapor_pressure_pa(t_s) - e_inf), 0.0), m_tot);
             q_conv = h_c * (t_s - u.t_inf_k);
             q_evap = m_evap * L_SUB;
         } else {
-            n_freeze = n_raw;
+            n_freeze = clamp(q_cool_net / max(q_lat_max, 1.0e-15), 0.0, 1.0);
             t_s = T_FREEZE;
-            m_evap = min(m_evap_f, (1.0 - n_freeze) * m_tot);
+            m_evap = m_evap_f_eff;
             q_conv = q_conv_f;
-            q_evap = m_evap * L_EVAP;
+            q_evap = q_evap_f;
         }
     } else {
         // Dry surface recovery equilibrium

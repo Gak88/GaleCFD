@@ -207,7 +207,8 @@ pub fn solve_messinger_panel(
     let m_evap_f = (hm_coeff * (e_f - e_inf)).max(0.0);
 
     let q_conv_f = h_c * (T_FREEZE_K - cond.t_inf_k);
-    let q_evap_f = m_evap_f * L_EVAP_J_KG;
+    let m_evap_f_eff = m_evap_f.min(m_tot);
+    let q_evap_f = m_evap_f_eff * L_EVAP_J_KG;
     let q_sens_imp_f = m_imp * CP_WATER_J_KGK * (T_FREEZE_K - cond.t_inf_k);
     let q_sens_in_f = m_in * CP_WATER_J_KGK * (t_in_k - T_FREEZE_K);
 
@@ -216,33 +217,31 @@ pub fn solve_messinger_panel(
         (0.0, ts, 0.0, q_aero + q_anti, 0.0, IcingRegime::Dry)
     } else {
         let q_cool_net = q_conv_f + q_evap_f + q_sens_imp_f - q_aero - q_anti - q_sens_in_f;
-        let n_raw = q_cool_net / (m_tot * L_FUSION_J_KG);
-        if n_raw <= 0.0 {
-            // Wet unfrozen equilibrium T_s >= T_FREEZE
-            let mut ts = T_FREEZE_K + 1.0;
-            for _ in 0..24 {
-                let es = sat_vapor_pressure_pa(ts);
-                let des = (sat_vapor_pressure_pa(ts + 0.01) - es) * 100.0;
-                let me_raw = hm_coeff * (es - e_inf);
-                let me = me_raw.clamp(0.0, m_tot);
-                let dme = if me_raw > 0.0 && me_raw < m_tot {
-                    hm_coeff * des
-                } else {
-                    0.0
-                };
-                let f = h_c * (ts - cond.t_inf_k)
+        let q_lat_max = (m_tot - m_evap_f_eff).max(0.0) * L_FUSION_J_KG;
+        if q_cool_net <= 0.0 {
+            // Wet unfrozen equilibrium T_s >= T_FREEZE.
+            // Energy balance f(ts) is strictly monotonically increasing in ts, so guaranteed
+            // bisection converges to machine precision even across the dryout kink (me == m_tot)
+            // where undamped Newton oscillates in a 2-cycle!
+            let mut lo = T_FREEZE_K;
+            let t_dry_bound = cond.t_inf_k + (q_anti + q_aero) / h_c + 20.0;
+            let mut hi = t_dry_bound.clamp(500.0, 2500.0);
+            for _ in 0..56 {
+                let mid = 0.5 * (lo + hi);
+                let me = (hm_coeff * (sat_vapor_pressure_pa(mid) - e_inf)).clamp(0.0, m_tot);
+                let f = h_c * (mid - cond.t_inf_k)
                     + me * L_EVAP_J_KG
-                    + m_imp * CP_WATER_J_KGK * (ts - cond.t_inf_k)
-                    - m_in * CP_WATER_J_KGK * (t_in_k - ts)
+                    + m_imp * CP_WATER_J_KGK * (mid - cond.t_inf_k)
+                    - m_in * CP_WATER_J_KGK * (t_in_k - mid)
                     - q_aero
                     - q_anti;
-                let df = h_c + dme * L_EVAP_J_KG + m_tot * CP_WATER_J_KGK;
-                let step = f / df.max(1.0);
-                ts = (ts - step).clamp(T_FREEZE_K, 500.0);
-                if step.abs() < 1.0e-8 {
-                    break;
+                if f < 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
                 }
             }
+            let ts = 0.5 * (lo + hi);
             let me = (hm_coeff * (sat_vapor_pressure_pa(ts) - e_inf)).clamp(0.0, m_tot);
             (
                 0.0,
@@ -252,34 +251,28 @@ pub fn solve_messinger_panel(
                 me * L_EVAP_J_KG,
                 IcingRegime::WetUnfrozen,
             )
-        } else if n_raw >= 1.0 {
-            // Rime equilibrium T_s <= T_FREEZE
-            let mut ts = (cond.t_inf_k + 2.0).min(T_FREEZE_K);
-            for _ in 0..24 {
-                let es = sat_vapor_pressure_pa(ts);
-                let des = (sat_vapor_pressure_pa(ts + 0.01) - es) * 100.0;
-                let me_raw = hm_coeff * (es - e_inf);
-                let me = me_raw.clamp(0.0, m_tot);
-                let dme = if me_raw > 0.0 && me_raw < m_tot {
-                    hm_coeff * des
-                } else {
-                    0.0
-                };
+        } else if q_cool_net >= q_lat_max {
+            // Rime equilibrium T_s <= T_FREEZE via strictly monotonic bisection
+            let mut lo = 180.0_f64;
+            let mut hi = T_FREEZE_K;
+            for _ in 0..52 {
+                let mid = 0.5 * (lo + hi);
+                let me = (hm_coeff * (sat_vapor_pressure_pa(mid) - e_inf)).clamp(0.0, m_tot);
                 let m_ice = (m_tot - me).max(0.0);
-                let f = h_c * (ts - cond.t_inf_k)
+                let f = h_c * (mid - cond.t_inf_k)
                     + me * L_SUB_J_KG
                     + m_imp * CP_WATER_J_KGK * (T_FREEZE_K - cond.t_inf_k)
-                    - m_ice * (L_FUSION_J_KG + CP_ICE_J_KGK * (T_FREEZE_K - ts))
+                    - m_ice * (L_FUSION_J_KG + CP_ICE_J_KGK * (T_FREEZE_K - mid))
                     - q_aero
                     - q_anti
                     - q_sens_in_f;
-                let df = h_c + dme * (L_SUB_J_KG + L_FUSION_J_KG) + m_ice * CP_ICE_J_KGK;
-                let step = f / df.max(1.0);
-                ts = (ts - step).clamp(180.0, T_FREEZE_K);
-                if step.abs() < 1.0e-8 {
-                    break;
+                if f < 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
                 }
             }
+            let ts = 0.5 * (lo + hi);
             let me = (hm_coeff * (sat_vapor_pressure_pa(ts) - e_inf)).clamp(0.0, m_tot);
             (
                 1.0,
@@ -291,20 +284,13 @@ pub fn solve_messinger_panel(
             )
         } else {
             // Glaze ice at T_s = 273.15 K with partial freezing & downstream runback
-            let me = m_evap_f.min(m_tot);
-            // Recompute exact freezing fraction on non-evaporated water so mass + energy close simultaneously:
-            // q_conv_f + me*L_evap + q_sens_imp_f - q_aero - q_anti - q_sens_in_f = m_ice * L_fusion
-            let q_need =
-                (q_conv_f + me * L_EVAP_J_KG + q_sens_imp_f - q_aero - q_anti - q_sens_in_f)
-                    .max(0.0);
-            let avail = (m_tot - me).max(1.0e-15);
-            let n_eff = (q_need / (avail * L_FUSION_J_KG)).clamp(0.0, 1.0);
+            let n_eff = (q_cool_net / q_lat_max.max(1.0e-15)).clamp(0.0, 1.0);
             (
                 n_eff,
                 T_FREEZE_K,
-                me,
+                m_evap_f_eff,
                 q_conv_f,
-                me * L_EVAP_J_KG,
+                q_evap_f,
                 if n_eff >= 0.999 {
                     IcingRegime::Rime
                 } else {
@@ -434,9 +420,170 @@ pub fn solve_messinger_branch(
     }
 }
 
+/// Computes local convective heat-transfer coefficient `h_c [W/(m^2 K)]` along an airfoil or
+/// nacelle leading edge using Frössling stagnation theory (`Nu_D = 1.14 Re_D^0.5 Pr^0.4` based on
+/// freestream `u_inf_ms` and leading-edge diameter `D = 2 * r_le_m`), smoothly blending into a
+/// laminar boundary layer (`u_edge_ms`) and tripping to a turbulent boundary layer via the NASA
+/// LEWICE roughness Reynolds criterion (`Re_k = u_e * k_s / nu >= 600`) or natural transition
+/// (`Re_s >= 3.5e5`).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn airfoil_convective_hc_w_m2k(
+    s_m: f64,
+    r_le_m: f64,
+    u_inf_ms: f64,
+    u_edge_ms: f64,
+    rho_air: f64,
+    mu_air: f64,
+    k_air: f64,
+    pr: f64,
+    roughness_k_m: f64,
+) -> f64 {
+    let s = s_m.max(0.0);
+    let d_le = 2.0 * r_le_m.max(1.0e-4);
+    let u_inf = u_inf_ms.max(0.5);
+    let u_e = u_edge_ms.max(0.25 * u_inf);
+    let rho = rho_air.max(0.05);
+    let nu = mu_air.max(1.0e-9) / rho;
+    let k_f = k_air.max(1.0e-4);
+    let pr_clamped = pr.clamp(0.5, 2.0);
+
+    // 1. Exact Frössling stagnation-line cylinder correlation (Nu_D = 1.14 Re_D^0.5 Pr^0.4 using U_inf)
+    let re_d = u_inf * d_le / nu;
+    let h_stag = 1.14 * re_d.sqrt() * pr_clamped.powf(0.4) * k_f / d_le;
+    if s <= 1.0e-6 {
+        return h_stag;
+    }
+
+    // 2. Smooth harmonic blend from Frössling stagnation into laminar favorable-gradient BL
+    //    (Falkner-Skan / Smith-Spalding nose factor ~0.48 vs zero-gradient Blasius 0.332)
+    let re_s = (u_e * s / nu).max(10.0);
+    let h_lam_bl = 0.45 * re_s.sqrt() * pr_clamped.cbrt() * k_f / s;
+    let h_lam = (h_stag.powi(-2) + h_lam_bl.powi(-2)).powf(-0.5);
+
+    // 3. Turbulent boundary layer (smooth Chilton-Colburn + Kays-Crawford roughness augmentation)
+    let st_smooth = 0.0296 * re_s.max(1.0e3).powf(-0.2) * pr_clamped.powf(-2.0 / 3.0);
+    let rough_boost = if roughness_k_m > 1.0e-5 {
+        let re_k = u_e * roughness_k_m / nu;
+        // Kays-Crawford / LEWICE rough-wall Stanton enhancement only activates once roughness
+        // protrudes past the viscous sublayer (Re_k > 70; smooth thin water films stay ~1.0)
+        if re_k > 70.0 {
+            (1.0 + 0.14 * ((re_k - 70.0) / 150.0).ln_1p()).clamp(1.0, 1.85)
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+    let h_turb = (st_smooth * rough_boost * rho * CP_AIR_J_KGK * u_e).min(h_stag * 1.45);
+
+    // 4. Transition criterion: roughness-tripped (NASA LEWICE Re_k >= 600 past stagnation shoulder)
+    //    or natural/film-disturbed smooth-skin transition (Re_s >= 3.5e5 on wet heated airfoil)
+    let s_tr_nat = 3.5e5 * nu / u_e;
+    let s_tr_rough = if roughness_k_m > 1.0e-6 {
+        let re_k = u_e * roughness_k_m / nu;
+        if re_k >= 600.0 {
+            (0.45 * r_le_m).max(0.006)
+        } else {
+            let ratio = (600.0 / re_k.max(1.0)).min(1.0);
+            s_tr_nat * ratio.powf(0.75)
+        }
+    } else {
+        s_tr_nat
+    };
+    let s_tr = s_tr_nat.min(s_tr_rough).max(0.003);
+    let w_tr = ((s - 0.8 * s_tr) / (0.6 * s_tr).max(1.0e-4)).clamp(0.0, 1.0);
+    let w_smooth = w_tr * w_tr * (3.0 - 2.0 * w_tr);
+    (1.0 - w_smooth) * h_lam + w_smooth * h_turb
+}
+
+/// Evaluates one contiguous heated zone under a scaled physical anti-icing heat-flux distribution
+/// `q_i = max(q_rw_min_i, q_scale * w_i)` (with realistic nose-biased heater zoning
+/// `w_i = 0.55 + 0.90 * (beta_i / beta_max)` matching Al-Khalil / piccolo-tube heated pads),
+/// allowing liquid water from stagnation to run back and evaporate cleanly across the entire
+/// heated zone without unphysical stagnation flux spikes.
+/// Returns `(exit_runback_rate_kg_per_m_s, panel_results)`.
+fn eval_evaporative_heated_block(
+    block: &[SurfacePanelInput],
+    cond: &IcingConditions,
+    e_inf: f64,
+    runback_in_span0: f64,
+    t_in0: f64,
+    q_scale_w_m2: f64,
+) -> (f64, Vec<PanelIcingResult>) {
+    let beta_max = block
+        .iter()
+        .map(|p| p.beta.max(0.0))
+        .fold(0.0_f64, f64::max);
+    let mut runback_span = runback_in_span0;
+    let mut t_rb = t_in0;
+    let mut out = Vec::with_capacity(block.len());
+    let t_min_wet = T_FREEZE_K + 1.0;
+
+    for p in block {
+        let ds = p.ds_m.max(1.0e-6);
+        let m_in = runback_span / ds;
+        let m_imp = cond.lwc_kg_m3.max(0.0) * cond.u_inf_ms.max(0.0) * p.beta.max(0.0);
+        let m_tot = m_imp + m_in;
+        let mut p_eff = *p;
+        if m_tot <= 1.0e-12 {
+            // Surface already bone-dry aft of dryout within the heated zone
+            p_eff.q_anti_ice_w_m2 = 0.0;
+        } else {
+            let h_c = p.h_c_w_m2k.max(1.0);
+            let hm_coeff = (h_c / (CP_AIR_J_KGK * LEWIS_23)) * 0.622 / cond.p_inf_pa.max(1000.0);
+            let q_aero = h_c * p.recovery_factor * p.u_edge_ms.powi(2) / (2.0 * CP_AIR_J_KGK)
+                + 0.5 * m_imp * cond.u_inf_ms.powi(2);
+            // Minimum flux to stay ice-free (running-wet floor at +1 C)
+            let me_min = (hm_coeff * (sat_vapor_pressure_pa(t_min_wet) - e_inf)).clamp(0.0, m_tot);
+            let q_rw_floor = (h_c * (t_min_wet - cond.t_inf_k)
+                + me_min * L_EVAP_J_KG
+                + m_imp * CP_WATER_J_KGK * (t_min_wet - cond.t_inf_k)
+                - m_in * CP_WATER_J_KGK * (t_rb - t_min_wet)
+                - q_aero)
+                .max(0.0);
+            // Balanced evaporative flux weighting (gentle 1.15x nose bias vs 0.85x aft evaporation apron):
+            // keeps stagnation cool where h_c is highest and lets the aft heated zone dry out the runback film!
+            let w_i = if beta_max > 1.0e-9 {
+                0.85 + 0.30 * (p.beta.max(0.0) / beta_max)
+            } else {
+                1.0
+            };
+            // Never exceed exact local dryout flux on this panel (prevents wasting heat past dryout)
+            let e_dry = e_inf + m_tot / hm_coeff.max(1.0e-15);
+            let mut t_lo = T_FREEZE_K;
+            let mut t_hi = 420.0_f64;
+            for _ in 0..32 {
+                let mid = 0.5 * (t_lo + t_hi);
+                if sat_vapor_pressure_pa(mid) < e_dry {
+                    t_lo = mid;
+                } else {
+                    t_hi = mid;
+                }
+            }
+            let q_dry_cap = (h_c * (t_hi - cond.t_inf_k)
+                + m_tot * L_EVAP_J_KG
+                + m_imp * CP_WATER_J_KGK * (t_hi - cond.t_inf_k)
+                - m_in * CP_WATER_J_KGK * (t_rb - t_hi)
+                - q_aero)
+                .max(q_rw_floor);
+
+            p_eff.q_anti_ice_w_m2 = (q_scale_w_m2 * w_i).clamp(q_rw_floor, q_dry_cap);
+        }
+        let res = solve_messinger_panel(&p_eff, cond, m_in, t_rb);
+        runback_span = res.m_runback_out_kg_m2s * ds;
+        t_rb = res.t_surface_k;
+        out.push(res);
+    }
+    (runback_span, out)
+}
+
 /// Designs an Ice Protection System (IPS) over `panels` (`panel.heated_zone == true` marks heated pads),
 /// solving exact minimum `q_anti_ice(s)` `[W/m^2]` and total power `[kW/m span]` for `RunningWet`
-/// or `FullyEvaporative`, and marching aft unheated panels to flag any **runback / barrier ice**!
+/// or zone-integrated `FullyEvaporative` (water film evaporates completely by the exit of each
+/// contiguous heated zone, matching NASA ANTICE / Al-Khalil wind-tunnel evaporative physics without
+/// artificial per-panel stagnation flux spikes), and marching aft unheated panels to flag any
+/// **runback / barrier ice**!
 /// If `skin_r_th_m2k_w` (e.g. `t_skin / k_skin + 1 / h_bleed`) is supplied, also computes the
 /// required hot-air bleed temperature `T_bleed [K]`.
 #[must_use]
@@ -450,12 +597,106 @@ pub fn design_anti_icing_ips(
     let mut results = Vec::with_capacity(panels.len());
     let mut runback_rate_span = 0.0_f64;
     let mut t_runback = T_FREEZE_K;
+    let mut heated_runback_active = false;
     let mut power_w_per_m = 0.0_f64;
     let mut peak_flux = 0.0_f64;
     let mut max_runback_ice_m = 0.0_f64;
     let mut peak_bleed_k = 0.0_f64;
 
-    for p in panels {
+    let mut idx = 0usize;
+    while idx < panels.len() {
+        // Zone-integrated FullyEvaporative solver for each contiguous heated block `[idx..end]`
+        if mode == IpsMode::FullyEvaporative && panels[idx].heated_zone {
+            let start = idx;
+            while idx < panels.len() && panels[idx].heated_zone {
+                idx += 1;
+            }
+            let block = &panels[start..idx];
+            let block_water: f64 = runback_rate_span
+                + block
+                    .iter()
+                    .map(|p| {
+                        cond.lwc_kg_m3.max(0.0)
+                            * cond.u_inf_ms.max(0.0)
+                            * p.beta.max(0.0)
+                            * p.ds_m.max(1.0e-6)
+                    })
+                    .sum::<f64>();
+
+            let block_results = if block_water <= 1.0e-12 {
+                let (_, res) = eval_evaporative_heated_block(
+                    block,
+                    cond,
+                    e_inf,
+                    runback_rate_span,
+                    t_runback,
+                    0.0,
+                );
+                res
+            } else {
+                // Bisect minimum nominal heat flux scale q_scale [W/m^2] so that liquid runback
+                // exiting the heated zone is strictly zero (100% evaporation over the heated zone).
+                let mut lo = 0.0_f64;
+                let mut hi = 20_000.0_f64;
+                // Expand upper bound dynamically if severe icing requires higher flux
+                for _ in 0..14 {
+                    let (exit_rb, _) = eval_evaporative_heated_block(
+                        block,
+                        cond,
+                        e_inf,
+                        runback_rate_span,
+                        t_runback,
+                        hi,
+                    );
+                    if exit_rb <= 1.0e-11 {
+                        break;
+                    }
+                    hi *= 2.0;
+                }
+                for _ in 0..48 {
+                    let mid = 0.5 * (lo + hi);
+                    let (exit_rb, _) = eval_evaporative_heated_block(
+                        block,
+                        cond,
+                        e_inf,
+                        runback_rate_span,
+                        t_runback,
+                        mid,
+                    );
+                    if exit_rb > 1.0e-11 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let (_, res) = eval_evaporative_heated_block(
+                    block,
+                    cond,
+                    e_inf,
+                    runback_rate_span,
+                    t_runback,
+                    hi,
+                );
+                res
+            };
+
+            for (p, res) in block.iter().zip(block_results) {
+                let ds = p.ds_m.max(1.0e-6);
+                power_w_per_m += res.q_anti_ice_w_m2 * ds;
+                peak_flux = peak_flux.max(res.q_anti_ice_w_m2);
+                if let Some(r_th) = skin_r_th_m2k_w {
+                    peak_bleed_k = peak_bleed_k.max(res.t_surface_k + res.q_anti_ice_w_m2 * r_th);
+                }
+                runback_rate_span = res.m_runback_out_kg_m2s * ds;
+                t_runback = res.t_surface_k;
+                heated_runback_active = runback_rate_span > 1.0e-10;
+                results.push(res);
+            }
+            continue;
+        }
+
+        let p = &panels[idx];
+        idx += 1;
         let ds = p.ds_m.max(1.0e-6);
         let m_in = runback_rate_span / ds;
         let m_imp = cond.lwc_kg_m3.max(0.0) * cond.u_inf_ms.max(0.0) * p.beta.max(0.0);
@@ -479,31 +720,7 @@ pub fn design_anti_icing_ips(
                         - q_aero;
                     q_need.max(0.0)
                 }
-                IpsMode::FullyEvaporative => {
-                    if m_tot <= 1.0e-12 {
-                        0.0
-                    } else {
-                        // Invert saturation vapor pressure for T_evap where hm_coeff * (e_sat(T) - e_inf) = m_tot
-                        let e_req = e_inf + m_tot / hm_coeff.max(1.0e-15);
-                        let mut lo = T_FREEZE_K;
-                        let mut hi = 420.0_f64;
-                        for _ in 0..48 {
-                            let mid = 0.5 * (lo + hi);
-                            if sat_vapor_pressure_pa(mid) < e_req {
-                                lo = mid;
-                            } else {
-                                hi = mid;
-                            }
-                        }
-                        let t_evap = hi;
-                        let q_need = h_c * (t_evap - cond.t_inf_k)
-                            + m_tot * L_EVAP_J_KG
-                            + m_imp * CP_WATER_J_KGK * (t_evap - cond.t_inf_k)
-                            - m_in * CP_WATER_J_KGK * (t_runback - t_evap)
-                            - q_aero;
-                        q_need.max(0.0)
-                    }
-                }
+                IpsMode::FullyEvaporative => unreachable!(),
             };
             p_eff.q_anti_ice_w_m2 = q_req;
             power_w_per_m += q_req * ds;
@@ -515,8 +732,14 @@ pub fn design_anti_icing_ips(
             if let Some(r_th) = skin_r_th_m2k_w {
                 peak_bleed_k = peak_bleed_k.max(res.t_surface_k + res.q_anti_ice_w_m2 * r_th);
             }
-        } else if res.ice_thickness_m > 1.0e-5 {
-            max_runback_ice_m = max_runback_ice_m.max(res.ice_thickness_m);
+            heated_runback_active = res.m_runback_out_kg_m2s * ds > 1.0e-10;
+        } else if heated_runback_active && res.m_runback_in_kg_m2s > 1.0e-9 {
+            if res.ice_thickness_m > 1.0e-5 {
+                max_runback_ice_m = max_runback_ice_m.max(res.ice_thickness_m);
+            }
+            if res.m_runback_out_kg_m2s * ds <= 1.0e-10 {
+                heated_runback_active = false;
+            }
         }
         runback_rate_span = res.m_runback_out_kg_m2s * ds;
         t_runback = res.t_surface_k;
@@ -532,6 +755,120 @@ pub fn design_anti_icing_ips(
         max_runback_ice_mm: max_runback_ice_m * 1000.0,
         required_bleed_temp_k: skin_r_th_m2k_w.map(|_| peak_bleed_k),
     }
+}
+
+/// Solves a Messinger surface branch coupled with **1D chordwise metallic skin conduction**
+/// (`q_cond(s) = d/ds(k_skin * t_skin * dT_s/ds)`, NASA ANTICE / Al-Khalil heated erosion-shield
+/// physics) using an unconditionally stable implicit Thomas tridiagonal linear solver.
+/// Reduces identically to [`solve_messinger_branch`] when `k_skin * t_skin <= 0`.
+#[must_use]
+pub fn solve_messinger_branch_coupled_skin(
+    panels: &[SurfacePanelInput],
+    cond: &IcingConditions,
+    skin_k_w_mk: f64,
+    skin_thickness_m: f64,
+) -> BranchIcingResult {
+    let kt = skin_k_w_mk.max(0.0) * skin_thickness_m.max(0.0);
+    if panels.len() < 2 || kt <= 1.0e-9 {
+        return solve_messinger_branch(panels, cond);
+    }
+
+    let n = panels.len();
+    let mut cur = solve_messinger_branch(panels, cond);
+    let mut t_skin: Vec<f64> = cur.panels.iter().map(|r| r.t_surface_k).collect();
+    let mut eff_panels: Vec<SurfacePanelInput> = panels.to_vec();
+
+    // Unconditionally stable implicit Thomas tridiagonal solver for chordwise skin temperature:
+    //   (h_eff_i + g_l + g_r) * T_i - g_l * T_{i-1} - g_r * T_{i+1} = h_eff_i * T_messinger_i
+    // where h_eff_i = h_c_i + d(q_evap)/dT is the local linearized surface film conductance.
+    let mut a = vec![0.0_f64; n];
+    let mut b = vec![0.0_f64; n];
+    let mut c = vec![0.0_f64; n];
+    let mut d = vec![0.0_f64; n];
+
+    for _iter in 0..24 {
+        // 1. Implicitly diffuse skin temperature using local linearized surface conductance
+        for i in 0..n {
+            let ds_i = panels[i].ds_m.max(1.0e-6);
+            let h_c = panels[i].h_c_w_m2k.max(1.0);
+            let t_m = cur.panels[i].t_surface_k.clamp(180.0, 500.0);
+            // Effective tangent conductance including evaporation/phase-change stiffness
+            let h_eff = if cur.panels[i].regime == IcingRegime::Glaze {
+                h_c * 8.0 // Latent-heat pinning near 0 C during partial glaze freezing
+            } else {
+                let des = (sat_vapor_pressure_pa(t_m + 0.1) - sat_vapor_pressure_pa(t_m)) * 10.0;
+                let hm = (h_c / (CP_AIR_J_KGK * LEWIS_23)) * 0.622 / cond.p_inf_pa.max(1000.0);
+                let h_ev = if cur.panels[i].m_evap_kg_m2s > 1.0e-10
+                    && cur.panels[i].m_runback_out_kg_m2s > 1.0e-10
+                {
+                    hm * des * L_EVAP_J_KG
+                } else {
+                    0.0
+                };
+                h_c + h_ev
+            };
+
+            let g_l = if i > 0 {
+                let d_s = 0.5 * (panels[i - 1].ds_m.max(1.0e-6) + ds_i);
+                kt / (ds_i * d_s)
+            } else {
+                0.0
+            };
+            let g_r = if i + 1 < n {
+                let d_s = 0.5 * (ds_i + panels[i + 1].ds_m.max(1.0e-6));
+                kt / (ds_i * d_s)
+            } else {
+                0.0
+            };
+            a[i] = -g_l;
+            b[i] = h_eff + g_l + g_r;
+            c[i] = -g_r;
+            d[i] = h_eff * t_m;
+        }
+
+        // Thomas forward sweep (strictly diagonally dominant -> zero pivoting needed)
+        for i in 1..n {
+            let m = a[i] / b[i - 1].max(1.0e-12);
+            b[i] -= m * c[i - 1];
+            d[i] -= m * d[i - 1];
+        }
+        let mut t_new = vec![0.0_f64; n];
+        t_new[n - 1] = (d[n - 1] / b[n - 1].max(1.0e-12)).clamp(180.0, 500.0);
+        for i in (0..(n - 1)).rev() {
+            t_new[i] = ((d[i] - c[i] * t_new[i + 1]) / b[i].max(1.0e-12)).clamp(180.0, 500.0);
+        }
+
+        let mut max_dt = 0.0_f64;
+        for i in 0..n {
+            let tn = 0.5 * t_skin[i] + 0.5 * t_new[i];
+            max_dt = max_dt.max((tn - t_skin[i]).abs());
+            t_skin[i] = tn;
+        }
+
+        // 2. Compute exact conservative lateral heat flux redistribution q_cond_i (sum q_cond_i * ds_i == 0!)
+        for i in 0..n {
+            let ds_i = panels[i].ds_m.max(1.0e-6);
+            let f_l = if i > 0 {
+                let d_s = 0.5 * (panels[i - 1].ds_m.max(1.0e-6) + ds_i);
+                kt * (t_skin[i - 1] - t_skin[i]) / d_s
+            } else {
+                0.0
+            };
+            let f_r = if i + 1 < n {
+                let d_s = 0.5 * (ds_i + panels[i + 1].ds_m.max(1.0e-6));
+                kt * (t_skin[i + 1] - t_skin[i]) / d_s
+            } else {
+                0.0
+            };
+            let q_cond = (f_l + f_r) / ds_i;
+            eff_panels[i].q_anti_ice_w_m2 = (panels[i].q_anti_ice_w_m2 + q_cond).max(0.0);
+        }
+        cur = solve_messinger_branch(&eff_panels, cond);
+        if max_dt < 0.05 {
+            break;
+        }
+    }
+    cur
 }
 
 #[repr(C)]
@@ -826,5 +1163,105 @@ mod tests {
         );
         assert!(evap.required_power_kw_per_m > rw.required_power_kw_per_m * 1.5);
         assert!(evap.required_bleed_temp_k.unwrap() > rw.required_bleed_temp_k.unwrap());
+    }
+
+    #[test]
+    fn high_flux_evaporation_monotonic_and_coupled_skin_stable() {
+        // Guard against undamped Newton 2-cycle oscillation at high anti-icing heat fluxes
+        // (25..150 kW/m^2) and verify unconditional stability of implicit Thomas skin conduction.
+        let r_le = 0.0145_f64;
+        let u_inf = 89.4_f64;
+        let cond = IcingConditions {
+            t_inf_k: 251.35, // -21.8 C (NASA IRT Al-Khalil Case 67A/67B)
+            p_inf_pa: 90_000.0,
+            u_inf_ms: u_inf,
+            lwc_kg_m3: 0.55e-3,
+            mvd_um: 20.0,
+            relative_humidity: 1.0,
+            exposure_s: 360.0,
+        };
+        let rho_air = cond.p_inf_pa / (287.05 * cond.t_inf_k);
+        let ds = 0.005_f64;
+        let base_panels: Vec<SurfacePanelInput> = (0..24)
+            .map(|i| {
+                let s = (i as f64 + 0.5) * ds;
+                let u_e = u_inf * (0.35 + 0.80 * (1.0 - (-s / 0.02).exp()));
+                let h_c = airfoil_convective_hc_w_m2k(
+                    s, r_le, u_inf, u_e, rho_air, 1.60e-5, 0.0235, 0.71, 4.0e-5,
+                );
+                let beta = if s < 0.040 {
+                    0.60 * (1.0 - (s / 0.040).powf(1.6)).max(0.0)
+                } else {
+                    0.0
+                };
+                SurfacePanelInput {
+                    s_m: s,
+                    ds_m: ds,
+                    beta,
+                    h_c_w_m2k: h_c,
+                    u_edge_ms: u_e,
+                    recovery_factor: 0.87,
+                    q_anti_ice_w_m2: 0.0,
+                    heated_zone: s <= 0.072,
+                }
+            })
+            .collect();
+
+        // 1. Strictly non-decreasing evaporation fraction as uniform heater flux increases
+        let mut prev_evap = 0.0_f64;
+        for q_kw in [15.0_f64, 25.0, 35.0, 45.0, 60.0, 90.0, 140.0] {
+            let p_q: Vec<SurfacePanelInput> = base_panels
+                .iter()
+                .map(|p| {
+                    let mut c = *p;
+                    if c.heated_zone {
+                        c.q_anti_ice_w_m2 = q_kw * 1000.0;
+                    }
+                    c
+                })
+                .collect();
+            let br = solve_messinger_branch(&p_q, &cond);
+            let evap_frac = br.total_evap_mass_kg_per_m / br.total_imp_mass_kg_per_m.max(1.0e-12);
+            assert!(
+                evap_frac + 1.0e-6 >= prev_evap,
+                "Evaporation dropped non-monotonically at q={q_kw} kW/m^2 ({evap_frac:.4} < {prev_evap:.4})"
+            );
+            assert!(br.max_energy_residual_pct < 0.05);
+            prev_evap = evap_frac;
+        }
+        assert!(
+            prev_evap > 0.99,
+            "High heat flux must evaporate >99% of water"
+        );
+
+        // 2. Zone-integrated FullyEvaporative keeps peak flux near NASA IRT Case 67A (~46.4 kW/m^2)
+        let evap = design_anti_icing_ips(&base_panels, &cond, IpsMode::FullyEvaporative, None);
+        assert!(!evap.has_runback_ice);
+        assert_eq!(evap.max_runback_ice_mm, 0.0);
+        assert!(
+            evap.peak_flux_w_m2 < 65_000.0,
+            "Zone-integrated evaporative peak flux should stay realistic (<65 kW/m^2), got {:.1} kW/m^2",
+            evap.peak_flux_w_m2 * 1.0e-3
+        );
+
+        // 3. Implicit Thomas 1D skin conduction remains finite & bounded even for high-k aluminum (160 W/mK)
+        let p_hot: Vec<SurfacePanelInput> = base_panels
+            .iter()
+            .map(|p| {
+                let mut c = *p;
+                if c.heated_zone {
+                    c.q_anti_ice_w_m2 = 40_000.0;
+                }
+                c
+            })
+            .collect();
+        let coupled = solve_messinger_branch_coupled_skin(&p_hot, &cond, 160.0, 0.002);
+        for r in &coupled.panels {
+            assert!(
+                r.t_surface_k.is_finite() && r.t_surface_k >= 180.0 && r.t_surface_k <= 500.0,
+                "Coupled skin temperature diverged: {}",
+                r.t_surface_k
+            );
+        }
     }
 }

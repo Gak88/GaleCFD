@@ -228,7 +228,7 @@ pub fn handle_jsonrpc_request(body: &str, gpu: Option<&GpuContext>) -> String {
     let method = extract_json_str(body, "method").unwrap_or_default();
     match method.as_str() {
         "galecfd.version" => format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"major\":1,\"minor\":8,\"patch\":0,\"engine\":\"GaleCFD\"}}}}"
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"major\":1,\"minor\":2,\"patch\":0,\"engine\":\"GaleCFD\"}}}}"
         ),
         "galecfd.atmosphere" => {
             let alt = extract_json_f64(body, "altitude_km").unwrap_or(0.0);
@@ -327,7 +327,12 @@ pub fn serve_rpc_worker(bind_addr: &str, max_requests: Option<usize>) -> Result<
             }
         }
         let resp_body = if request_line.starts_with("GET /health") {
-            "{\"status\":\"ok\",\"engine\":\"GaleCFD\",\"version\":\"1.8.0\"}".to_string()
+            concat!(
+                "{\"status\":\"ok\",\"engine\":\"GaleCFD\",\"version\":\"",
+                env!("CARGO_PKG_VERSION"),
+                "\"}"
+            )
+            .to_string()
         } else {
             let mut body_buf = vec![0u8; content_len];
             let _ = reader.read_exact(&mut body_buf);

@@ -5,8 +5,7 @@
   Implemented in Rust and WGSL (<code>wgpu</code>) for Vulkan, Metal, DirectX 12, and browser WebGPU.</p>
 
   <p>
-    <a href="https://github.com/Gak88/GaleCFD/releases"><img src="https://img.shields.io/badge/release-v1.0.2-2f81f7?style=flat-square" alt="Release v1.0.2" /></a>
-    <a href="https://github.com/Gak88/GaleCFD/releases/tag/v1.1.0-beta.2"><img src="https://img.shields.io/badge/pre--release-v1.1.0--beta.2-d29922?style=flat-square" alt="Pre-release v1.1.0-beta.2" /></a>
+    <a href="https://github.com/Gak88/GaleCFD/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/release-v1.2.0-2f81f7?style=flat-square" alt="Release v1.2.0" /></a>
     <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-3fb950?style=flat-square" alt="License MIT OR Apache-2.0" /></a>
     <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Windows%20%C2%B7%20macOS%20%C2%B7%20WebGPU-8957e5?style=flat-square" alt="Platforms" />
     <img src="https://img.shields.io/badge/stack-Rust%20%2B%20wgpu%20%2B%20WGSL-f0883e?style=flat-square" alt="Rust + wgpu" />
@@ -15,13 +14,13 @@
   <p>
     <strong><a href="https://gak88.github.io/GaleCFD/">WebGPU Browser Demo</a></strong>
     &nbsp;&bull;&nbsp;
-    <strong><a href="https://github.com/Gak88/GaleCFD/releases">Download v1.0.2 (Stable)</a></strong>
-    &nbsp;&bull;&nbsp;
-    <a href="https://github.com/Gak88/GaleCFD/releases/tag/v1.1.0-beta.2">Pre-release v1.1.0-beta.2 (experimental/v1.1)</a>
+    <strong><a href="https://github.com/Gak88/GaleCFD/releases/tag/v1.2.0">Download v1.2.0</a></strong>
     &nbsp;&bull;&nbsp;
     <a href="docs/INSTALL.md">Installation Guide</a>
     &nbsp;&bull;&nbsp;
     <a href="#cad-plugins">CAD Integrations</a>
+    &nbsp;&bull;&nbsp;
+    <a href="#roadmap">Roadmap</a>
     &nbsp;&bull;&nbsp;
     <a href="#support-galecfd">Support</a>
   </p>
@@ -99,7 +98,7 @@
 | **FluidX3D** | Non-commercial / commercial | Automated Cartesian LBM | OpenCL | No | Batch multi-GPU LBM research |
 | **XFOIL / XFLR5** | Open Source (`GPL`) | 2D viscous-inviscid panels | CPU | No | Low-Re 2D airfoil polars and lifting-line analysis |
 
-*Scope note:* GaleCFD (`experimental/v1.1`, `v1.1.0-beta.2`) solves isothermal incompressible-limit subsonic flows (`Ma < 0.3`) across gases, water, and liquid coolants via the Lattice Boltzmann Method, and provides atmospheric density/mean-free-path and Knudsen regime classification up to `1500 km`. Dedicated rarefied/DSMC solvers (`70–1500 km`), thermal energy transport (`-100..+1000 °C`), ice accretion, and subsonic compressibility (`Ma ≤ 0.65`) follow in subsequent `1.x` milestones below.
+*Scope note:* GaleCFD `v1.2.0` provides an incompressible-limit 3D/2D Lattice Boltzmann core (`Ma < 0.3`) together with modular GPU/CPU physics subsystems for thermal transport (`-100..+1000 °C`, CHT), R&D analytics, icing & anti-icing (`IPS`), rotating machinery, shock-free subsonic compressibility (`Ma ≤ 0.65`), rarefied/orbital flows (`70–1500 km`), sparse/AMR/1-way FSI, and shape optimization. It is designed for rapid GPU engineering estimation rather than certification-grade analysis: several modules are validated against experimental and analytical datasets, while broader experimental validation and deep 3D GUI wiring continue iteratively. Critical results should always be cross-checked experimentally or in dedicated reference solvers. Transonic and supersonic shock-capturing flows (`Ma > 0.65`) are planned for future work.
 
 ---
 
@@ -113,11 +112,11 @@
   ```bash
   curl -fsSL https://raw.githubusercontent.com/Gak88/GaleCFD/main/packaging/install.sh | bash
   ```
-- **Ubuntu / Debian / Mint (`.deb`):** `sudo apt install ./galecfd_1.0.2_amd64.deb` ([Releases](https://github.com/Gak88/GaleCFD/releases))
-- **Fedora / openSUSE (`.rpm`):** `sudo dnf install ./galecfd-1.0.2-1.x86_64.rpm` ([Releases](https://github.com/Gak88/GaleCFD/releases))
+- **Ubuntu / Debian / Mint (`.deb`):** `sudo apt install ./galecfd_1.2.0_amd64.deb` ([Releases](https://github.com/Gak88/GaleCFD/releases))
+- **Fedora / openSUSE (`.rpm`):** `sudo dnf install ./galecfd-1.2.0-1.x86_64.rpm` ([Releases](https://github.com/Gak88/GaleCFD/releases))
 - **Arch / AppImage / Flatpak:** Packages and build manifests are documented in [docs/INSTALL.md](docs/INSTALL.md).
-- **Windows 10/11:** Install `GaleCFD-1.0.2-x86_64.msi` or extract the portable `.zip` from [Releases](https://github.com/Gak88/GaleCFD/releases).
-- **macOS (Apple Silicon &amp; Intel):** Mount `GaleCFD-1.0.2-arm64.dmg` (or `x86_64.dmg`) and move **GaleCFD.app** to `/Applications`.
+- **Windows 10/11:** Install `GaleCFD-1.2.0-x86_64.msi` or extract the portable `.zip` from [Releases](https://github.com/Gak88/GaleCFD/releases).
+- **macOS (Apple Silicon &amp; Intel):** Mount `GaleCFD-1.2.0-arm64.dmg` (or `x86_64.dmg`) and move **GaleCFD.app** to `/Applications`.
 
 ### 2. Simulation Workflow
 
@@ -164,7 +163,7 @@ galecfd --stl chassis.stl --mode internal --fan custom --fan-diameter-mm 92 --fa
 # High-altitude aerodynamic run from a saved .galecfd project at 45 km
 galecfd --project mission.galecfd --altitude-km 45 --steps 2500 --screenshot strat.png
 
-# Automated 9-benchmark validation suite, extended physics audit, and GPU bandwidth benchmark
+# Automated 56-benchmark validation suite, extended physics audit, and GPU bandwidth benchmark
 galecfd --validate
 galecfd --physics-audit
 galecfd --bench
@@ -192,35 +191,36 @@ GaleCFD is verified against analytical Navier–Stokes solutions, wind-tunnel re
 - **Turbulent Cylinder Wake:** `Re = 3900` circular cylinder yields $C_d = 1.014$, Strouhal number $St = 0.216$, and base suction $-C_{p,b} = 0.935$ (cf. Parnaudeau et al. 2008).
 - **Cambered Airfoils &amp; Multi-Element High-Lift:** 2:1 nested refinement reproduces `NACA 2412` / `NACA 4412` zero-AoA camber lift and high-AoA stall drop (`1.67 → 1.61`), `Eppler E387` low-Re trends, and slotted-flap high-lift increment ($C_l = 2.04$).
 - **Ground-Vehicle Aerodynamics (`MovingBelt`):** 3-level nested ERCOFTAC Ahmed body obtains $C_d(25^\circ) = 0.324$ vs $C_d(35^\circ) = 0.312$, reproducing the critical rear-slant drag transition ($\Delta C_d = +0.012$).
-- **Fan P–Q Coupling, Stage-1 Subsystems &amp; Compute Throughput:** Orifice throttling on a `4028` fan matches the reference P–Q curve within `1.3%–1.8%`. In `v1.1.0-beta.2`, the automated 9-benchmark `--validate` suite passes all cases: `0–1500 km` atmosphere profile (`0.006%` error vs GOST 4401-81 / US76), Darcy–Forchheimer + `45°` anisotropic porous slab (`0.02%` linear / `0.28%` quadratic in F32, `0.10%` in F16, deflection `|uy/ux| = 1.001`), water dual intake/exhaust fan scaling (`814.9× ΔP`), `FluxPlane` mass conservation (`0.030%` max error across F32/F16, `0.011%` F16 drift), and scalar/`3MF`/`.galecfd` transport (`c ∈ [0, 1]`). Single-GPU update rates reach `4,841–7,889 MLUPS/s` (`up to 736 GB/s`, `89%–109%` roofline) and `5,208 MLUPS/s` at **103.8M cells** (`768×384×352 F16`).
+- **Fan P–Q Coupling, Anti-Icing, Modular Suite &amp; Compute Throughput:** Orifice throttling on a `4028` fan matches the reference P–Q curve within `1.3%–1.8%`. Anti-icing sizing (`galecfd-multiphase`) is validated against NASA Lewis/Glenn IRT experimental Cases 22B, 22A, 67B, and 67A (Al-Khalil 1997, `9.16%` mean error) and NASA TM-105743 glaze/rime tests with `0.00%` GPU↔CPU Messinger parity. The automated 56-benchmark `galecfd --validate` suite covers core aerodynamics, `0–1500 km` atmosphere (`0.006%` vs GOST 4401-81 / US76), Darcy–Forchheimer + `45°` anisotropic porous media, water dual intake/exhaust fans (`814.9× ΔP`), `FluxPlane` mass conservation (`0.030%` max error), and all modular physics crates. Single-GPU update rates reach `4,841–7,889 MLUPS/s` (`up to 736 GB/s`, `89%–109%` roofline) and `5,208 MLUPS/s` at **103.8M cells** (`768×384×352 F16`).
 
 Detailed tables, CSV outputs, and methodology are archived in [docs/VALIDATION.md](docs/VALIDATION.md) and [docs/PHYSICS_AUDIT.md](docs/PHYSICS_AUDIT.md).
 
 <details>
 <summary><strong>Solver and Software Architecture</strong></summary>
 
-- **`crates/aero-core` &amp; `shaders/`:** In-place AA-pattern `D3Q19` kernel (`152 B/cell/step` F32, `76 B/cell/step` F16 split storage), Dynamic HRR-Cumulant collision with exact Guo forcing, TVD 2nd-order Quadratic Bouzidi curved wall boundaries, WALE SGS + Exchange-Point Slip WMLES, conservative 2:1 `NestedGridSolver` with moving-ground continuity, Momentum Exchange Method (`MEM`), and ~50 P–Q fan models (`fans.rs`).
-- **`crates/aero-geo`:** Binary/ASCII `.stl` and `.obj` parsers, pure-Rust `.dxf` (R12–R2018) and `.svg` vector parser (`vector2d.rs`) with Eberly hole-bridging ear-clipping extrusion, and parallel Flat Linear BVH SDF voxelization.
-- **`crates/aero-render`:** Interactive 3D camera, $C_p$ surface shading with double-sided cutaway clipping, X/Y/Z scalar slices, 200k RK2 streamline ribbons, volumetric Q-criterion vortex raymarching, and headless PNG/GIF export.
+- **Layer 0 (pure CPU):** `galecfd-atmosphere` (`0–1500 km` ISA/US76/NRLMSISE-00 + Knudsen), `galecfd-fluids`, `galecfd-fans` (~50 P–Q models), `galecfd-geo` (`.stl`, `.obj`, `.3mf`, `.dxf`, `.svg`, `.step`/`.iges`, parallel Flat Linear BVH SDF), and `galecfd-project` (`.galecfd` serialization).
+- **Layer 1 (GPU Core &amp; Render):** `galecfd-gpu` (`SimulationWorld`, `PhysicsModule`, 6-phase scheduler, VRAM pre-flight), `galecfd-lbm` + `shaders/` (in-place AA `D3Q19` HRR-Cumulant, Guo forcing, TVD 2nd-order Quadratic Bouzidi, WALE / Slip WMLES, 2:1 `NestedGridSolver`, `MEM`), and `galecfd-render` (3D viewport, $C_p$, slices, 200k streamlines, volumetric Q-criterion, PNG/GIF capture).
+- **Layer 2 (Physics Modules &amp; Apps):** `galecfd-internal`, `galecfd-transport`, `galecfd-thermal`, `galecfd-analytics`, `galecfd-multiphase`, `galecfd-rotors`, `galecfd-rarefied`, `galecfd-fsi`, `galecfd-opt`, plus `galecfd-ffi` / `galecfd-py` / `galecfd-wasm-sdk`, `galecfd-cli`, and `galecfd-gui`.
 
 </details>
 
 ---
 
-## Roadmap (`1.x`)
+<h2 id="roadmap">Roadmap</h2>
 
-Each milestone in the `1.x` series implements a dedicated physical or engineering subsystem verified through automated `--validate` benchmarks:
+Subsystems are listed in rollout order together with their current implementation status:
 
-| Milestone | Scope | Key Capabilities |
-| :--- | :--- | :--- |
-| **`v1.1` *(Pre-release `v1.1.0-beta.2` on `experimental/v1.1`)*** | **Multi-Body Assemblies, Fluid Properties and Atmospheric Model (`0–1500 km`)** | Multi-body `SceneTree` assemblies and `.3mf` import (`<components>` + Production Extension `p:path`), multi-fan $P\text{–}Q(\rho)$ density scaling (`Intake`/`Exhaust`), isotropic/anisotropic porous media (`F32`/`F16` + nested grids), `0–1500 km` atmospheric profile with Knudsen regime detection, water/coolant/gas properties, duct `MassFlow`/`Pressure` BCs, TVD passive scalar + RH%, `FluxPlane` / `LineRake` / `PointProbe` probes, 3D `ClipBox`, and `.galecfd` project serialization |
-| **`v1.2`** | **Thermal Transport (`-100..+1000 °C`), Buoyancy and Conjugate Heat Transfer (CHT)** | Thermal `D3Q7` energy solver with arbitrary 3D gravity vector $\vec{g}$ (including upward $+g_y$ and microgravity `0g`), temperature-dependent transport properties, Low-Mach variable-density thermal flows, solid `CHT`, thermal contact resistance, and surface radiation ($\varepsilon\sigma T^4$) |
-| **`v1.3`** | **Post-Processing, Verification Metrics and Parametric Sweeps** | Plot diagnostics ($C_p$, $C_f$, $y^+$, $h$, $Nu$, $u^+(y^+)$, FFT/Strouhal, Richardson **GCI** discretization uncertainty), ParaView VTK and SVG/PDF/LaTeX export, A/B case comparison, warm-started polar/parametric sweeps, 6-DoF part transforms, and `.step`/`.iges` import |
-| **`v1.4`** | **Dispersed Multiphase Transport, Ice Accretion and Anti-Icing Systems** | GPU Lagrangian/Eulerian droplet and particle tracking, local collection efficiency $\beta(s)$, Messinger glaze/rime icing with runback water film, 3D accreted-ice geometry updates, and electro-thermal / bleed-air anti-icing power sizing |
-| **`v1.5`** | **Actuator Models, Rotating Frames (`MRF` / `Sliding Mesh`) and Moving Boundaries** | Actuator Disk (`BEMT`) and Actuator Line rotor models, rotating wheel boundary conditions over `Moving Belt`, `MRF` and GPU `Sliding Mesh` for 3D fan/impeller/pump blades, and prescribed rigid-body motion |
-| **`v1.6`** | **Subsonic Compressibility (`Ma ≤ 0.65`), Aeroacoustics and Rarefied Flows (`70–1500 km`)** | Hybrid compressible HRR-CLBM up to `Ma = 0.65` (strictly shock-free subsonic) for high-speed UAVs and thermal ducts, $\gamma\text{–}Re_\theta$ laminar-turbulent transition, FW-H aeroacoustics (`dB(A)` + acoustic beamforming), and `70–1500 km` rarefied flight (Maxwell Slip, GPU `DSMC`, BVH `FMF` orbital drag and heating) |
-| **`v1.7`** | **Sparse Block Grids, Dynamic AMR, Multi-GPU, 6-DoF and One-Way FSI** | Sparse `8³` brick LBM (`2–4×` VRAM reduction), flow-adaptive AMR, Multi-GPU execution (Vulkan), `1-Way FSI` surface load export (`CalculiX`/FreeCAD FEM/VTK), coupled `6-DoF` rigid-body flight dynamics, and `ABL` urban wind / `PMV-PPD` thermal comfort |
-| **`v1.8`** | **Language Bindings (SDKs), Shape Optimization and `1.x` Stabilization** | **Rust**, **Python** (`NumPy`/`PyTorch`/`Optuna`), **C/C++ ABI** (supporting **MATLAB**, **C#/.NET**, **Julia**, **Fortran**), **JS/TS WebGPU**, and JSON-RPC SDKs; `FFD/CST + NSGA-II` shape optimization; `POD/DMD` modal analysis and surrogate modeling; STL repair/baffles, surface LIC, keyframed camera trajectories, and 50+ benchmark verification suite |
+| Order | Module / Subsystem | Implementation Status | Key Capabilities |
+| :---: | :--- | :--- | :--- |
+| **1** | **Core LBM, Multi-Body Assemblies, Real Fluids &amp; Atmosphere (`0–1500 km`)** | **Implemented (GUI + CLI + validated)** | 3D `D3Q19` HRR-Cumulant + WALE / Slip WMLES + 2:1 nested refinement + 2D `D2Q9`, multi-body `SceneTree` &amp; `.3mf` import, multi-fan $P\text{–}Q(\rho)$ (`Intake`/`Exhaust`), isotropic/anisotropic Darcy–Forchheimer porous media (`F32`/`F16`), `0–1500 km` atmosphere + Knudsen warnings, gases/liquids/coolants, duct `MassFlow`/`Pressure` BCs, TVD passive scalar + RH%, `FluxPlane`/`LineRake`/`PointProbe`, 3D `ClipBox`, `.galecfd` projects |
+| **2** | **Thermal Transport (`-100..+1000 °C`), Buoyancy &amp; CHT** | **Implemented (GPU solver + GUI/CLI + benchmarks; multi-body CHT UI expanding)** | Thermal `D3Q7` energy solver with arbitrary 3D gravity vector $\vec{g}$ (including `+g_y` and `0g`), temperature-dependent transport properties, Low-Mach variable-density thermal flows, solid `CHT`, Li–Mei–Klausner bounded curved Dirichlet BC, thermal contact resistance, surface radiation ($\varepsilon\sigma T^4$), headless `--thermal` CLI |
+| **3** | **Post-Processing, Verification Metrics, CAD &amp; Parametric Sweeps** | **Implemented (Core + GUI telemetry + benchmarks; expanded plot studio in progress)** | 6-DoF per-body MEM moments, $C_p$ / $C_f$ / $y^+$ / $h$ / $Nu$ / $u^+(y^+)$ diagnostics, Hann FFT/Strouhal PSD, Richardson **GCI** discretization uncertainty, VTK / SVG / PDF / LaTeX export, A/B case diff, warm-started polar/parametric sweeps, `.step`/`.iges` CAD import |
+| **4** | **Dispersed Multiphase, Ice Accretion &amp; Anti-Icing Systems (IPS)** | **Core solver &amp; NASA IRT validation implemented · deeper 3D GUI coupling in progress** | GPU Lagrangian/Eulerian droplet and particle tracking, local collection efficiency $\beta(s)$, strictly monotonic GPU/CPU Messinger glaze/rime icing with runback film, 1D implicit chordwise metallic skin conduction, 3D ice-morphing, and electro-thermal / bleed-air IPS sizing validated against NASA IRT (Al-Khalil 1997, TM-105743) |
+| **5** | **Actuator Models, Rotating Frames (`MRF` / `Sliding Mesh`) &amp; Moving Boundaries** | **GPU kernels, benchmarks &amp; GUI panel implemented · live 3D scene wiring in progress** | Actuator Disk (`BEMT`) and Actuator Line (`ALM`) rotor models, rotating wheel BCs over `Moving Belt`, `MRF` and GPU `Sliding Mesh` for 3D fan/impeller/pump blades, Moving Solid IBM prescribed rigid-body motion |
+| **6** | **Subsonic Compressibility (`Ma ≤ 0.65`), Aeroacoustics &amp; Rarefied Flows (`70–1500 km`)** | **Solvers, benchmarks &amp; GUI panel implemented · viewport integration &amp; field validation in progress** | Shock-free subsonic compressible HRR-CLBM up to `Ma = 0.65`, $\gamma\text{–}Re_\theta$ laminar-turbulent transition, FW-H aeroacoustics (`dB(A)` + beamforming), and `70–1500 km` rarefied flight (Maxwell Slip, GPU `DSMC`, BVH `FMF` orbital drag and heating) |
+| **7** | **Sparse Block Grids (`8³`), Dynamic AMR, Multi-GPU, 6-DoF &amp; One-Way FSI** | **Core kernels, benchmarks &amp; GUI panel implemented · main viewport loop integration in progress** | Sparse `8³` brick LBM (`2–4×` VRAM reduction), flow-adaptive 2:1 AMR, Multi-GPU execution (Vulkan X-halo), `1-Way FSI` surface load export (`CalculiX`/FreeCAD FEM/VTK), coupled free `6-DoF` rigid-body flight dynamics, `ABL` urban wind &amp; ISO 7730 `PMV-PPD` thermal comfort |
+| **8** | **Language SDKs, Shape Optimization &amp; Modal Analysis** | **Libraries, bindings, RPC/batch CLI &amp; benchmarks implemented · package publishing &amp; GUI workflows in progress** | **Rust**, **Python** (`ctypes`/`NumPy`), **C/C++ ABI** (**MATLAB**, **C#/.NET**, **Julia**, **Fortran**), **JS/TS WebGPU**, and HTTP JSON-RPC 2.0 SDKs; `CST`/`FFD` + `NSGA-II` Pareto optimization; `POD`/`DMD` modal analysis &amp; RBF/MLP surrogate; STL repair/baffles, GPU Surface LIC, keyframed camera trajectories |
+| **9** | **Transonic &amp; Supersonic Compressible Flows (`Ma > 0.65`)** | **Planned** | Shock-capturing compressible solver for transonic and supersonic aerodynamics (`Ma > 0.65`) |
 
 ---
 

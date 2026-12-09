@@ -3,7 +3,7 @@
   <Package
     Name="GaleCFD Virtual Wind Tunnel"
     Manufacturer="GaleCFD Contributors"
-    Version="1.1.1"
+    Version="1.2.0"
     UpgradeCode="4B7F6E82-62A1-4E53-9F3C-6E9D53B19801"
     Scope="perMachine">
     <SummaryInformation

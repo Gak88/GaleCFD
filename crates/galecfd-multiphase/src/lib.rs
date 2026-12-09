@@ -9,10 +9,11 @@ pub mod module;
 pub mod particles_physics;
 
 pub use icing::{
-    design_anti_icing_ips, macklin_ice_density_kg_m3, sat_vapor_pressure_pa,
-    solve_messinger_branch, solve_messinger_panel, BranchIcingResult, GpuMessingerSolver,
-    IcingConditions, IcingRegime, IpsDesignResult, IpsMode, MessingerPanelInGpu,
-    MessingerPanelOutGpu, PanelIcingResult, SurfacePanelInput,
+    airfoil_convective_hc_w_m2k, design_anti_icing_ips, macklin_ice_density_kg_m3,
+    sat_vapor_pressure_pa, solve_messinger_branch, solve_messinger_branch_coupled_skin,
+    solve_messinger_panel, BranchIcingResult, GpuMessingerSolver, IcingConditions, IcingRegime,
+    IpsDesignResult, IpsMode, MessingerPanelInGpu, MessingerPanelOutGpu, PanelIcingResult,
+    SurfacePanelInput,
 };
 pub use module::MultiphaseModule;
 pub use particles_physics::{

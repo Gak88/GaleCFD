@@ -4,6 +4,27 @@ All notable changes to **GaleCFD** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-09
+
+### Added
+- **Modular `galecfd-*` workspace architecture & Module Manager (`crates/galecfd-*`):** Refactored the monolithic solver into layered crates (`galecfd-atmosphere`, `galecfd-fluids`, `galecfd-fans`, `galecfd-geo`, `galecfd-project`, `galecfd-gpu`, `galecfd-lbm`, `galecfd-internal`, `galecfd-transport`, `galecfd-render`, `galecfd-cli`, `galecfd-gui`) with Task Profiles, live runtime Module Manager, VRAM pre-flight checks, WebGPU URL profiles, and Full/Lite feature profiles.
+- **Thermal transport, buoyancy & CHT (`galecfd-thermal`):** GPU `D3Q7` thermal solver (`-100..+1000 °C`) with arbitrary 3D gravity vector, temperature-dependent properties, Low-Mach variable-density thermal flows, solid conjugate heat transfer (`CHT`), thermal contact resistance, surface radiation ($\varepsilon\sigma T^4$), Li–Mei–Klausner bounded curved Dirichlet BC, GUI panel, and headless CLI `--thermal` support.
+- **R&D analytics, STEP/IGES & VTK I/O (`galecfd-analytics`, `galecfd-geo`):** Live 6-DoF per-body MEM moments, windowed stationarity, Hann FFT/Strouhal PSD, Richardson GCI discretization uncertainty, VTK / SVG / LaTeX export, A/B case comparison, warm-started parametric sweeps, and `.step`/`.iges` CAD import.
+- **Multiphase icing & anti-icing IPS (`galecfd-multiphase`):** GPU supercooled droplet & particle tracking, local collection efficiency $\beta(s)$, Messinger glaze/rime icing with runback water film, 3D ice-morphing, and electro-thermal / bleed-air anti-icing (IPS) power sizing.
+- **Rotating machinery & moving boundaries (`galecfd-rotors`):** BEMT Actuator Disk, Actuator Line (ALM), MRF, GPU Sliding Mesh, Moving Solid IBM, and 3D rotor geometry generation.
+- **Subsonic compressibility, acoustics & rarefied flight (`galecfd-rarefied`):** Shock-free subsonic compressible HRR-CLBM (`Ma <= 0.65`), $\gamma\text{–}Re_\theta$ transition, FW-H aeroacoustics, Maxwell Slip, GPU DSMC, and BVH Free Molecular Flow (`70–1500 km`).
+- **Sparse bricks, dynamic AMR, Multi-GPU, 6-DoF & 1-Way FSI (`galecfd-fsi`):** `8³` sparse brick storage, dynamic 2:1 AMR, Multi-GPU X-halo domain decomposition, 1-Way FSI surface load export (`CalculiX`/FreeCAD FEM/VTK), free 6-DoF rigid-body flight dynamics, ABL urban wind, and ISO 7730 PMV/PPD thermal comfort.
+- **Shape optimization, ROM & multi-language SDKs (`galecfd-opt`, `galecfd-ffi`, `galecfd-py`, `galecfd-wasm-sdk`, `galecfd-cli`):** Kulfan CST / 3D FFD + NSGA-II Pareto optimization, POD/DMD modal analysis, RBF/MLP surrogate & `.npy` export, STL geometry repair/baffles, GPU Surface LIC, camera trajectory keyframes, C99/C++17/Python/MATLAB/C#/Julia/Fortran/WebGPU SDKs, HTTP JSON-RPC 2.0 batch worker, and 56-benchmark master `--validate` suite.
+- **NASA IRT anti-icing validation (`galecfd-multiphase`):** Added `bench_nasa_irt_al_khalil_anti_icing` validating evaporative & running-wet IPS sizing against NASA Lewis/Glenn IRT experimental Cases 22B, 22A, 67B, and 67A (Al-Khalil 1997, AIAA 97-0051; `9.16%` mean error, PASS).
+
+### Fixed
+- **Messinger icing & anti-icing solver physics (`crates/galecfd-multiphase/src/icing.rs`, `shaders/messinger_icing.wgsl`, `multiphase_panel.rs`):**
+  - Replaced undamped Newton iteration in `solve_messinger_panel` (CPU and WGSL GPU shader) with strictly monotonic bisection, dynamic dryout upper bound, and exact `q_cool_net` vs `q_lat_max` partitioning — eliminating high-flux 2-cycle oscillation and achieving `0.00%` GPU↔CPU parity.
+  - Replaced per-panel local `FullyEvaporative` enforcement (which caused `2–3×` peak heat flux spikes) with zone-integrated contiguous heated-block evaporation (`eval_evaporative_heated_block`) and heated runback tracking.
+  - Added `airfoil_convective_hc_w_m2k` (Frössling stagnation using freestream `u_inf_ms`, laminar blend, and NASA LEWICE roughness/transition criteria) and unconditionally stable implicit Thomas tridiagonal 1D chordwise metallic skin conduction (`solve_messinger_branch_coupled_skin`).
+  - Corrected NASA TM-105743 (Shin & Bond) Run 403/404 test conditions and updated GUI anti-icing estimator thermal resistance and `T_skin` / `T_bleed` readouts.
+- **CLI signed numeric flags & thermal curved BC (`galecfd-cli`, `galecfd-thermal`):** Enabled negative numeric arguments (such as `--aoa -4`) and enforced Li–Mei–Klausner bounded curved Dirichlet boundary conditions.
+
 ## [1.1.0-beta.2] - 2026-12-05
 
 ### Added
@@ -65,6 +86,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **CAD & 2D geometry importers** (binary/ASCII STL, OBJ, pure-Rust DXF/SVG 2D & 3D extrusion) plus **FreeCAD**, **Blender**, and **CADCraft** plugins.
 - **Cross-platform installers & WebGPU GitHub Pages demo** (Linux `.deb`/`.rpm`/AppImage/Flatpak/AUR, macOS `.dmg`/Homebrew, Windows `.msi`/WinGet, and `wasm32` WebGPU).
 
+[1.2.0]: https://github.com/Gak88/GaleCFD/compare/v1.1.0-beta.2...v1.2.0
 [1.1.0-beta.2]: https://github.com/Gak88/GaleCFD/compare/v1.1.0-beta.1...v1.1.0-beta.2
 [1.1.0-beta.1]: https://github.com/Gak88/GaleCFD/compare/v1.0.2...v1.1.0-beta.1
 [1.0.2]: https://github.com/Gak88/GaleCFD/compare/v1.0.1...v1.0.2

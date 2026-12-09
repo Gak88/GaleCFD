@@ -9,7 +9,7 @@ from galecfd import GaleClient
 
 def main() -> None:
     client = GaleClient()
-    assert client.version[:2] == (1, 8), f"Unexpected version {client.version}"
+    assert client.version[:2] == (1, 2), f"Unexpected version {client.version}"
 
     atm0 = client.atmosphere(0.0, solar_level=1)
     atm400 = client.atmosphere(400.0, solar_level=1)
