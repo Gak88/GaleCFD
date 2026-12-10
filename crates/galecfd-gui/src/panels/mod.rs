@@ -26,7 +26,7 @@ pub mod thermal_panel;
 #[cfg(feature = "transport")]
 pub mod transport_panel;
 
-pub use core_tunnel::build_auto_nested_patch;
+pub use core_tunnel::build_auto_nested_for_gui;
 pub use module_manager::{
     draw_module_manager_section, draw_task_profile_strip, ModuleManagerAction, ModuleManagerState,
     ModuleRuntimeInfo, TaskProfile,

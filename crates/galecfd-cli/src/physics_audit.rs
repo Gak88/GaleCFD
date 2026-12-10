@@ -1732,125 +1732,16 @@ fn run_suite7_bluff_and_ahmed(gpu: &GpuContext, md: &mut String) -> Result<()> {
 }
 
 // =============================================================================
-// SUITE 8: Precision Parity (f16 vs f32) & Robustness Torture
+// SUITE 8: High-Reynolds Robustness Torture (Pure FP32)
 // =============================================================================
 
 fn run_suite8_precision_and_torture(gpu: &GpuContext, md: &mut String) -> Result<()> {
-    writeln!(
-        md,
-        "\n## 8. Compressed `f16` Parity & Numerical Stability Tests\n"
-    )?;
+    writeln!(md, "\n## 8. High-Reynolds FP32 Numerical Stability Tests\n")?;
 
-    // 8A: f16 vs f32 parity
-    writeln!(md, "### 8A. IEEE-754 `f16` vs Exact `f32` Parity\n")?;
+    // 8A: Ultra-High Reynolds Stability (NACA 4412 +8 deg at Re=100k & 500k)
     writeln!(
         md,
-        "| Case | `f32` Result | `f16` Result | Rel Diff (`Cd`) | Rel Diff (`Cl`) | `f16` Bad Cells |\n\
-         | :--- | :--- | :--- | ---: | ---: | ---: |"
-    )?;
-    {
-        let (nx, ny, nz) = (640u32, 384u32, 4u32);
-        let chord = 96.0_f64;
-        let n4412 = generate_naca_4digit("4412", 1.0, 2.0, 96, 4, true)?;
-        let voxel = voxelize_mesh(
-            &n4412,
-            nx,
-            ny,
-            nz,
-            &TransformConfig {
-                pitch_aoa_deg: 6.0,
-                target_length_lb: Some(chord as f32),
-                center_lb: Some([180.0, 191.5, 1.5]),
-                full_span_z: true,
-                ..Default::default()
-            },
-        );
-        let mut res = Vec::new();
-        for prec in [StoragePrecision::F32, StoragePrecision::F16] {
-            let cfg = Lbm3dConfig {
-                nx,
-                ny,
-                nz,
-                u_lb: 0.06,
-                re_override: Some(100_000.0),
-                char_length_lb: chord as f32,
-                frontal_area_lb: voxel.frontal_area_lb,
-                planform_area_lb: chord * f64::from(nz),
-                smagorinsky_cs: 0.14,
-                turbulence: TurbulenceModel::WaleWallModeled,
-                z_periodic: true,
-                precision: prec,
-                area_mode: AreaMode::Planform,
-                ..Default::default()
-            };
-            let mut solver = Lbm3dSolver::new(gpu.clone(), cfg, &voxel.sdf)?;
-            let (samples, _) = run_samples(&mut solver, 8000, 50)?;
-            res.push(tail_stats(&samples, 0.5));
-        }
-        let cd_diff = ((res[1].cd - res[0].cd).abs() / res[0].cd.max(1e-6)) * 100.0;
-        let cl_diff = ((res[1].cl - res[0].cl).abs() / res[0].cl.max(1e-6)) * 100.0;
-        println!(
-            "[Suite 8A NACA 4412 +6° f16 vs f32] f32=({:.4},{:.4}) f16=({:.4},{:.4}) diff_cd={cd_diff:.2}% diff_cl={cl_diff:.2}%",
-            res[0].cd, res[0].cl, res[1].cd, res[1].cl
-        );
-        writeln!(
-            md,
-            "| NACA 4412 `+6°` (`Re=100k` WMLES) | `Cd={:.4}, Cl={:.4}` | `Cd={:.4}, Cl={:.4}` | {cd_diff:.2}% | {cl_diff:.2}% | {} |",
-            res[0].cd, res[0].cl, res[1].cd, res[1].cl, res[1].max_bad
-        )?;
-    }
-    {
-        let (nx, ny, nz) = (256u32, 128u32, 128u32);
-        let d_lb = 24.0_f64;
-        let sphere = generate_sphere(0.5, 40, 80);
-        let voxel = voxelize_mesh(
-            &sphere,
-            nx,
-            ny,
-            nz,
-            &TransformConfig {
-                target_length_lb: Some(d_lb as f32),
-                center_lb: Some([68.0, 63.5, 63.5]),
-                ..Default::default()
-            },
-        );
-        let mut res = Vec::new();
-        for prec in [StoragePrecision::F32, StoragePrecision::F16] {
-            let cfg = Lbm3dConfig {
-                nx,
-                ny,
-                nz,
-                u_lb: 0.06,
-                re_override: Some(1000.0),
-                char_length_lb: d_lb as f32,
-                frontal_area_lb: PI * 144.0,
-                planform_area_lb: PI * 144.0,
-                smagorinsky_cs: 0.16,
-                turbulence: TurbulenceModel::Wale,
-                precision: prec,
-                area_mode: AreaMode::Frontal,
-                ..Default::default()
-            };
-            let mut solver = Lbm3dSolver::new(gpu.clone(), cfg, &voxel.sdf)?;
-            let (samples, _) = run_samples(&mut solver, 8000, 50)?;
-            res.push(tail_stats(&samples, 0.5));
-        }
-        let cd_diff = ((res[1].cd - res[0].cd).abs() / res[0].cd.max(1e-6)) * 100.0;
-        println!(
-            "[Suite 8A Sphere Re=1000 f16 vs f32] f32={:.4} f16={:.4} diff={cd_diff:.2}%",
-            res[0].cd, res[1].cd
-        );
-        writeln!(
-            md,
-            "| 3D Sphere (`Re=1000` WALE LES) | `Cd={:.4}` | `Cd={:.4}` | {cd_diff:.2}% | — | {} |",
-            res[0].cd, res[1].cd, res[1].max_bad
-        )?;
-    }
-
-    // 8B: Ultra-High Reynolds Stability (NACA 4412 +8 deg at Re=100k & 500k)
-    writeln!(
-        md,
-        "\n### 8B. Ultra-High Reynolds Stability (`NACA 4412`, `AoA = +8°`, `384×160×4`)\n"
+        "\n### 8A. Ultra-High Reynolds Stability (`NACA 4412`, `AoA = +8°`, `384×160×4`)\n"
     )?;
     writeln!(
         md,
@@ -2007,42 +1898,11 @@ fn run_suite9_roofline(gpu: &GpuContext, md: &mut String) -> Result<()> {
 
     const PEAK_BW_GBPS: f64 = 672.0;
     let sphere = generate_sphere(0.5, 24, 48);
-    let tiers: [(&str, GridPreset, StoragePrecision, TurbulenceModel, u32); 5] = [
-        (
-            "Fast",
-            GridPreset::Fast,
-            StoragePrecision::F32,
-            TurbulenceModel::None,
-            800,
-        ),
-        (
-            "Fast",
-            GridPreset::Fast,
-            StoragePrecision::F16,
-            TurbulenceModel::None,
-            800,
-        ),
-        (
-            "Default",
-            GridPreset::Default,
-            StoragePrecision::F32,
-            TurbulenceModel::None,
-            400,
-        ),
-        (
-            "Default",
-            GridPreset::Default,
-            StoragePrecision::F16,
-            TurbulenceModel::None,
-            400,
-        ),
-        (
-            "High-WALE",
-            GridPreset::High,
-            StoragePrecision::F16,
-            TurbulenceModel::Wale,
-            240,
-        ),
+    let tiers: [(&str, GridPreset, TurbulenceModel, u32); 4] = [
+        ("Fast", GridPreset::Fast, TurbulenceModel::None, 800),
+        ("Default", GridPreset::Default, TurbulenceModel::None, 400),
+        ("High", GridPreset::High, TurbulenceModel::None, 240),
+        ("High-WALE", GridPreset::High, TurbulenceModel::Wale, 240),
     ];
 
     writeln!(
@@ -2054,7 +1914,7 @@ fn run_suite9_roofline(gpu: &GpuContext, md: &mut String) -> Result<()> {
         "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     )?;
 
-    for (tier, preset, precision, turb, steps) in tiers {
+    for (tier, preset, turb, steps) in tiers {
         let (nx, ny, nz) = preset.dims();
         let vox = voxelize_mesh(
             &sphere,
@@ -2070,7 +1930,7 @@ fn run_suite9_roofline(gpu: &GpuContext, md: &mut String) -> Result<()> {
             nx,
             ny,
             nz,
-            precision,
+            precision: StoragePrecision::F32,
             turbulence: turb,
             char_length_lb: vox.char_length_lb as f32,
             frontal_area_lb: vox.frontal_area_lb,
@@ -2087,11 +1947,7 @@ fn run_suite9_roofline(gpu: &GpuContext, md: &mut String) -> Result<()> {
         let pct_peak = (eff_bw / PEAK_BW_GBPS) * 100.0;
         let vram_mib = solver.vram_bytes() as f64 / (1024.0 * 1024.0);
         let sample = solver.step_and_sample_force(1)?;
-        let prec_lbl = if precision == StoragePrecision::F16 {
-            "F16"
-        } else {
-            "F32"
-        };
+        let prec_lbl = "F32";
         println!(
             "[Suite 9 Roofline] {tier} {prec_lbl} {nx}x{ny}x{nz}: {meas_mlups:.1} MLUPS/s ({eff_bw:.1} GB/s = {pct_peak:.1}%), vram={vram_mib:.1} MiB"
         );
@@ -2104,7 +1960,7 @@ fn run_suite9_roofline(gpu: &GpuContext, md: &mut String) -> Result<()> {
 
     writeln!(
         md,
-        "\n> Note: Full 11-tier Roofline sweep including split-buffer **`Ultra F32` (`512×256×256` = 33.5M cells)**, **`Max-2GiB F16` (`640×320×272`)**, and **`Ultra+ F16` (`768×384×352` = 103.8M cells)** is executed via `cargo run --release --bin galecfd -- --bench`."
+        "\n> Note: Full 6-tier pure-FP32 Roofline sweep including split-buffer **`Ultra F32` (`512×256×256` = 33.5M cells)** is executed via `cargo run --release --bin galecfd -- --bench`."
     )?;
     Ok(())
 }

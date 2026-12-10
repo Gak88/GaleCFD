@@ -1,7 +1,7 @@
 # GaleCFD Verification, Validation, and Numerical Stability Report
 
 - **GPU:** `NVIDIA GeForce RTX 4070 Ti SUPER` (`Vulkan`)
-- **Kernel:** In-Place AA-Pattern `D3Q19` **HRR-Cumulant (Geier et al. 2015 + Jacob et al. 2018)** + **TVD 2nd-order Quadratic Bouzidi SDF** + **WALE (Nicoud & Ducros 1999) / Spalding WMLES** + **2:1 Nested Grid Coupling** + **Momentum Exchange Method (MEM)**.
+- **Kernel:** Pure FP32 In-Place AA-Pattern `D3Q19` **HRR-Cumulant (Geier et al. 2015 + Jacob et al. 2018)** + **TVD 2nd-order Quadratic Bouzidi SDF** (with sub-cell BVH exact normals & double-sided thin baffles) + **WALE (Nicoud & Ducros 1999) / Duprat (2011) Non-Equilibrium WMLES** + **Auto 2:1 Nested Grid / Surface-Conforming 3D Sparse Brick Octree AMR** + **Momentum Exchange Method (MEM)**.
 
 ## 1. Exact Analytical Navier–Stokes & Richardson Convergence (`< 0.1%` Target)
 
@@ -153,38 +153,32 @@
 - **3-Level Nested WMLES Note:** Exchange-point Spalding slip-velocity WMLES + `oy = 0` MovingBelt road continuity resolves the nose fillet (`R_nose = 21.5` voxels) and 4 stilts (`d = 6.4` voxels) at ERCOFTAC $Re_L = 2.78 \times 10^6$ ($1.97\%$ domain blockage).
 
 
-## 8. Compressed `f16` Parity & Numerical Stability Tests
+## 8. High-Reynolds FP32 Numerical Stability Tests
 
-### 8A. IEEE-754 `f16` vs Exact `f32` Parity
-
-| Case | `f32` Result | `f16` Result | Rel Diff (`Cd`) | Rel Diff (`Cl`) | `f16` Bad Cells |
-| :--- | :--- | :--- | ---: | ---: | ---: |
-| NACA 4412 `+6°` (`Re=100k` WMLES) | `Cd=0.0477, Cl=1.0311` | `Cd=0.0521, Cl=0.9851` | 9.13% | 4.46% | 0 |
-| 3D Sphere (`Re=1000` WALE LES) | `Cd=0.4607` | `Cd=0.4857` | 5.43% | — | 0 |
-
-### 8B. Ultra-High Reynolds Stability (`NACA 4412`, `AoA = +8°`, `384×160×4`)
+### 8A. Ultra-High Reynolds Stability (`NACA 4412`, `AoA = +8°`, `384×160×4`)
 
 | Re | $\tau_0$ | Steps | $C_l$ | $C_d$ | Drift | Bad | MLUPS/s |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 100000 | 0.5002 | 5000 | 1.3215 | 0.0730 | 0.1053% | 0 | 5523.5 |
 | 500000 | 0.5000 | 5000 | 1.3568 | 0.0703 | 0.1050% | 0 | 4502.1 |
 
-### 8C. Step-Change Inlet Velocity Transient (`u_lb: 0.04 → 0.10 → 0.05`, Sphere `Re = 1000`, `192×96×96`)
+### 8B. Step-Change Inlet Velocity Transient (`u_lb: 0.04 → 0.10 → 0.05`, Sphere `Re = 1000`, `192×96×96`)
 
 - Stage 1 (`u_lb=0.04`, steps 0–1500): `Cd = 0.5723`, `bad = 0`
 - Stage 2 (`u_lb=0.10` step increase, steps 1500–3500): `Cd = 0.4917`, `bad = 0`
 - Stage 3 (`u_lb=0.05` recovery, steps 3500–5500): `Cd = 0.4690`, max mass drift `3.4608%`, total bad cells `0`
 
-## 9. Hardware Roofline Performance Summary (RTX 4070 Ti SUPER `672.0 GB/s` Peak & Parallel CPU BVH)
+## 9. Hardware Roofline Performance Summary (Pure FP32, RTX 4070 Ti SUPER `672.0 GB/s` Peak & Parallel CPU BVH)
 
-- **Parallel Flat Linear BVH Voxelizer:** `522240` triangles on `256×128×128` in **`77.94 ms`** (**`6.70 Mtri/s`**).
+- **Parallel Flat Linear BVH Voxelizer:** `522240` triangles on `256×128×128` in **`87.52 ms`** (**`5.97 Mtri/s`**).
 
 | Tier | Precision | Grid | Bytes/Cell/Step | Roofline (MLUPS/s) | Measured (MLUPS/s) | Effective BW (GB/s) | % Peak | VRAM (MiB) | Bad Cells |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fast | `F32` | `128×64×64` | 152.0 | 4421.1 | **6590.0** | 1001.7 | **149.1%** | 49.1 | 0 |
-| Fast | `F16` | `128×64×64` | 76.0 | 8842.1 | **9620.1** | 731.1 | **108.8%** | 30.1 | 0 |
-| Default | `F32` | `256×128×128` | 152.0 | 4421.1 | **3413.8** | 518.9 | **77.2%** | 390.2 | 0 |
-| Default | `F16` | `256×128×128` | 76.0 | 8842.1 | **5934.2** | 451.0 | **67.1%** | 238.2 | 0 |
-| High-WALE | `F16` | `384×160×160` | 92.0 | 7304.3 | **5372.9** | 494.3 | **73.6%** | 707.4 | 0 |
+| Fast | `F32` | `128×64×64` | 152.0 | 4421.1 | **6011.2** | 913.7 | **136.0%** | 49.2 | 0 |
+| Default | `F32` | `256×128×128` | 152.0 | 4421.1 | **3414.6** | 519.0 | **77.2%** | 390.5 | 0 |
+| High | `F32` | `384×160×160` | 152.0 | 4421.1 | **3492.4** | 530.8 | **79.0%** | 914.1 | 0 |
+| High-WALE | `F32` | `384×160×160` | 184.0 | 3652.2 | **2902.8** | 534.1 | **79.5%** | 1214.1 | 0 |
+| Ultra | `F32` | `512×256×256` | 152.0 | 4421.1 | **3644.3** | 553.9 | **82.4%** | 3118.0 | 0 |
+| Ultra-WALE | `F32` | `512×256×256` | 184.0 | 3652.2 | **2874.1** | 528.8 | **78.7%** | 4142.0 | 0 |
 
-> Note: Full 11-tier Roofline sweep including split-buffer **`Ultra F32` (`512×256×256` = 33.5M cells)**, **`Max-2GiB F16` (`640×320×272`)**, and **`Ultra+ F16` (`768×384×352` = 103.8M cells)** is executed via `cargo run --release --bin galecfd -- --bench`.
+> Note: Pure FP32 3-level **Surface-Conforming Sparse Brick Octree + Dynamic Wake AMR** (`galecfd --headless --preset fpv-wing --grid fast --octree --octree-levels 3 --aoa 6 --re 200000 --turbulence wmles`) resolves an equivalent `512×256×256` virtual boundary layer in **`430–444 MiB` VRAM** (**`9.2–9.5×`** VRAM reduction vs `4096 MiB` dense, `bad_cells = 0`). The full 6-tier pure-FP32 Roofline sweep is executed via `cargo run --release --bin galecfd -- --headless --bench`.

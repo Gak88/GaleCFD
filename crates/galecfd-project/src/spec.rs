@@ -5,19 +5,18 @@ use glam::{Mat4, Vec3};
 
 pub const MAX_POROUS_ZONES: usize = 8;
 
-/// Lattice distribution storage precision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Lattice distribution storage precision (pure IEEE-754 single precision).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StoragePrecision {
+    #[default]
     F32,
-    F16,
 }
 
 impl StoragePrecision {
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
-            Self::F32 => "f32 (Exact)",
-            Self::F16 => "f16 (Compressed)",
+            Self::F32 => "f32 (FP32)",
         }
     }
 }
@@ -56,7 +55,6 @@ pub enum GridPreset {
     Default,
     High,
     Ultra,
-    UltraPlus,
     Custom(u32, u32, u32),
 }
 
@@ -68,7 +66,6 @@ impl GridPreset {
             Self::Default => (256, 128, 128),
             Self::High => (384, 160, 160),
             Self::Ultra => (512, 256, 256),
-            Self::UltraPlus => (768, 384, 352),
             Self::Custom(nx, ny, nz) => (nx.max(16), ny.max(16), nz.max(4)),
         }
     }
@@ -80,7 +77,6 @@ impl GridPreset {
             Self::Default => "Default (256×128×128)",
             Self::High => "High (384×160×160)",
             Self::Ultra => "Ultra (512×256×256)",
-            Self::UltraPlus => "Ultra+ (768×384×352 F16 — 103.8M)",
             Self::Custom(..) => "Custom",
         }
     }

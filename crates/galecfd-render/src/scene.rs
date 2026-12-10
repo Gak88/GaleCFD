@@ -7,7 +7,52 @@ use crate::{
 };
 use galecfd_geo::Mesh;
 use galecfd_gpu::OverlayPrimitive;
-use galecfd_lbm::Lbm3dSolver;
+use galecfd_lbm::{scale_mesh_to_octree_level, Lbm3dSolver, SparseOctreeSolver};
+
+/// Zero-copy view onto any 3D GPU field (`Lbm3dSolver` or composited [`SparseOctreeSolver`])
+/// consumed by [`SceneRenderer`] (slices, 200k streamlines, volumetric Q-criterion, surface Cp).
+#[derive(Clone, Copy)]
+pub struct RenderFieldView<'a> {
+    pub dims: [u32; 3],
+    pub u_ref: f32,
+    pub char_length_lb: f32,
+    pub scalar_enabled: bool,
+    pub macro_buf: &'a wgpu::Buffer,
+    pub sdf_buf: &'a wgpu::Buffer,
+    pub scalar_buf: &'a wgpu::Buffer,
+}
+
+impl<'a> RenderFieldView<'a> {
+    #[must_use]
+    pub fn from_lbm(solver: &'a Lbm3dSolver) -> Self {
+        let cfg = solver.config();
+        Self {
+            dims: [cfg.nx, cfg.ny, cfg.nz],
+            u_ref: solver.reference_velocity_lb(),
+            char_length_lb: cfg.char_length_lb,
+            scalar_enabled: solver.passive_scalar_enabled(),
+            macro_buf: solver.macro_buffer(),
+            sdf_buf: solver.sdf_buffer(),
+            scalar_buf: solver.scalar_buffer(),
+        }
+    }
+
+    #[must_use]
+    pub fn from_octree(octree: &'a SparseOctreeSolver) -> Self {
+        let base_cfg = octree.level(0).config();
+        let vis = octree.vis_dims();
+        let scale = (vis[0] as f32 / base_cfg.nx.max(1) as f32).max(1.0);
+        Self {
+            dims: vis,
+            u_ref: base_cfg.u_lb.max(1.0e-5),
+            char_length_lb: base_cfg.char_length_lb * scale,
+            scalar_enabled: true, // Exposes live Octree Refinement Level heatmap via Scalar slice mode
+            macro_buf: octree.vis_macro_buffer(),
+            sdf_buf: octree.vis_sdf_buffer(),
+            scalar_buf: octree.vis_level_scalar_buffer(),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct RenderTarget<'a> {
@@ -137,6 +182,31 @@ impl SceneRenderer {
             .bind_solver(device, solver, &self.depth_view);
     }
 
+    pub fn bind_octree_scene(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        octree: &SparseOctreeSolver,
+        base_mesh: &Mesh,
+    ) {
+        let vis = octree.vis_dims();
+        let base_nx = octree.level(0).config().nx.max(1);
+        let vis_level = if vis[0] >= base_nx * 2 { 1 } else { 0 };
+        let vis_mesh = scale_mesh_to_octree_level(base_mesh, vis_level);
+        let view = RenderFieldView::from_octree(octree);
+
+        self.wireframe.update_domain(device, vis[0], vis[1], vis[2]);
+        self.mesh.upload_mesh(device, &vis_mesh);
+        self.mesh.bind_buffers(device, view.macro_buf, view.sdf_buf);
+        self.slices
+            .bind_buffers(device, view.macro_buf, view.sdf_buf, view.scalar_buf);
+        self.particles
+            .bind_external_buffers(device, vis, view.macro_buf, view.sdf_buf, &vis_mesh);
+        self.particles.reset_particles(queue);
+        self.q_criterion
+            .bind_buffers(device, vis, view.macro_buf, view.sdf_buf, &self.depth_view);
+    }
+
     pub fn rebind_scalar(&mut self, device: &wgpu::Device, solver: &Lbm3dSolver) {
         self.slices.bind_solver(device, solver);
     }
@@ -159,8 +229,31 @@ impl SceneRenderer {
         options: &SceneOptions,
         substeps: u32,
     ) {
-        self.particles
-            .advect(queue, encoder, solver, &options.particles, substeps);
+        self.advect_particles_view(
+            queue,
+            encoder,
+            RenderFieldView::from_lbm(solver),
+            options,
+            substeps,
+        );
+    }
+
+    pub fn advect_particles_view(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: RenderFieldView<'_>,
+        options: &SceneOptions,
+        substeps: u32,
+    ) {
+        self.particles.advect_dims(
+            queue,
+            encoder,
+            view.dims,
+            view.u_ref,
+            &options.particles,
+            substeps,
+        );
     }
 
     pub fn render(
@@ -172,6 +265,25 @@ impl SceneRenderer {
         camera: &OrbitCamera,
         options: &SceneOptions,
     ) {
+        self.render_view(
+            queue,
+            encoder,
+            target,
+            RenderFieldView::from_lbm(solver),
+            camera,
+            options,
+        );
+    }
+
+    pub fn render_view(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: RenderTarget<'_>,
+        view: RenderFieldView<'_>,
+        camera: &OrbitCamera,
+        options: &SceneOptions,
+    ) {
         let viewport_rect = match target.viewport {
             Some([x, y, w, h]) => [x, y, w.max(1.0), h.max(1.0)],
             None => [0.0, 0.0, self.depth_width as f32, self.depth_height as f32],
@@ -180,10 +292,12 @@ impl SceneRenderer {
         let view_proj = camera.view_proj(aspect);
 
         if options.q_criterion.enabled {
-            self.q_criterion.compute_volume(
+            self.q_criterion.compute_volume_dims(
                 queue,
                 encoder,
-                solver,
+                view.dims,
+                view.u_ref,
+                view.char_length_lb,
                 camera,
                 viewport_rect,
                 &options.q_criterion,
@@ -227,24 +341,25 @@ impl SceneRenderer {
             }
 
             if options.show_mesh {
-                let cfg = solver.config();
+                let [_, ny, nz] = view.dims;
                 let clip_z_max = if options.cutaway_at_z_slice && options.slices.z_enabled {
                     let z_lat =
-                        options.slices.z_frac.clamp(0.0, 1.0) * (cfg.nz.saturating_sub(1)) as f32;
-                    (z_lat - 0.5 * cfg.nz as f32) / (cfg.ny.max(1)) as f32
+                        options.slices.z_frac.clamp(0.0, 1.0) * (nz.saturating_sub(1)) as f32;
+                    (z_lat - 0.5 * nz as f32) / (ny.max(1)) as f32
                 } else {
                     100.0
                 };
                 let clip_y_max = if let Some(frac) = options.cutaway_y_frac {
-                    let y_lat = frac.clamp(0.0, 1.0) * (cfg.ny.saturating_sub(1)) as f32;
-                    (y_lat - 0.5 * cfg.ny as f32) / (cfg.ny.max(1)) as f32
+                    let y_lat = frac.clamp(0.0, 1.0) * (ny.saturating_sub(1)) as f32;
+                    (y_lat - 0.5 * ny as f32) / (ny.max(1)) as f32
                 } else {
                     1.0e6
                 };
-                self.mesh.render(
+                self.mesh.render_dims(
                     queue,
                     &mut rpass,
-                    solver,
+                    view.dims,
+                    view.u_ref,
                     camera,
                     MeshDrawConfig {
                         aspect,
@@ -259,18 +374,21 @@ impl SceneRenderer {
                 self.wireframe.render(queue, &mut rpass, view_proj);
             }
             self.overlays.render(queue, &mut rpass, view_proj);
-            self.slices.render(
+            self.slices.render_dims(
                 queue,
                 &mut rpass,
-                solver,
+                view.dims,
+                view.u_ref,
+                view.scalar_enabled,
                 view_proj,
                 &options.slices,
                 options.clip_box,
             );
-            self.particles.render(
+            self.particles.render_dims(
                 queue,
                 &mut rpass,
-                solver,
+                view.dims,
+                view.u_ref,
                 camera,
                 aspect,
                 &options.particles,

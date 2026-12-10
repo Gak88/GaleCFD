@@ -38,6 +38,56 @@ impl Default for TransformConfig {
     }
 }
 
+/// Exact double-sided sub-voxel boundary link across a fluid-to-fluid edge cut by a thin mesh
+/// surface (razor-sharp trailing edge, thin duct wall, or zero-thickness sheet baffle).
+#[derive(Clone, Copy, Debug)]
+pub struct ThinBaffleLink {
+    pub fluid_idx: u32,
+    pub other_idx: u32,
+    /// Incoming D3Q19 direction index (`fluid_idx - c_q == other_idx`).
+    pub q: u8,
+    /// Exact ray-triangle distance fraction from `fluid_idx` toward `other_idx` in `[0.02, 0.98]`.
+    pub qw: f32,
+    /// Outward unit triangle normal oriented toward `fluid_idx`.
+    pub normal: [f32; 3],
+    pub body_id: u16,
+}
+
+/// Automatically detected high-curvature / thin-edge focus bounding box in lattice coordinates
+/// used by `AutoMeshPlanner` to concentrate nested refinement levels on aerodynamic features.
+#[derive(Clone, Copy, Debug)]
+pub struct FeatureFocusBox {
+    pub bmin: [f32; 3],
+    pub bmax: [f32; 3],
+    pub curvature_score: f32,
+    pub thin_link_count: u32,
+}
+
+/// Compact sparse surface geometry metadata computed automatically during BVH voxelization.
+/// Stores zero bytes for interior/far-field cells (`< 1–2%` of grid cells).
+#[derive(Clone, Debug, Default)]
+pub struct SurfaceBoundaryHints {
+    /// Sorted by `cell_idx`: exact BVH closest-surface outward unit normal for narrow-band
+    /// fluid cells (`0 <= sdf <= 1.80`).
+    pub cell_normals: Vec<(u32, [f32; 3])>,
+    /// Double-sided sub-voxel Bouzidi links for fluid-fluid edges crossed by thin geometry.
+    pub thin_baffles: Vec<ThinBaffleLink>,
+    /// Automatically detected high-curvature / leading-edge / thin-feature cluster.
+    pub feature_focus: Option<FeatureFocusBox>,
+}
+
+impl SurfaceBoundaryHints {
+    /// Looks up the exact BVH outward unit normal for `cell_idx` in `O(log N_surface)`.
+    #[inline]
+    #[must_use]
+    pub fn normal_for_cell(&self, cell_idx: u32) -> Option<[f32; 3]> {
+        self.cell_normals
+            .binary_search_by_key(&cell_idx, |&(idx, _)| idx)
+            .ok()
+            .map(|pos| self.cell_normals[pos].1)
+    }
+}
+
 /// Voxelized obstacle representation + exact signed distance field (`sdf < 0` solid, `sdf > 0` fluid).
 #[derive(Clone, Debug)]
 pub struct VoxelGrid {
@@ -48,6 +98,8 @@ pub struct VoxelGrid {
     pub sdf: Vec<f32>,
     /// Per-cell solid body ID (`0` = fluid, `1..=65535` = solid body index in `SceneTree`).
     pub body_ids: Vec<u16>,
+    /// Exact BVH outward surface normals, sub-voxel thin baffles, and curvature hotspots.
+    pub surface_hints: SurfaceBoundaryHints,
     pub solid_count: usize,
     pub frontal_area_lb: f64,
     pub planform_area_lb: f64,
@@ -357,12 +409,14 @@ pub fn voxelize_transformed_mesh(mesh: Mesh, nx: u32, ny: u32, nz: u32) -> Voxel
     let macro_active: Vec<u8> = (0..(mx * my * mz)).map(check_macro).collect();
 
     let mut dist2_buf = vec![9.0_f32; n_total];
-    let eval_sdf_row = |row_idx: usize, dist2_row: &mut [f32]| {
+    let eval_sdf_row = |row_idx: usize, dist2_row: &mut [f32]| -> Vec<(u32, [f32; 3])> {
         let y = (row_idx as u32) % ny;
         let z = (row_idx as u32) / ny;
         let cy = (y / 4) as usize;
         let cz = (z / 4) as usize;
         let m_row_base = (cy + my * cz) * mx;
+        let row_cell_base = row_idx * nx_us;
+        let mut row_normals = Vec::new();
         for cx in 0..mx {
             if macro_active[m_row_base + cx] == 0 {
                 continue;
@@ -372,24 +426,43 @@ pub fn voxelize_transformed_mesh(mesh: Mesh, nx: u32, ny: u32, nz: u32) -> Voxel
             let yf = y as f32;
             let zf = z as f32;
             for (ix, slot) in dist2_row[x0..x1].iter_mut().enumerate() {
-                let p = Vec3::new((x0 + ix) as f32, yf, zf);
-                let d2 = bvh.closest_dist_sq(p, band_sq);
-                if d2 < *slot {
-                    *slot = d2;
+                let x_cur = x0 + ix;
+                let p = Vec3::new(x_cur as f32, yf, zf);
+                if let Some(hit) = bvh.closest_surface_hit(p, band_sq) {
+                    if hit.dist_sq < *slot {
+                        *slot = hit.dist_sq;
+                    }
+                    if hit.dist_sq <= 1.85 * 1.85 {
+                        let v_out = p - hit.closest_point;
+                        let n_unit = if v_out.length_squared() > 1.0e-8 {
+                            v_out.normalize()
+                        } else if hit.tri_normal.length_squared() > 0.25 {
+                            hit.tri_normal
+                        } else {
+                            Vec3::ZERO
+                        };
+                        if n_unit.length_squared() > 0.5 {
+                            row_normals.push(((row_cell_base + x_cur) as u32, n_unit.to_array()));
+                        }
+                    }
                 }
             }
         }
+        row_normals
     };
 
     #[cfg(not(target_arch = "wasm32"))]
-    dist2_buf
+    let raw_normal_rows: Vec<Vec<(u32, [f32; 3])>> = dist2_buf
         .par_chunks_mut(nx_us)
         .enumerate()
-        .for_each(|(row_idx, dist2_row)| eval_sdf_row(row_idx, dist2_row));
+        .map(|(row_idx, dist2_row)| eval_sdf_row(row_idx, dist2_row))
+        .collect();
     #[cfg(target_arch = "wasm32")]
-    for (row_idx, dist2_row) in dist2_buf.chunks_mut(nx_us).enumerate() {
-        eval_sdf_row(row_idx, dist2_row);
-    }
+    let raw_normal_rows: Vec<Vec<(u32, [f32; 3])>> = dist2_buf
+        .chunks_mut(nx_us)
+        .enumerate()
+        .map(|(row_idx, dist2_row)| eval_sdf_row(row_idx, dist2_row))
+        .collect();
 
     // 3. Assemble signed distance field (`< 0` solid, `> 0` fluid) & projected areas cleanly.
     let mut sdf = vec![3.0_f32; n_total];
@@ -465,12 +538,30 @@ pub fn voxelize_transformed_mesh(mesh: Mesh, nx: u32, ny: u32, nz: u32) -> Voxel
 
     let body_ids: Vec<u16> = sdf.iter().map(|&d| if d < 0.0 { 1 } else { 0 }).collect();
 
+    // 4. Filter exact BVH normals to fluid narrow-band cells, detect double-sided sub-voxel
+    // thin baffles (e.g. razor-sharp trailing edges & thin sheets), and locate high-curvature features.
+    let mut cell_normals: Vec<(u32, [f32; 3])> = raw_normal_rows
+        .into_iter()
+        .flatten()
+        .filter(|&(idx, _)| sdf[idx as usize] >= 0.0)
+        .collect();
+    cell_normals.sort_unstable_by_key(|&(idx, _)| idx);
+
+    let thin_baffles = extract_thin_baffles(&bvh, &sdf, nx, ny, nz, 1);
+    let feature_focus = detect_feature_focus(&cell_normals, &thin_baffles, &sdf, nx, ny, nz);
+    let surface_hints = SurfaceBoundaryHints {
+        cell_normals,
+        thin_baffles,
+        feature_focus,
+    };
+
     VoxelGrid {
         nx,
         ny,
         nz,
         sdf,
         body_ids,
+        surface_hints,
         solid_count,
         frontal_area_lb,
         planform_area_lb,
@@ -480,6 +571,199 @@ pub fn voxelize_transformed_mesh(mesh: Mesh, nx: u32, ny: u32, nz: u32) -> Voxel
         warnings,
         transformed_mesh: mesh,
     }
+}
+
+/// Canonical 9 undirected D3Q19 half-edges `(q_fwd, q_bwd, [dx, dy, dz])` matching `galecfd-lbm`.
+const D3Q19_HALF_EDGES: [(u8, u8, [i32; 3]); 9] = [
+    (1, 2, [1, 0, 0]),
+    (3, 4, [0, 1, 0]),
+    (5, 6, [0, 0, 1]),
+    (7, 10, [1, 1, 0]),
+    (8, 9, [-1, 1, 0]),
+    (11, 14, [1, 0, 1]),
+    (12, 13, [-1, 0, 1]),
+    (15, 18, [0, 1, 1]),
+    (16, 17, [0, -1, 1]),
+];
+
+fn extract_thin_baffles(
+    bvh: &Bvh,
+    sdf: &[f32],
+    nx: u32,
+    ny: u32,
+    nz: u32,
+    body_id: u16,
+) -> Vec<ThinBaffleLink> {
+    if bvh.is_empty() {
+        return Vec::new();
+    }
+    let nx_i = nx as i32;
+    let ny_i = ny as i32;
+    let nz_i = nz as i32;
+    let nyz = (ny * nz) as usize;
+
+    let scan_row = |row_idx: usize| -> Vec<ThinBaffleLink> {
+        let y = (row_idx as u32) % ny;
+        let z = (row_idx as u32) / ny;
+        let yi = y as i32;
+        let zi = z as i32;
+        let row_base = (nx * (y + ny * z)) as usize;
+        let mut out = Vec::new();
+
+        for x in 1..nx.saturating_sub(1) {
+            let idx_a = row_base + x as usize;
+            let d_a = sdf[idx_a];
+            if !(0.0..=1.15).contains(&d_a) {
+                continue;
+            }
+            let xi = x as i32;
+            let pa = Vec3::new(x as f32, y as f32, z as f32);
+            for &(q_fwd, q_bwd, [dx, dy, dz]) in &D3Q19_HALF_EDGES {
+                let bx = xi + dx;
+                let by = yi + dy;
+                let bz = zi + dz;
+                if bx <= 0 || bx + 1 >= nx_i || by <= 0 || by + 1 >= ny_i || bz < 0 || bz >= nz_i {
+                    continue;
+                }
+                let idx_b = (bx as u32 + nx * (by as u32 + ny * bz as u32)) as usize;
+                let d_b = sdf[idx_b];
+                if !(0.0..=1.15).contains(&d_b) {
+                    continue;
+                }
+                let pb = Vec3::new(bx as f32, by as f32, bz as f32);
+                if let Some((t_a, n_a)) = bvh.segment_first_hit(pa, pb) {
+                    let (t_b, n_b) = bvh.segment_first_hit(pb, pa).unwrap_or((1.0 - t_a, -n_a));
+                    out.push(ThinBaffleLink {
+                        fluid_idx: idx_a as u32,
+                        other_idx: idx_b as u32,
+                        q: q_bwd,
+                        qw: t_a.clamp(0.02, 0.98),
+                        normal: n_a.to_array(),
+                        body_id,
+                    });
+                    out.push(ThinBaffleLink {
+                        fluid_idx: idx_b as u32,
+                        other_idx: idx_a as u32,
+                        q: q_fwd,
+                        qw: t_b.clamp(0.02, 0.98),
+                        normal: n_b.to_array(),
+                        body_id,
+                    });
+                }
+            }
+        }
+        out
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut baffles: Vec<ThinBaffleLink> = (0..nyz).into_par_iter().flat_map(scan_row).collect();
+    #[cfg(target_arch = "wasm32")]
+    let mut baffles: Vec<ThinBaffleLink> = (0..nyz).flat_map(scan_row).collect();
+
+    baffles.sort_unstable_by_key(|b| (b.fluid_idx, b.q));
+    baffles
+}
+
+/// Automatically detects high-curvature edges (leading edges, sharp corners, thin trailing edges)
+/// directly from surface normal variation and thin-baffle density.
+fn detect_feature_focus(
+    cell_normals: &[(u32, [f32; 3])],
+    thin_baffles: &[ThinBaffleLink],
+    sdf: &[f32],
+    nx: u32,
+    ny: u32,
+    nz: u32,
+) -> Option<FeatureFocusBox> {
+    if cell_normals.is_empty() && thin_baffles.is_empty() {
+        return None;
+    }
+    let lookup_normal = |idx: u32| -> Option<Vec3> {
+        cell_normals
+            .binary_search_by_key(&idx, |&(i, _)| i)
+            .ok()
+            .map(|pos| Vec3::from_array(cell_normals[pos].1))
+    };
+
+    let sy = nx;
+    let sz = nx * ny;
+    let mut scored: Vec<(f32, [f32; 3])> = Vec::new();
+    let mut max_curv = 0.0_f32;
+
+    for &(idx, n_arr) in cell_normals {
+        if sdf[idx as usize] > 1.15 {
+            continue;
+        }
+        let x = idx % nx;
+        let tmp = idx / nx;
+        let y = tmp % ny;
+        let z = tmp / ny;
+        let n0 = Vec3::from_array(n_arr);
+        let mut dev_sum = 0.0_f32;
+        let mut cnt = 0u32;
+
+        let nbs = [
+            if x + 1 < nx { Some(idx + 1) } else { None },
+            if x > 0 { Some(idx - 1) } else { None },
+            if y + 1 < ny { Some(idx + sy) } else { None },
+            if y > 0 { Some(idx - sy) } else { None },
+            if z + 1 < nz { Some(idx + sz) } else { None },
+            if z > 0 { Some(idx - sz) } else { None },
+        ];
+        for nb in nbs.into_iter().flatten() {
+            if let Some(nn) = lookup_normal(nb) {
+                dev_sum += (1.0 - n0.dot(nn).clamp(-1.0, 1.0)).max(0.0);
+                cnt += 1;
+            }
+        }
+        if cnt > 0 {
+            let score = dev_sum / cnt as f32;
+            if score > 0.14 {
+                max_curv = max_curv.max(score);
+                scored.push((score, [x as f32, y as f32, z as f32]));
+            }
+        }
+    }
+
+    for b in thin_baffles {
+        let x = b.fluid_idx % nx;
+        let tmp = b.fluid_idx / nx;
+        let y = tmp % ny;
+        let z = tmp / ny;
+        max_curv = max_curv.max(0.85);
+        scored.push((0.85, [x as f32, y as f32, z as f32]));
+    }
+
+    if scored.is_empty() {
+        return None;
+    }
+
+    // Focus on the upper-quartile curvature cluster (leading/trailing edges & corners)
+    let cutoff = (max_curv * 0.45).max(0.18);
+    let mut bmin = [f32::INFINITY; 3];
+    let mut bmax = [f32::NEG_INFINITY; 3];
+    let mut kept = 0usize;
+    let mut score_sum = 0.0_f32;
+
+    for &(sc, p) in &scored {
+        if sc >= cutoff {
+            for a in 0..3 {
+                bmin[a] = bmin[a].min(p[a]);
+                bmax[a] = bmax[a].max(p[a]);
+            }
+            score_sum += sc;
+            kept += 1;
+        }
+    }
+    if kept == 0 {
+        return None;
+    }
+
+    Some(FeatureFocusBox {
+        bmin,
+        bmax,
+        curvature_score: score_sum / kept as f32,
+        thin_link_count: thin_baffles.len() as u32,
+    })
 }
 
 /// Input body already mapped to lattice `(0..nx, 0..ny, 0..nz)` coordinates for composite assemblies.
@@ -531,6 +815,7 @@ pub fn voxelize_composite_meshes(
             nz,
             sdf: vec![3.0_f32; n_total],
             body_ids: vec![0_u16; n_total],
+            surface_hints: SurfaceBoundaryHints::default(),
             solid_count: 0,
             frontal_area_lb: 1.0,
             planform_area_lb: 1.0,
@@ -548,6 +833,9 @@ pub fn voxelize_composite_meshes(
         for (slot, &d) in grid.body_ids.iter_mut().zip(grid.sdf.iter()) {
             *slot = if d < 0.0 { bid } else { 0 };
         }
+        for b in &mut grid.surface_hints.thin_baffles {
+            b.body_id = bid;
+        }
         grid.transformed_mesh = merged_mesh;
         return grid;
     }
@@ -555,6 +843,8 @@ pub fn voxelize_composite_meshes(
     let mut sdf = vec![3.0_f32; n_total];
     let mut body_ids = vec![0_u16; n_total];
     let mut warnings = Vec::new();
+    let mut merged_normals: Vec<(u32, f32, [f32; 3])> = Vec::new();
+    let mut merged_baffles: Vec<ThinBaffleLink> = Vec::new();
 
     for sb in solid_bodies {
         let single = voxelize_transformed_mesh(sb.mesh.clone(), nx, ny, nz);
@@ -568,12 +858,40 @@ pub fn voxelize_composite_meshes(
                 }
             }
         }
+        for (idx, n) in single.surface_hints.cell_normals {
+            merged_normals.push((idx, single.sdf[idx as usize], n));
+        }
+        for mut b in single.surface_hints.thin_baffles {
+            b.body_id = bid;
+            merged_baffles.push(b);
+        }
         for w in single.warnings {
             if !warnings.contains(&w) {
                 warnings.push(w);
             }
         }
     }
+
+    merged_normals.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    let mut cell_normals: Vec<(u32, [f32; 3])> = Vec::with_capacity(merged_normals.len());
+    for (idx, _d, n) in merged_normals {
+        if sdf[idx as usize] < 0.0 {
+            continue;
+        }
+        if cell_normals.last().is_some_and(|&(prev, _)| prev == idx) {
+            continue;
+        }
+        cell_normals.push((idx, n));
+    }
+    merged_baffles.retain(|b| sdf[b.fluid_idx as usize] >= 0.0 && sdf[b.other_idx as usize] >= 0.0);
+    merged_baffles.sort_unstable_by_key(|b| (b.fluid_idx, b.q));
+    merged_baffles.dedup_by_key(|b| (b.fluid_idx, b.q));
+    let feature_focus = detect_feature_focus(&cell_normals, &merged_baffles, &sdf, nx, ny, nz);
+    let surface_hints = SurfaceBoundaryHints {
+        cell_normals,
+        thin_baffles: merged_baffles,
+        feature_focus,
+    };
 
     let mut frontal_cols = vec![0_u8; (ny * nz) as usize];
     let mut planform_cols = vec![0_u8; (nx * nz) as usize];
@@ -611,6 +929,7 @@ pub fn voxelize_composite_meshes(
         nz,
         sdf,
         body_ids,
+        surface_hints,
         solid_count,
         frontal_area_lb,
         planform_area_lb,

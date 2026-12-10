@@ -394,6 +394,47 @@ impl ParticleRenderer {
             ];
         }
 
+        self.bind_common_buffers(device, solver.macro_buffer(), solver.sdf_buffer());
+    }
+
+    pub fn bind_external_buffers(
+        &mut self,
+        device: &wgpu::Device,
+        dims: [u32; 3],
+        macro_buf: &wgpu::Buffer,
+        sdf_buf: &wgpu::Buffer,
+        mesh: &Mesh,
+    ) {
+        let [nx, ny, nz] = dims;
+        let pad_y = (ny as f32) * 0.14;
+        let pad_z = (nz as f32) * 0.14;
+        self.box_min = [
+            mesh.bounds_min[0]
+                .max(18.0)
+                .min((nx.saturating_sub(4)) as f32),
+            (mesh.bounds_min[1] - pad_y).max(2.0),
+            (mesh.bounds_min[2] - pad_z).max(1.0),
+            0.0,
+        ];
+        self.box_max = [
+            mesh.bounds_max[0].max(self.box_min[0] + 1.0),
+            (mesh.bounds_max[1] + pad_y)
+                .min((ny.saturating_sub(3)) as f32)
+                .max(self.box_min[1] + 1.0),
+            (mesh.bounds_max[2] + pad_z)
+                .min((nz.saturating_sub(2)) as f32)
+                .max(self.box_min[2] + 1.0),
+            0.0,
+        ];
+        self.bind_common_buffers(device, macro_buf, sdf_buf);
+    }
+
+    fn bind_common_buffers(
+        &mut self,
+        device: &wgpu::Device,
+        macro_buf: &wgpu::Buffer,
+        sdf_buf: &wgpu::Buffer,
+    ) {
         self.common_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("particles-common-bg"),
             layout: &self.common_bgl,
@@ -404,11 +445,11 @@ impl ParticleRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: solver.macro_buffer().as_entire_binding(),
+                    resource: macro_buf.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: solver.sdf_buffer().as_entire_binding(),
+                    resource: sdf_buf.as_entire_binding(),
                 },
             ],
         }));
@@ -429,32 +470,34 @@ impl ParticleRenderer {
         );
     }
 
-    fn write_uniforms(
+    #[allow(clippy::too_many_arguments)]
+    fn write_uniforms_dims(
         &mut self,
         queue: &wgpu::Queue,
-        solver: &Lbm3dSolver,
+        dims: [u32; 3],
+        u_ref: f32,
         view_proj: Mat4,
         eye: [f32; 3],
         settings: &ParticleSettings,
         clip_box: crate::ClipBox,
     ) {
-        let cfg = solver.config();
-        let (clip_min_lat, clip_max_lat) = clip_box.lattice_bounds(cfg.nx, cfg.ny, cfg.nz);
+        let [nx, ny, nz] = dims;
+        let (clip_min_lat, clip_max_lat) = clip_box.lattice_bounds(nx, ny, nz);
         self.step_seed = self.step_seed.wrapping_add(1);
         let u = ParticleUniforms {
             view_proj: view_proj.to_cols_array_2d(),
             eye_pos: [eye[0], eye[1], eye[2], 1.0],
             box_min: self.box_min,
             box_max: self.box_max,
-            nx: cfg.nx,
-            ny: cfg.ny,
-            nz: cfg.nz,
+            nx,
+            ny,
+            nz,
             particle_count: self.particle_count,
             emitter_mode: settings.emitter as u32,
             color_mode: settings.color_mode as u32,
             step_seed: self.step_seed,
             _pad0: 0,
-            u_ref: solver.reference_velocity_lb(),
+            u_ref,
             dt_adv: settings.dt_adv,
             trail_scale: settings.trail_scale,
             opacity: settings.opacity,
@@ -472,6 +515,26 @@ impl ParticleRenderer {
         settings: &ParticleSettings,
         substeps: u32,
     ) {
+        let cfg = solver.config();
+        self.advect_dims(
+            queue,
+            encoder,
+            [cfg.nx, cfg.ny, cfg.nz],
+            solver.reference_velocity_lb(),
+            settings,
+            substeps,
+        );
+    }
+
+    pub fn advect_dims(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        dims: [u32; 3],
+        u_ref: f32,
+        settings: &ParticleSettings,
+        substeps: u32,
+    ) {
         if !settings.enabled
             || substeps == 0
             || self.particle_count == 0
@@ -479,9 +542,10 @@ impl ParticleRenderer {
         {
             return;
         }
-        self.write_uniforms(
+        self.write_uniforms_dims(
             queue,
-            solver,
+            dims,
+            u_ref,
             Mat4::IDENTITY,
             [0.0; 3],
             settings,
@@ -514,12 +578,37 @@ impl ParticleRenderer {
         settings: &ParticleSettings,
         clip_box: crate::ClipBox,
     ) {
+        let cfg = solver.config();
+        self.render_dims(
+            queue,
+            rpass,
+            [cfg.nx, cfg.ny, cfg.nz],
+            solver.reference_velocity_lb(),
+            camera,
+            aspect,
+            settings,
+            clip_box,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_dims<'a>(
+        &'a mut self,
+        queue: &wgpu::Queue,
+        rpass: &mut wgpu::RenderPass<'a>,
+        dims: [u32; 3],
+        u_ref: f32,
+        camera: &crate::OrbitCamera,
+        aspect: f32,
+        settings: &ParticleSettings,
+        clip_box: crate::ClipBox,
+    ) {
         if !settings.enabled || self.particle_count == 0 || self.common_bg.is_none() {
             return;
         }
         let view_proj = camera.view_proj(aspect);
         let eye = camera.eye().to_array();
-        self.write_uniforms(queue, solver, view_proj, eye, settings, clip_box);
+        self.write_uniforms_dims(queue, dims, u_ref, view_proj, eye, settings, clip_box);
         let Some(common_bg) = &self.common_bg else {
             return;
         };

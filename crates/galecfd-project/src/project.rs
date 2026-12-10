@@ -625,6 +625,12 @@ impl ProjectFile {
                 .map_or(GridPreset::Default, |c| {
                     grid_from_code(c, out.nx, out.ny, out.nz)
                 });
+            if g.get("preset").and_then(JsonVal::as_str) == Some("ultra_plus") {
+                let (ux, uy, uz) = GridPreset::Ultra.dims();
+                out.nx = ux;
+                out.ny = uy;
+                out.nz = uz;
+            }
         }
         if let Some(f) = obj.get("flow").and_then(JsonVal::as_obj) {
             out.u_phys = f
@@ -1096,7 +1102,6 @@ fn grid_code(g: GridPreset) -> &'static str {
         GridPreset::Default => "default",
         GridPreset::High => "high",
         GridPreset::Ultra => "ultra",
-        GridPreset::UltraPlus => "ultra_plus",
         GridPreset::Custom(_, _, _) => "custom",
     }
 }
@@ -1106,8 +1111,8 @@ fn grid_from_code(c: &str, nx: u32, ny: u32, nz: u32) -> GridPreset {
         "fast" => GridPreset::Fast,
         "default" => GridPreset::Default,
         "high" => GridPreset::High,
-        "ultra" => GridPreset::Ultra,
-        "ultra_plus" => GridPreset::UltraPlus,
+        // Legacy v1.x "ultra_plus" projects transparently upgrade to FP32 Ultra
+        "ultra" | "ultra_plus" => GridPreset::Ultra,
         _ => GridPreset::Custom(nx, ny, nz),
     }
 }
@@ -1151,15 +1156,12 @@ fn ground_from_code(c: &str) -> GroundMode {
 fn prec_code(p: StoragePrecision) -> &'static str {
     match p {
         StoragePrecision::F32 => "f32",
-        StoragePrecision::F16 => "f16",
     }
 }
 
-fn prec_from_code(c: &str) -> StoragePrecision {
-    match c {
-        "f16" => StoragePrecision::F16,
-        _ => StoragePrecision::F32,
-    }
+fn prec_from_code(_c: &str) -> StoragePrecision {
+    // Legacy v1.x "f16" projects transparently upgrade to pure FP32.
+    StoragePrecision::F32
 }
 
 fn esc(s: &str) -> String {
@@ -1829,5 +1831,22 @@ mod tests {
         for raw in bad_inputs {
             let _ = ProjectFile::from_json(raw);
         }
+    }
+
+    #[test]
+    fn legacy_f16_and_ultra_plus_projects_upgrade_to_fp32() {
+        let legacy = r#"{
+            "format_version": 1,
+            "simulation_mode": "external",
+            "grid": { "preset": "ultra_plus", "nx": 768, "ny": 384, "nz": 352 },
+            "flow": { "precision": "f16", "aoa_deg": 4.0, "u_phys": 18.0 },
+            "objects": []
+        }"#;
+        let parsed = ProjectFile::from_json(legacy).expect("legacy f16/ultra_plus project parses");
+        assert_eq!(parsed.precision, StoragePrecision::F32);
+        assert_eq!(parsed.grid_preset, GridPreset::Ultra);
+        assert_eq!((parsed.nx, parsed.ny, parsed.nz), GridPreset::Ultra.dims());
+        assert!((parsed.aoa_deg - 4.0).abs() < 1e-6);
+        assert!((parsed.u_phys - 18.0).abs() < 1e-6);
     }
 }

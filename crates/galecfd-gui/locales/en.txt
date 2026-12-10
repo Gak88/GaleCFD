@@ -62,7 +62,6 @@ grid_fast = Fast (128×64×64)
 grid_default = Default (256×128×128)
 grid_high = High (384×160×160)
 grid_ultra = Ultra (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = Custom
 nested_refinement = Nested 2:1 Refinement
 view_label = View:
@@ -78,8 +77,6 @@ turb_laminar = Laminar (None)
 turb_wale = WALE LES
 turb_wmles = WALE + Slip WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = Precision:
-precision_f16 = f16 (2× RAM)
 ref_area_label = Ref Area:
 area_frontal = Frontal
 area_planform = Planform
@@ -276,6 +273,5 @@ use_mesh_scale_btn = Use Mesh X ({0} m)
 fluid_is_liquid_checkbox = Incompressible liquid (continuum)
 mars_nominal_note = Mars CO2 reference: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: incompressible LBM validity exceeded
-f16_low_drag_warning_fmt = F16 with |Cd|={0} < 0.05: quantization noise risk (use f32)
 liquid_compress_warning_fmt = Liquid drift {0}% > 5%: reduce speed/ΔP (no cavitation)
 scalar_nested_note = Passive scalar requires single-grid mode (disable Nested)

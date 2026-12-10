@@ -157,15 +157,6 @@ impl GpuContext {
         pollster::block_on(Self::new_headless())
     }
 
-    /// Checks whether this GPU supports `Ultra+` (`768×384×352 F16 = 103.8M` cells) split storage.
-    #[must_use]
-    pub fn supports_ultra_plus(&self) -> bool {
-        let single_split_bytes = 2_076_180_480_u64;
-        self.has_shader_f16
-            && u64::from(self.limits.max_storage_buffer_binding_size) >= single_split_bytes
-            && self.limits.max_buffer_size >= single_split_bytes
-    }
-
     /// Maximum single storage-buffer binding size in bytes supported by this device.
     #[must_use]
     pub fn max_binding_bytes(&self) -> u64 {
@@ -308,7 +299,6 @@ pub fn preflight_check_with_limits(
 #[must_use]
 pub const fn lower_grid_preset(grid: GridPreset) -> Option<GridPreset> {
     match grid {
-        GridPreset::UltraPlus => Some(GridPreset::Ultra),
         GridPreset::Ultra => Some(GridPreset::High),
         GridPreset::High => Some(GridPreset::Default),
         GridPreset::Default => Some(GridPreset::Fast),

@@ -62,7 +62,6 @@ grid_fast = Nhanh (128×64×64)
 grid_default = Mặc định (256×128×128)
 grid_high = Cao (384×160×160)
 grid_ultra = Cực cao (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = Tùy chỉnh
 nested_refinement = Lưới lồng mịn 2:1
 view_label = Hiển thị:
@@ -78,8 +77,6 @@ turb_laminar = Chảy tầng (tắt mô hình)
 turb_wale = WALE LES
 turb_wmles = WALE + mô hình thành trượt WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = Độ chính xác:
-precision_f16 = f16 (tiết kiệm 2× RAM)
 ref_area_label = Diện tích quy chiếu:
 area_frontal = Diện tích chính diện
 area_planform = Diện tích mặt bằng (cánh)
@@ -276,6 +273,5 @@ use_mesh_scale_btn = Dùng X ({0} m)
 fluid_is_liquid_checkbox = Chất lỏng không nén (liên tục)
 mars_nominal_note = Chuẩn CO2 Sao Hỏa: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: vượt giới hạn LBM không nén được
-f16_low_drag_warning_fmt = F16 với |Cd|={0} < 0.05: nguy cơ nhiễu lượng tử (dùng f32)
 liquid_compress_warning_fmt = Trôi mật độ lỏng {0}% > 5%: giảm tốc/ΔP (không xâm thực)
 scalar_nested_note = Vô hướng thụ động cần lưới đơn (tắt Nested)

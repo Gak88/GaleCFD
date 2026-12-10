@@ -62,7 +62,6 @@ grid_fast = Γρήγορο (128×64×64)
 grid_default = Προεπιλογή (256×128×128)
 grid_high = Υψηλό (384×160×160)
 grid_ultra = Ultra (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = Προσαρμοσμένο
 nested_refinement = Ένθετο πλέγμα 2:1
 view_label = Προβολή:
@@ -78,8 +77,6 @@ turb_laminar = Στρωτή (χωρίς μοντέλο)
 turb_wale = WALE LES
 turb_wmles = WALE + μοντέλο τοιχώματος WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = Ακρίβεια:
-precision_f16 = f16 (2× χωρητικότητα)
 ref_area_label = Επιφ. αναφοράς:
 area_frontal = Μετωπική
 area_planform = Κάτοψη (πτέρυγα)
@@ -276,6 +273,5 @@ use_mesh_scale_btn = Χρήση X ({0} m)
 fluid_is_liquid_checkbox = Ασυμπίεστο υγρό (συνεχές μέσο)
 mars_nominal_note = Αναφορά CO2 Άρη: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: υπέρβαση ορίου ασυμπίεστου LBM
-f16_low_drag_warning_fmt = F16 με |Cd|={0} < 0.05: κίνδυνος θορύβου κβάντισης (χρήση f32)
 liquid_compress_warning_fmt = Ολίσθηση υγρού {0}% > 5%: μειώστε u_lb/ΔP (χωρίς σπηλαίωση)
 scalar_nested_note = Το παθητικό βαθμωτό απαιτεί απλό πλέγμα (απενεργ. Nested)

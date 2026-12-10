@@ -62,7 +62,6 @@ grid_fast = Rapidă (128×64×64)
 grid_default = Standard (256×128×128)
 grid_high = Înaltă (384×160×160)
 grid_ultra = Ultra (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = Personalizată
 nested_refinement = Rafinare imbricată 2:1
 view_label = Vedere:
@@ -78,8 +77,6 @@ turb_laminar = Laminar (fără model)
 turb_wale = WALE LES
 turb_wmles = WALE + perete WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = Precizie:
-precision_f16 = f16 (2× capacitate RAM)
 ref_area_label = Arie ref.:
 area_frontal = Frontală
 area_planform = În plan (aripă)
@@ -276,6 +273,5 @@ use_mesh_scale_btn = Folosește X ({0} m)
 fluid_is_liquid_checkbox = Lichid incompresibil (continuu)
 mars_nominal_note = Referință CO2 Marte: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: limita LBM incompresibil depășită
-f16_low_drag_warning_fmt = F16 cu |Cd|={0} < 0.05: risc zgomot cuantizare (alegeți f32)
 liquid_compress_warning_fmt = Derivare lichid {0}% > 5%: reduceți viteza/ΔP (fără cavitație)
 scalar_nested_note = Scalarul pasiv necesită o singură grilă (dezactivați Nested)

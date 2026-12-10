@@ -1,8 +1,7 @@
 //! Headless CLI execution for 2D/3D simulations, screenshots, CSV telemetry, and asset generation.
 
 use crate::profiles::{
-    build_auto_nested_patch, is_supported_locale, resolve_active_modules, RuntimeProfile,
-    SUPPORTED_LOCALE_CODES,
+    is_supported_locale, resolve_active_modules, RuntimeProfile, SUPPORTED_LOCALE_CODES,
 };
 use anyhow::{bail, Result};
 use clap::{Parser, ValueEnum};
@@ -13,18 +12,19 @@ use galecfd_geo::{
 #[cfg(feature = "internal")]
 use galecfd_lbm::InternalFlowTelemetry;
 use galecfd_lbm::{
-    find_fan_preset, AreaMode, DuctBoundaryConfig, DuctInletMode, FanShape, FanSpec, FlowAxis,
-    FlowRegime, FluidPreset, FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset,
-    GroundMode, Lbm2dConfig, Lbm2dSolver, Lbm3dConfig, Lbm3dSolver, NestedGridSolver,
-    PassiveScalarConfig, PorousZone, ProbeEvalRequest, ProbeEvaluator, SimulationMode,
-    SolarActivity, StoragePrecision, TurbulenceModel,
+    build_auto_nested_hierarchy, find_fan_preset, AreaMode, AutoMeshConfig, AutoOctreeConfig,
+    DuctBoundaryConfig, DuctInletMode, FanShape, FanSpec, FlowAxis, FlowRegime, FluidPreset,
+    FluidSpec, FluxPlaneSpec, ForceSample, GpuContext, GridPreset, GroundMode, Lbm2dConfig,
+    Lbm2dSolver, Lbm3dConfig, Lbm3dSolver, NestedGridSolver, PassiveScalarConfig, PorousZone,
+    ProbeEvalRequest, ProbeEvaluator, SimulationMode, SolarActivity, SparseOctreeSolver,
+    StoragePrecision, TurbulenceModel,
 };
 use galecfd_project::{ProjectFile, SceneTree, SceneZoneBounds};
 use galecfd_render::{
     save_rgba_png, ClipBox, Colormap, EmitterMode, GifRecorder, MeshSurfaceMode, OffscreenTarget,
     OrbitCamera, ParticleColorMode, ParticleSettings, QCriterionColorMode, QCriterionSettings,
-    RenderTarget, SceneOptions, SceneRenderer, SliceScalarMode, SliceSettings, Vis2dMode,
-    Vis2dRenderer,
+    RenderFieldView, RenderTarget, SceneOptions, SceneRenderer, SliceScalarMode, SliceSettings,
+    Vis2dMode, Vis2dRenderer,
 };
 use glam::Vec3;
 use std::io::Write;
@@ -128,7 +128,6 @@ pub enum GridCli {
     Default,
     High,
     Ultra,
-    UltraPlus,
 }
 
 impl From<GridCli> for GridPreset {
@@ -138,7 +137,6 @@ impl From<GridCli> for GridPreset {
             GridCli::Default => Self::Default,
             GridCli::High => Self::High,
             GridCli::Ultra => Self::Ultra,
-            GridCli::UltraPlus => Self::UltraPlus,
         }
     }
 }
@@ -240,12 +238,6 @@ pub enum AreaCli {
     Planform,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub enum PrecisionCli {
-    F32,
-    F16,
-}
-
 #[derive(Parser, Debug)]
 #[command(
     name = "galecfd",
@@ -261,7 +253,7 @@ pub struct CliArgs {
     #[arg(long)]
     pub physics_audit: bool,
 
-    /// Benchmark f32 vs f16 throughput (MLUPS/s & VRAM) across grid resolutions
+    /// Benchmark FP32 throughput (MLUPS/s & VRAM) across grid resolutions
     #[arg(long)]
     pub bench: bool,
 
@@ -457,17 +449,29 @@ pub struct CliArgs {
     #[arg(long, value_enum)]
     pub area_mode: Option<AreaCli>,
 
-    /// Lattice distribution storage precision (f32 or f16 compressed)
-    #[arg(long, value_enum, default_value_t = PrecisionCli::F32)]
-    pub precision: PrecisionCli,
-
     /// Reynolds number (2D demo or 3D override)
     #[arg(long)]
     pub re: Option<f32>,
 
-    /// Enable automatic 2:1 nested refinement patch around the geometry
+    /// Enable automatic 2:1 multi-level nested refinement around the geometry
     #[arg(long)]
     pub nested: bool,
+
+    /// Optional cap on total auto-planned nested levels (`2`, `3`, or `4`; default = automatic)
+    #[arg(long)]
+    pub nested_levels: Option<u8>,
+
+    /// Enable automatic Surface-Conforming 3D `2:1` Sparse Brick Octree AMR (`8³` bricks + Dynamic Wake AMR)
+    #[arg(long)]
+    pub octree: bool,
+
+    /// Optional explicit cap on total Octree levels (`2`, `3`, or `4`; default = automatic)
+    #[arg(long)]
+    pub octree_levels: Option<u8>,
+
+    /// Disable live vorticity/Q-criterion Dynamic Wake AMR when running `--octree`
+    #[arg(long)]
+    pub no_dynamic_amr: bool,
 
     /// Tunnel floor boundary condition (`free-slip`, `no-slip`, `moving-belt`)
     #[arg(long, value_enum)]
@@ -1065,7 +1069,6 @@ fn collect_physics_warnings(
     cfg: &Lbm3dConfig,
     ma_eff: f64,
     external_blockage_pct: Option<f64>,
-    external_avg_cd: Option<f64>,
     liquid_rho_extrema: Option<(f32, f32)>,
     mass_drift_pct: f64,
 ) -> Vec<String> {
@@ -1092,16 +1095,6 @@ fn collect_physics_warnings(
             warnings.push(format!(
                 "Tunnel blockage {bp:.2}% > 7.5% exceeds unconfined freestream limits; domain walls accelerate bypass flow and bias Cd/Cl."
             ));
-        }
-    }
-    if cfg.precision == StoragePrecision::F16 {
-        if let Some(cd) = external_avg_cd {
-            if cd.abs() < 0.05 {
-                warnings.push(format!(
-                    "IEEE-754 F16 storage with low drag magnitude |Cd|={:.4} < 0.05 is susceptible to tangential wall-force quantization noise; prefer --precision f32.",
-                    cd.abs()
-                ));
-            }
         }
     }
     if cfg.fluid.is_liquid {
@@ -1133,7 +1126,6 @@ fn emit_physics_warnings(
     cfg: &Lbm3dConfig,
     last_sample: &ForceSample,
     external_blockage_pct: Option<f64>,
-    external_avg_cd: Option<f64>,
     liquid_rho_extrema: Option<(f32, f32)>,
 ) {
     let ma = f64::from(cfg.u_phys) / cfg.fluid.speed_of_sound_ms.max(1.0e-6);
@@ -1142,7 +1134,6 @@ fn emit_physics_warnings(
         cfg,
         ma_eff,
         external_blockage_pct,
-        external_avg_cd,
         liquid_rho_extrema,
         last_sample.mass_drift_pct,
     ) {
@@ -1199,11 +1190,10 @@ fn report_cli_fluid_and_probes(
 
 fn build_headless_scene_setup(
     args: &CliArgs,
-    solver: &Lbm3dSolver,
+    cfg: &Lbm3dConfig,
     is_ground_vehicle: bool,
     hints: ScreenshotInternalHints,
 ) -> (OrbitCamera, SceneOptions) {
-    let cfg = solver.config();
     let camera = match args.camera {
         CameraCli::Iso if matches!(hints.preset, Some(GeometryPreset::PrinterDuct5015)) => {
             OrbitCamera {
@@ -1370,7 +1360,8 @@ impl HeadlessRecorder {
         if solver.passive_scalar_enabled() {
             scene.rebind_scalar(&gpu.device, solver);
         }
-        let (camera, options) = build_headless_scene_setup(args, solver, is_ground_vehicle, hints);
+        let (camera, options) =
+            build_headless_scene_setup(args, solver.config(), is_ground_vehicle, hints);
         Ok(Self {
             dir: dir.map(Path::to_path_buf),
             gif,
@@ -1382,10 +1373,59 @@ impl HeadlessRecorder {
         })
     }
 
-    fn render_rgba(
+    #[allow(clippy::too_many_arguments)]
+    fn new_octree(
+        args: &CliArgs,
+        gpu: &GpuContext,
+        octree: &SparseOctreeSolver,
+        base_mesh: &Mesh,
+        is_ground_vehicle: bool,
+        hints: ScreenshotInternalHints,
+        width: u32,
+        height: u32,
+        dir: Option<&Path>,
+        gif_path: Option<&Path>,
+        gif_fps: u32,
+    ) -> Result<Self> {
+        if let Some(d) = dir {
+            std::fs::create_dir_all(d)?;
+        }
+        let gif = match gif_path {
+            Some(path) => Some(GifRecorder::create(path, width, height, gif_fps)?),
+            None => None,
+        };
+        let vis = octree.vis_dims();
+        let target = OffscreenTarget::new(&gpu.device, width, height);
+        let particle_count = if (vis[0] * vis[1] * vis[2]) <= 600_000 {
+            64_000
+        } else {
+            200_000
+        };
+        let mut scene = SceneRenderer::new(
+            &gpu.device,
+            target.color_format,
+            width,
+            height,
+            particle_count,
+        );
+        scene.bind_octree_scene(&gpu.device, &gpu.queue, octree, base_mesh);
+        let (camera, options) =
+            build_headless_scene_setup(args, octree.level(0).config(), is_ground_vehicle, hints);
+        Ok(Self {
+            dir: dir.map(Path::to_path_buf),
+            gif,
+            target,
+            scene,
+            camera,
+            options,
+            frame_idx: 0,
+        })
+    }
+
+    fn render_rgba_view(
         &mut self,
         gpu: &GpuContext,
-        solver: &Lbm3dSolver,
+        view: RenderFieldView<'_>,
         particle_substeps: u32,
     ) -> Result<Vec<u8>> {
         if self.options.particles.enabled && particle_substeps > 0 {
@@ -1394,10 +1434,10 @@ impl HeadlessRecorder {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("advect-streamlines"),
                 });
-            self.scene.advect_particles(
+            self.scene.advect_particles_view(
                 &gpu.queue,
                 &mut adv_enc,
-                solver,
+                view,
                 &self.options,
                 particle_substeps,
             );
@@ -1409,19 +1449,60 @@ impl HeadlessRecorder {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("screenshot-3d"),
             });
-        self.scene.render(
+        self.scene.render_view(
             &gpu.queue,
             &mut encoder,
             RenderTarget {
                 view: &self.target.color_view,
                 viewport: None,
             },
-            solver,
+            view,
             &self.camera,
             &self.options,
         );
         gpu.queue.submit(Some(encoder.finish()));
         Ok(self.target.read_rgba_blocking(gpu)?)
+    }
+
+    fn render_rgba(
+        &mut self,
+        gpu: &GpuContext,
+        solver: &Lbm3dSolver,
+        particle_substeps: u32,
+    ) -> Result<Vec<u8>> {
+        self.render_rgba_view(gpu, RenderFieldView::from_lbm(solver), particle_substeps)
+    }
+
+    fn render_octree_to_path(
+        &mut self,
+        gpu: &GpuContext,
+        octree: &SparseOctreeSolver,
+        particle_substeps: u32,
+        path: &Path,
+    ) -> Result<()> {
+        let rgba =
+            self.render_rgba_view(gpu, RenderFieldView::from_octree(octree), particle_substeps)?;
+        save_rgba_png(path, self.target.width, self.target.height, &rgba)?;
+        Ok(())
+    }
+
+    fn capture_octree_frame(
+        &mut self,
+        gpu: &GpuContext,
+        octree: &SparseOctreeSolver,
+        particle_substeps: u32,
+    ) -> Result<()> {
+        let mut rgba =
+            self.render_rgba_view(gpu, RenderFieldView::from_octree(octree), particle_substeps)?;
+        if let Some(dir) = &self.dir {
+            let path = dir.join(format!("frame_{:04}.png", self.frame_idx));
+            save_rgba_png(&path, self.target.width, self.target.height, &rgba)?;
+            self.frame_idx += 1;
+        }
+        if let Some(gif) = self.gif.as_mut() {
+            gif.push_rgba_frame(&mut rgba)?;
+        }
+        Ok(())
     }
 
     fn render_to_path(
@@ -1548,11 +1629,6 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
     let grid_preset = project_opt
         .as_ref()
         .map_or_else(|| GridPreset::from(args.grid), |p| p.grid_preset);
-    if matches!(grid_preset, GridPreset::UltraPlus) && !gpu.supports_ultra_plus() {
-        bail!(
-            "Grid preset `ultra-plus` (768x384x352 F16) requires SHADER_F16 and >= 2076 MB max storage binding on this GPU"
-        );
-    }
 
     let (nx, ny, nz) = grid_preset.dims();
     let geo_preset = GeometryPreset::from(args.preset);
@@ -1780,22 +1856,12 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         }
     }
 
-    let precision = if matches!(grid_preset, GridPreset::UltraPlus) {
-        StoragePrecision::F16
-    } else if let Some(ref p) = project_opt {
-        p.precision
-    } else {
-        match args.precision {
-            PrecisionCli::F32 => StoragePrecision::F32,
-            PrecisionCli::F16 => StoragePrecision::F16,
-        }
-    };
+    let precision = StoragePrecision::F32;
     let turbulence = project_opt
         .as_ref()
         .map_or_else(|| TurbulenceModel::from(args.turbulence), |p| p.turbulence);
-    let use_nested = args.nested
-        && !matches!(grid_preset, GridPreset::UltraPlus)
-        && sim_mode != SimulationMode::InternalFlow;
+    let use_octree = args.octree && sim_mode != SimulationMode::InternalFlow;
+    let use_nested = !use_octree && args.nested && sim_mode != SimulationMode::InternalFlow;
 
     if sim_mode == SimulationMode::InternalFlow {
         #[cfg(not(feature = "internal"))]
@@ -1845,7 +1911,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
                 passive_scalar,
                 ..Default::default()
             };
-            let mut solver = Lbm3dSolver::new(gpu.clone(), sim_cfg, &voxel.sdf)?;
+            let mut solver = Lbm3dSolver::new_from_voxel(gpu.clone(), sim_cfg, &voxel)?;
             let hints = ScreenshotInternalHints {
                 preset: preset_opt,
                 default_cutaway_z: setup.default_cutaway_z,
@@ -1922,7 +1988,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             } else {
                 None
             };
-            emit_physics_warnings(solver.config(), &last_sample, None, None, liquid_extrema);
+            emit_physics_warnings(solver.config(), &last_sample, None, liquid_extrema);
             if let Some(path) = &args.screenshot {
                 render_headless_screenshot(
                     args,
@@ -1950,18 +2016,216 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
     };
     let mut samples = Vec::new();
     let t0 = Instant::now();
-    let (vram_bytes, mlups, render_data, final_sample, final_cfg, liquid_extrema) = if use_nested {
-        let (spec, fine_voxel) = build_auto_nested_patch(&voxel, ground_mode, false, 16_000_000);
+    let (vram_bytes, mlups, render_data, final_sample, final_cfg, liquid_extrema) = if use_octree {
+        let l_phys_val = l_phys_opt.unwrap_or(Lbm3dConfig::default().l_phys);
+        let est_re = args.re.map_or_else(
+            || {
+                (f64::from(u_phys) * f64::from(l_phys_val) / fluid.kinematic_viscosity_m2_s())
+                    .max(1.0)
+            },
+            f64::from,
+        );
+        let vram_budget = gpu
+            .limits
+            .max_buffer_size
+            .clamp(512 * 1024 * 1024, 2_500_000_000);
         let sim_cfg = Lbm3dConfig {
             nx,
             ny,
             nz,
             u_phys,
-            l_phys: l_phys_opt.unwrap_or(Lbm3dConfig::default().l_phys),
+            l_phys: l_phys_val,
             re_override: args.re,
             char_length_lb: voxel.char_length_lb as f32,
-            frontal_area_lb: fine_voxel.frontal_area_lb / 4.0,
-            planform_area_lb: fine_voxel.planform_area_lb / 4.0,
+            frontal_area_lb: voxel.frontal_area_lb,
+            planform_area_lb: voxel.planform_area_lb,
+            ground_mode,
+            turbulence,
+            precision: StoragePrecision::F32,
+            area_mode,
+            fluid,
+            porous_zones,
+            duct_bc,
+            passive_scalar,
+            ..Default::default()
+        };
+        let oct_cfg = AutoOctreeConfig {
+            reynolds: est_re,
+            vram_budget_bytes: vram_budget,
+            max_levels: args.octree_levels,
+            auto_wake_corridor: true,
+            dynamic_amr_enabled: !args.no_dynamic_amr,
+            ..Default::default()
+        };
+        let mut octree =
+            SparseOctreeSolver::new_auto(gpu.clone(), sim_cfg, &voxel.transformed_mesh, oct_cfg)?;
+        let sum = octree.summary();
+        let finest_st = sum.per_level_stats.last().copied().unwrap_or_default();
+        println!(
+            "Auto-Octree: {} levels ({}x BL, virtual={}x{}x{}, bricks={}, vram={:.1} MiB vs dense={:.1} MiB [{:.1}x save], est y+~{:.1}, exact_n={}, baffles={}, dynamic_amr={})",
+            sum.num_levels,
+            sum.max_refinement_factor,
+            sum.virtual_finest_dims[0],
+            sum.virtual_finest_dims[1],
+            sum.virtual_finest_dims[2],
+            sum.total_active_bricks,
+            sum.total_vram_bytes as f64 / (1024.0 * 1024.0),
+            sum.dense_equiv_vram_bytes as f64 / (1024.0 * 1024.0),
+            sum.vram_savings_ratio,
+            sum.estimated_y_plus,
+            finest_st.exact_normal_links,
+            finest_st.thin_baffle_links,
+            octree.dynamic_amr_enabled(),
+        );
+        let mut recorder = if args.record_dir.is_some() || args.record_gif.is_some() {
+            let mut rec = HeadlessRecorder::new_octree(
+                args,
+                &gpu,
+                &octree,
+                &voxel.transformed_mesh,
+                is_ground_vehicle,
+                ext_hints,
+                args.frame_width,
+                args.frame_height,
+                args.record_dir.as_deref(),
+                args.record_gif.as_deref(),
+                args.frame_fps,
+            )?;
+            if args.streamlines {
+                let _ = rec.render_rgba_view(&gpu, RenderFieldView::from_octree(&octree), 24)?;
+            }
+            Some(rec)
+        } else {
+            None
+        };
+        let sub_ratio = 1_u32 << (octree.num_levels().saturating_sub(1) as u32);
+        let coarse_total = if args.steps == 0 {
+            0
+        } else {
+            args.steps.div_ceil(sub_ratio)
+        };
+        let chunk_size = if recorder.is_some() {
+            args.frame_every.div_ceil(sub_ratio).max(1)
+        } else {
+            25
+        };
+        let mut remaining = coarse_total;
+        let mut since_amr = 0_u32;
+        let mut total_amr_refined = 0_u32;
+        while remaining > 0 {
+            let chunk = remaining.min(chunk_size);
+            let sample = octree.step_and_sample_force(chunk)?;
+            if sample.bad_cells > 0 {
+                bail!(
+                    "Sparse Octree simulation produced {} NaN/Inf/invalid cells at coarse step {}",
+                    sample.bad_cells,
+                    sample.step
+                );
+            }
+            samples.push(sample);
+            since_amr += chunk;
+            if octree.dynamic_amr_enabled() && since_amr >= 150 && remaining > chunk {
+                let rep = octree.adapt_dynamic_amr()?;
+                total_amr_refined += rep.refined_bricks;
+                if rep.refined_bricks > 0 || rep.coarsened_bricks > 0 {
+                    println!(
+                        "Dynamic Wake AMR @ coarse step {}: +{} refined, -{} coarsened (active_bricks={}, {:.1}x VRAM save)",
+                        sample.step,
+                        rep.refined_bricks,
+                        rep.coarsened_bricks,
+                        rep.total_active_bricks,
+                        rep.vram_savings_ratio
+                    );
+                }
+                since_amr = 0;
+            }
+            if let Some(rec) = recorder.as_mut() {
+                rec.capture_octree_frame(&gpu, &octree, 10)?;
+            }
+            remaining -= chunk;
+        }
+        if let Some(rec) = recorder {
+            rec.finish()?;
+        }
+        let elapsed = t0.elapsed().as_secs_f64();
+        let updates_per_coarse: f64 = (0..octree.num_levels())
+            .map(|li| {
+                let sub = f64::from(1_u32 << (li as u32));
+                sub * f64::from(octree.level(li).pool_cells())
+            })
+            .sum();
+        let eff_mlups = if coarse_total > 0 && elapsed > 1.0e-9 {
+            updates_per_coarse * f64::from(coarse_total) / (elapsed * 1e6)
+        } else {
+            0.0
+        };
+        if total_amr_refined > 0 {
+            println!("Dynamic Wake AMR total refined bricks: +{total_amr_refined}");
+        }
+        let last_oct = samples.last().copied().unwrap_or_default();
+        let render_res = if let Some(path) = &args.screenshot {
+            let mut rec = HeadlessRecorder::new_octree(
+                args,
+                &gpu,
+                &octree,
+                &voxel.transformed_mesh,
+                is_ground_vehicle,
+                ext_hints,
+                1600,
+                900,
+                None,
+                None,
+                15,
+            )?;
+            rec.render_octree_to_path(&gpu, &octree, 200, path)?;
+            println!("Saved 3D Octree screenshot to {}", path.display());
+            Ok(())
+        } else {
+            Ok(())
+        };
+        (
+            octree.total_vram_bytes(),
+            eff_mlups,
+            render_res,
+            last_oct,
+            octree.force_level_config().clone(),
+            None,
+        )
+    } else if use_nested {
+        let l_phys_val = l_phys_opt.unwrap_or(Lbm3dConfig::default().l_phys);
+        let est_re = args.re.map_or_else(
+            || {
+                (f64::from(u_phys) * f64::from(l_phys_val) / fluid.kinematic_viscosity_m2_s())
+                    .max(1.0)
+            },
+            f64::from,
+        );
+        let vram_budget = gpu
+            .limits
+            .max_buffer_size
+            .clamp(512 * 1024 * 1024, 2_500_000_000);
+        let auto_cfg = AutoMeshConfig {
+            max_levels: args.nested_levels,
+            vram_budget_bytes: vram_budget,
+            ground_mode,
+            z_periodic: false,
+            reynolds: est_re,
+            allow_feature_focus_level: true,
+        };
+        let hierarchy = build_auto_nested_hierarchy(&voxel, &auto_cfg);
+        let f_idx = hierarchy.force_level_idx.max(1);
+        let area_scale = 4.0_f64.powi(f_idx as i32);
+        let fine_voxel = &hierarchy.voxels[f_idx - 1];
+        let sim_cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_phys,
+            l_phys: l_phys_val,
+            re_override: args.re,
+            char_length_lb: voxel.char_length_lb as f32,
+            frontal_area_lb: fine_voxel.frontal_area_lb / area_scale,
+            planform_area_lb: fine_voxel.planform_area_lb / area_scale,
             ground_mode,
             turbulence,
             precision,
@@ -1972,22 +2236,33 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             passive_scalar,
             ..Default::default()
         };
-        let mut nested = NestedGridSolver::new(gpu.clone(), sim_cfg, &voxel.sdf, &[spec])?;
+        let mut nested =
+            NestedGridSolver::new_from_auto_hierarchy(gpu.clone(), sim_cfg, &voxel, &hierarchy)?;
+        println!(
+            "Auto-Mesh: {} levels ({}x BL refinement, force_level=L{}, est y+~{:.1}, exact_normals={}, thin_baffles={})",
+            nested.levels().len(),
+            hierarchy.effective_refinement_factor,
+            nested.force_level_idx(),
+            hierarchy.estimated_finest_y_plus,
+            nested.force_level().exact_normal_link_count(),
+            nested.force_level().thin_baffle_link_count(),
+        );
         let mut recorder = maybe_init_recorder(
             args,
             &gpu,
-            nested.finest(),
+            nested.force_level(),
             &fine_voxel.transformed_mesh,
             is_ground_vehicle,
             ext_hints,
         )?;
+        let sub_ratio = 1_u32 << (nested.levels().len().saturating_sub(1) as u32);
         let coarse_total = if args.steps == 0 {
             0
         } else {
-            args.steps.div_ceil(2)
+            args.steps.div_ceil(sub_ratio)
         };
         let chunk_size = if recorder.is_some() {
-            args.frame_every.div_ceil(2).max(1)
+            args.frame_every.div_ceil(sub_ratio).max(1)
         } else {
             25
         };
@@ -2004,7 +2279,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             }
             samples.push(sample);
             if let Some(rec) = recorder.as_mut() {
-                rec.capture_frame(&gpu, nested.finest(), 10)?;
+                rec.capture_frame(&gpu, nested.force_level(), 10)?;
             }
             remaining -= chunk;
         }
@@ -2012,23 +2287,32 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             rec.finish()?;
         }
         let elapsed = t0.elapsed().as_secs_f64();
-        let f_cfg = nested.finest().config();
-        let updates_per_coarse = f64::from(nx) * f64::from(ny) * f64::from(nz)
-            + 2.0 * f64::from(f_cfg.nx) * f64::from(f_cfg.ny) * f64::from(f_cfg.nz);
+        let updates_per_coarse: f64 = nested
+            .levels()
+            .iter()
+            .enumerate()
+            .map(|(li, lvl)| {
+                let c = lvl.config();
+                f64::from(1_u32 << (li as u32))
+                    * f64::from(c.nx)
+                    * f64::from(c.ny)
+                    * f64::from(c.nz)
+            })
+            .sum();
         let eff_mlups = if coarse_total > 0 && elapsed > 1.0e-9 {
             updates_per_coarse * f64::from(coarse_total) / (elapsed * 1e6)
         } else {
             0.0
         };
         let last_nested = samples.last().copied().unwrap_or_default();
-        let liquid_extrema = if nested.finest().config().fluid.is_liquid {
+        let liquid_extrema = if nested.force_level().config().fluid.is_liquid {
             let coarse_extrema = nested
                 .coarsest()
                 .read_fluid_density_extrema(&voxel.sdf)
                 .ok()
                 .flatten();
             let fine_extrema = nested
-                .finest()
+                .force_level()
                 .read_fluid_density_extrema(&fine_voxel.sdf)
                 .ok()
                 .flatten();
@@ -2036,12 +2320,12 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         } else {
             None
         };
-        report_cli_fluid_and_probes(&gpu, nested.finest(), &last_nested, &flux_planes)?;
+        report_cli_fluid_and_probes(&gpu, nested.force_level(), &last_nested, &flux_planes)?;
         let render_res = if let Some(path) = &args.screenshot {
             render_headless_screenshot(
                 args,
                 &gpu,
-                nested.finest(),
+                nested.force_level(),
                 &fine_voxel.transformed_mesh,
                 is_ground_vehicle,
                 ext_hints,
@@ -2055,7 +2339,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             eff_mlups,
             render_res,
             last_nested,
-            nested.finest().config().clone(),
+            nested.force_level().config().clone(),
             liquid_extrema,
         )
     } else {
@@ -2079,7 +2363,7 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
             passive_scalar,
             ..Default::default()
         };
-        let mut solver = Lbm3dSolver::new(gpu.clone(), sim_cfg, &voxel.sdf)?;
+        let mut solver = Lbm3dSolver::new_from_voxel(gpu.clone(), sim_cfg, &voxel)?;
         #[cfg(not(feature = "thermal"))]
         if args.thermal {
             bail!("--thermal requires the `thermal` module feature (rebuild with `--features thermal`)");
@@ -2307,7 +2591,6 @@ fn run_3d_headless(args: &CliArgs) -> Result<()> {
         &final_cfg,
         &final_sample,
         Some(voxel.blockage_ratio * 100.0),
-        Some(avg_cd),
         liquid_extrema,
     );
 
@@ -2510,51 +2793,6 @@ mod tests {
     }
 
     #[test]
-    fn f16_vs_f32_sphere_parity() {
-        let gpu = GpuContext::new_headless_blocking().expect("GPU adapter required");
-        let sphere = GeometryPreset::Sphere.build_mesh();
-        let (nx, ny, nz) = GridPreset::Fast.dims();
-        let voxel = voxelize_mesh(
-            &sphere,
-            nx,
-            ny,
-            nz,
-            &TransformConfig {
-                target_length_lb: Some(16.0),
-                center_lb: Some([36.0, 31.5, 31.5]),
-                ..Default::default()
-            },
-        );
-        let run_prec = |precision: StoragePrecision| -> (f64, u32) {
-            let cfg = Lbm3dConfig {
-                nx,
-                ny,
-                nz,
-                re_override: Some(100.0),
-                char_length_lb: 16.0,
-                frontal_area_lb: std::f64::consts::PI * 64.0,
-                planform_area_lb: voxel.planform_area_lb,
-                precision,
-                ..Default::default()
-            };
-            let mut solver = Lbm3dSolver::new(gpu.clone(), cfg, &voxel.sdf).expect("solver");
-            solver.step_batch(1500, false).expect("warmup");
-            let s = solver.step_and_sample_force(100).expect("sample");
-            (s.cd, s.bad_cells)
-        };
-        let (cd_f32, bad_f32) = run_prec(StoragePrecision::F32);
-        let (cd_f16, bad_f16) = run_prec(StoragePrecision::F16);
-        assert_eq!(bad_f32, 0);
-        assert_eq!(bad_f16, 0);
-        let rel_diff = (cd_f16 - cd_f32).abs() / cd_f32.max(1e-4);
-        println!(
-            "F16_PARITY cd_f32={cd_f32:.4} cd_f16={cd_f16:.4} diff={:.2}%",
-            rel_diff * 100.0
-        );
-        assert!(rel_diff < 0.03, "f16 Cd diverged from f32: {rel_diff:.4}");
-    }
-
-    #[test]
     fn cli_flag_validation_and_zero_one_step_execution() {
         let valid_zero = CliArgs::parse_from(["galecfd", "--grid", "fast", "--steps", "0"]);
         run_cli(valid_zero).expect("0 steps must complete cleanly without div-by-zero");
@@ -2577,6 +2815,22 @@ mod tests {
             "2",
         ]);
         run_cli(valid_nested).expect("nested CLI execution must complete cleanly");
+
+        let valid_octree = CliArgs::parse_from([
+            "galecfd",
+            "--preset",
+            "fpv-wing",
+            "--grid",
+            "fast",
+            "--octree",
+            "--octree-levels",
+            "3",
+            "--turbulence",
+            "wmles",
+            "--steps",
+            "8",
+        ]);
+        run_cli(valid_octree).expect("octree CLI execution must complete cleanly");
 
         let bad_aoa = CliArgs::parse_from(["galecfd", "--aoa=120"]);
         assert!(run_cli(bad_aoa).is_err());
@@ -2752,37 +3006,26 @@ mod tests {
     }
 
     #[test]
-    fn cli_physics_warnings_trigger_for_mach_kn_blockage_and_f16() {
+    fn cli_physics_warnings_trigger_for_mach_kn_blockage_and_liquid() {
         let base = Lbm3dConfig::default();
-        assert!(
-            collect_physics_warnings(&base, 0.044, Some(2.0), Some(0.45), None, 0.0).is_empty()
-        );
+        assert!(collect_physics_warnings(&base, 0.044, Some(2.0), None, 0.0).is_empty());
 
-        let high_ma = collect_physics_warnings(&base, 0.35, Some(2.0), Some(0.45), None, 0.0);
+        let high_ma = collect_physics_warnings(&base, 0.35, Some(2.0), None, 0.0);
         assert!(high_ma.iter().any(|w| w.contains("Mach")));
 
         let rarefied = Lbm3dConfig {
             fluid: FluidSpec::from_atmosphere(200.0, SolarActivity::Nominal),
             ..Default::default()
         };
-        let rare_w = collect_physics_warnings(&rarefied, 0.05, Some(2.0), Some(0.45), None, 0.0);
+        let rare_w = collect_physics_warnings(&rarefied, 0.05, Some(2.0), None, 0.0);
         assert!(rare_w
             .iter()
             .any(|w| w.contains("Continuum") && w.contains("Kn=")));
 
-        let blocked = collect_physics_warnings(&base, 0.044, Some(11.5), Some(0.45), None, 0.0);
+        let blocked = collect_physics_warnings(&base, 0.044, Some(11.5), None, 0.0);
         assert!(blocked.iter().any(|w| w.contains("blockage")));
 
-        let f16_cfg = Lbm3dConfig {
-            precision: StoragePrecision::F16,
-            ..Default::default()
-        };
-        let f16_low_cd =
-            collect_physics_warnings(&f16_cfg, 0.044, Some(2.0), Some(0.015), None, 0.0);
-        assert!(f16_low_cd.iter().any(|w| w.contains("F16")));
-
-        let gas_high_drift =
-            collect_physics_warnings(&base, 0.044, Some(2.0), Some(0.45), None, 10.0);
+        let gas_high_drift = collect_physics_warnings(&base, 0.044, Some(2.0), None, 10.0);
         assert!(
             !gas_high_drift.iter().any(|w| w.contains("Liquid fluid")),
             "air should not emit liquid compressibility warnings: {gas_high_drift:?}"
@@ -2792,24 +3035,12 @@ mod tests {
             fluid: FluidSpec::from_preset(FluidPreset::Water, 0.0, SolarActivity::Nominal, 20.0),
             ..Default::default()
         };
-        let water_ok = collect_physics_warnings(
-            &water_cfg,
-            0.0013,
-            Some(2.0),
-            Some(0.45),
-            Some((0.99, 1.01)),
-            0.02,
-        );
+        let water_ok =
+            collect_physics_warnings(&water_cfg, 0.0013, Some(2.0), Some((0.99, 1.01)), 0.02);
         assert!(water_ok.is_empty(), "expected no warnings: {water_ok:?}");
 
-        let water_massflow_dev = collect_physics_warnings(
-            &water_cfg,
-            0.0013,
-            Some(2.0),
-            Some(0.45),
-            Some((0.995, 1.292)),
-            14.69,
-        );
+        let water_massflow_dev =
+            collect_physics_warnings(&water_cfg, 0.0013, Some(2.0), Some((0.995, 1.292)), 14.69);
         assert!(
             water_massflow_dev
                 .iter()
@@ -2817,14 +3048,8 @@ mod tests {
             "expected liquid excursion warning: {water_massflow_dev:?}"
         );
 
-        let water_sym_field = collect_physics_warnings(
-            &water_cfg,
-            0.0013,
-            Some(2.0),
-            Some(0.45),
-            Some((0.92, 1.08)),
-            0.0,
-        );
+        let water_sym_field =
+            collect_physics_warnings(&water_cfg, 0.0013, Some(2.0), Some((0.92, 1.08)), 0.0);
         assert!(
             water_sym_field
                 .iter()

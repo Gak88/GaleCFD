@@ -28,6 +28,16 @@
   <url type="bugtracker">https://github.com/Gak88/GaleCFD/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.2.1" date="2026-12-10">
+      <description>
+        <p>
+          Sub-version release v1.2.1 introducing automatic 2-4 level nested refinement with curvature feature zones,
+          production Sparse 8^3 Brick AA-HRR-Cumulant solver, surface-conforming 3D 2:1 Octree AMR with live
+          vorticity/Q-criterion Dynamic Wake AMR in GUI/CLI/renderer, sub-cell BVH exact normals, double-sided
+          thin baffles, Duprat non-equilibrium pressure-gradient WMLES, and full transition to pure FP32 precision.
+        </p>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-12-09">
       <description>
         <p>

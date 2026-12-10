@@ -1,4 +1,4 @@
-//! GaleCFD Layer-1 compact LBM core (`D2Q9`, `D3Q19` AA F32/F16, `PackedF16`, 2:1 `NestedGridSolver`, MEM).
+//! GaleCFD Layer-1 compact FP32 LBM core (`D2Q9`, `D3Q19` AA FP32, 2:1 `NestedGridSolver`, `SparseBrickLevel`, `SparseOctreeSolver`, MEM).
 
 pub use galecfd_atmosphere as atmosphere;
 pub use galecfd_fans as fans;
@@ -11,9 +11,10 @@ pub mod d2q9;
 pub mod lattice;
 pub mod lbm3d;
 pub mod nested;
-pub mod packed_f16;
 pub mod probes;
 pub mod scalar;
+pub mod sparse_brick;
+pub mod sparse_octree;
 
 pub use atmosphere::{
     earth_atmosphere, AtmosphereState, FlowRegime, GasComposition, SolarActivity,
@@ -37,7 +38,10 @@ pub use lbm3d::{
     InternalFlowConfig, InternalFlowTelemetry, Lbm3dConfig, Lbm3dSolver, Lbm3dStats,
     SimulationMode, StoragePrecision, TurbulenceModel, MAX_FAN_PORTS,
 };
-pub use nested::{compute_auto_nested_bounds, NestedGridSolver, NestedLevelSpec};
+pub use nested::{
+    build_auto_nested_hierarchy, compute_auto_nested_bounds, estimate_wall_y_plus, AutoMeshConfig,
+    AutoNestedHierarchy, NestedGridSolver, NestedLevelSpec, PlannedNestedLevel,
+};
 pub use porous::{
     analytical_darcy_forchheimer_dp, DuctBoundaryConfig, DuctInletMode, DuctOutletMode,
     PorousPreset, PorousShape, PorousZone, MAX_POROUS_ZONES,
@@ -47,3 +51,11 @@ pub use probes::{
     PointProbeReading, PointProbeSpec, ProbeEvalRequest, ProbeEvalResults, ProbeEvaluator,
 };
 pub use scalar::{PassiveScalarConfig, ScalarSourceMode};
+pub use sparse_brick::{
+    build_bvh_from_mesh, build_sparse_voxel_data_from_dense, scale_mesh_to_octree_level,
+    voxelize_sparse_bricks_from_bvh, ActiveBrickSpec, SparseBrickLevel, SparseBrickLevelStats,
+    SparseBrickVoxelData, BRICK_FLAG_HALO, BRICK_FLAG_NEW, SPARSE_BRICK_CELLS, SPARSE_BRICK_SIDE,
+};
+pub use sparse_octree::{
+    AutoOctreeConfig, OctreeAdaptReport, OctreePlanSummary, SparseOctreeSolver,
+};

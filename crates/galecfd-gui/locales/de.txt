@@ -62,7 +62,6 @@ grid_fast = Schnell (128×64×64)
 grid_default = Standard (256×128×128)
 grid_high = Hoch (384×160×160)
 grid_ultra = Ultra (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = Benutzerdefiniert
 nested_refinement = Verschachtelt 2:1-Verfeinerung
 view_label = Ansicht:
@@ -78,8 +77,6 @@ turb_laminar = Laminar (ohne Modell)
 turb_wale = WALE LES
 turb_wmles = WALE + Wandmodell WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = Genauigkeit:
-precision_f16 = f16 (2× RAM)
 ref_area_label = Bezugsfläche:
 area_frontal = Stirnfläche
 area_planform = Flügelfläche
@@ -276,6 +273,5 @@ use_mesh_scale_btn = Netz-X nutzen ({0} m)
 fluid_is_liquid_checkbox = Inkompressible Flüssigkeit (Kontinuum)
 mars_nominal_note = Mars-CO2-Referenz: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: Grenze des inkompressiblen LBM überschritten
-f16_low_drag_warning_fmt = F16 bei |Cd|={0} < 0.05: Quantisierungsrauschen (f32 wählen)
 liquid_compress_warning_fmt = Flüssigkeitsdrift {0}% > 5%: u_lb/ΔP senken (ohne Kavitation)
 scalar_nested_note = Passiver Skalar erfordert Einzelgitter (Nested deaktivieren)

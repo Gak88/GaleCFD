@@ -2,8 +2,6 @@
 use super::config::Lbm3dStats;
 use super::config::{ForceSample, TotalReduceRaw};
 use super::solver::Lbm3dSolver;
-#[cfg(not(target_arch = "wasm32"))]
-use super::solver::SolverBackend;
 use crate::gpu::GpuError;
 #[cfg(not(target_arch = "wasm32"))]
 use galecfd_fans::InternalFlowTelemetry;
@@ -216,8 +214,7 @@ impl Lbm3dSolver {
 
         let slot = self.staging_slot;
         self.staging_slot ^= 1;
-        let is_aa = matches!(self.backend, SolverBackend::Aa(_));
-        if is_aa && steps <= 60 {
+        if steps <= 60 {
             let mut encoder =
                 self.gpu
                     .device

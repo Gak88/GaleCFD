@@ -27,7 +27,7 @@ pub use offscreen::GifRecorder;
 pub use offscreen::{save_rgba_png, OffscreenTarget, RenderError};
 pub use particles::{EmitterMode, ParticleColorMode, ParticleRenderer, ParticleSettings};
 pub use q_criterion::{QCriterionColorMode, QCriterionRenderer, QCriterionSettings};
-pub use scene::{ClipBox, RenderTarget, SceneOptions, SceneRenderer};
+pub use scene::{ClipBox, RenderFieldView, RenderTarget, SceneOptions, SceneRenderer};
 pub use slice::{Colormap, SliceRenderer, SliceScalarMode, SliceSettings};
 pub use vis2d::{Vis2dMode, Vis2dRenderer};
 pub use wireframe::WireframeRenderer;

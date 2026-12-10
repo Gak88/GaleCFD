@@ -62,7 +62,6 @@ grid_fast = Швидка (128×64×64)
 grid_default = Стандарт (256×128×128)
 grid_high = Висока (384×160×160)
 grid_ultra = Ультра (512×256×256)
-grid_ultra_plus = Ультра+ (768×384×352 F16 — 103.8M)
 grid_custom = Власна
 nested_refinement = Вкладена сітка 2:1
 view_label = Вигляд:
@@ -78,8 +77,6 @@ turb_laminar = Ламінарний (без моделі)
 turb_wale = WALE LES
 turb_wmles = WALE + пристін. WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = Точність:
-precision_f16 = f16 (×2 до сітки)
 ref_area_label = Опорн. площа:
 area_frontal = Мідель (лоб.)
 area_planform = У плані (крило)
@@ -276,6 +273,5 @@ use_mesh_scale_btn = Взяти X ({0} м)
 fluid_is_liquid_checkbox = Нестислива рідина (континуум)
 mars_nominal_note = Марс CO2 еталон: 210 K (-63.2 °C), 793 Па
 mach_warning_fmt = Ma={0} > 0.30: межу нестисливого LBM перевищено
-f16_low_drag_warning_fmt = F16 при |Cd|={0} < 0.05: шум квантування (краще f32)
 liquid_compress_warning_fmt = Дрейф рідини {0}% > 5%: зменшіть u_lb/ΔP (без кавітації)
 scalar_nested_note = Пасивний скаляр доступний лише без Nested

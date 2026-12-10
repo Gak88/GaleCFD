@@ -1,4 +1,3 @@
-use super::config::f32_to_f16_bits;
 use super::*;
 use crate::cumulant::cpu_aa_step_sequence;
 use crate::fans::find_fan_preset;
@@ -7,14 +6,6 @@ use crate::gpu::GpuContext;
 use crate::lattice::D3Q19_W;
 use crate::porous::{DuctBoundaryConfig, DuctInletMode, DuctOutletMode, PorousZone};
 use crate::scalar::PassiveScalarConfig;
-
-#[test]
-fn f16_bit_packing_matches_ieee754() {
-    assert_eq!(f32_to_f16_bits(0.0), 0x0000);
-    assert_eq!(f32_to_f16_bits(1.0), 0x3c00);
-    assert_eq!(f32_to_f16_bits(-2.0), 0xc000);
-    assert_eq!(f32_to_f16_bits(0.5), 0x3800);
-}
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -200,7 +191,8 @@ fn solver_edge_cases_and_extreme_regimes_never_panic() {
 
     for (re, u_lb) in [(1.0_f32, 0.005_f32), (1.0e6_f32, 0.12_f32)] {
         for z_per in [false, true] {
-            for prec in [StoragePrecision::F32, StoragePrecision::F16] {
+            let prec = StoragePrecision::F32;
+            {
                 let cfg = Lbm3dConfig {
                     nx: 32,
                     ny: 24,
@@ -1394,11 +1386,8 @@ fn gpu_6dof_per_body_mem_sum_and_parallel_axis_and_naca0012_xcp() {
     let gpu = GpuContext::new_headless_blocking().expect("GPU required");
 
     // Part 1: Two asymmetric cylinders with distinct body_id = 1 and body_id = 2
-    // Verify sum(per-body 6-DoF) == total 6-DoF in BOTH F32 and F16, plus parallel-axis exactness.
-    for prec in [StoragePrecision::F32, StoragePrecision::F16] {
-        if prec == StoragePrecision::F16 && !gpu.has_shader_f16 {
-            continue;
-        }
+    // Verify sum(per-body 6-DoF) == total 6-DoF in FP32, plus parallel-axis exactness.
+    for prec in [StoragePrecision::F32] {
         let (nx, ny, nz) = (96u32, 64u32, 8u32);
         let n = (nx * ny * nz) as usize;
         let mut sdf = vec![0.0_f32; n];

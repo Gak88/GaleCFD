@@ -191,7 +191,7 @@ def build_blender_cli_args(
             "--ground",
             "moving-belt" if props.moving_belt else "free-slip",
         ])
-        if props.nested and props.grid_preset != "ultra-plus":
+        if props.nested:
             cmd.append("--nested")
 
     if not live_gui:
@@ -262,9 +262,8 @@ if bpy is not None:
             items=[
                 ("fast", "Fast (128x64x64)", ""),
                 ("default", "Default (256x128x128)", ""),
-                ("high", "High (384x192x192)", ""),
+                ("high", "High (384x160x160)", ""),
                 ("ultra", "Ultra (512x256x256)", ""),
-                ("ultra-plus", "Ultra+ F16 (768x384x352)", ""),
             ],
             default="default",
         )

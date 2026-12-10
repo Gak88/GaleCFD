@@ -199,6 +199,21 @@ impl SliceRenderer {
     }
 
     pub fn bind_solver(&mut self, device: &wgpu::Device, solver: &Lbm3dSolver) {
+        self.bind_buffers(
+            device,
+            solver.macro_buffer(),
+            solver.sdf_buffer(),
+            solver.scalar_buffer(),
+        );
+    }
+
+    pub fn bind_buffers(
+        &mut self,
+        device: &wgpu::Device,
+        macro_buf: &wgpu::Buffer,
+        sdf_buf: &wgpu::Buffer,
+        scalar_buf: &wgpu::Buffer,
+    ) {
         for axis in 0..3 {
             self.bind_groups[axis] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(&format!("slice-bg-{axis}")),
@@ -210,15 +225,15 @@ impl SliceRenderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: solver.macro_buffer().as_entire_binding(),
+                        resource: macro_buf.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: solver.sdf_buffer().as_entire_binding(),
+                        resource: sdf_buf.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: solver.scalar_buffer().as_entire_binding(),
+                        resource: scalar_buf.as_entire_binding(),
                     },
                 ],
             }));
@@ -275,11 +290,34 @@ impl SliceRenderer {
         clip_box: crate::ClipBox,
     ) {
         let cfg = solver.config();
-        let (clip_min_lat, clip_max_lat) = clip_box.lattice_bounds(cfg.nx, cfg.ny, cfg.nz);
-        let has_scalar = u32::from(
-            solver.passive_scalar_enabled()
-                || settings.scalar_mode == SliceScalarMode::DeclarativeField,
+        self.render_dims(
+            queue,
+            rpass,
+            [cfg.nx, cfg.ny, cfg.nz],
+            solver.reference_velocity_lb(),
+            solver.passive_scalar_enabled(),
+            view_proj,
+            settings,
+            clip_box,
         );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_dims<'a>(
+        &'a self,
+        queue: &wgpu::Queue,
+        rpass: &mut wgpu::RenderPass<'a>,
+        dims: [u32; 3],
+        u_ref: f32,
+        scalar_enabled: bool,
+        view_proj: Mat4,
+        settings: &SliceSettings,
+        clip_box: crate::ClipBox,
+    ) {
+        let [nx, ny, nz] = dims;
+        let (clip_min_lat, clip_max_lat) = clip_box.lattice_bounds(nx, ny, nz);
+        let has_scalar =
+            u32::from(scalar_enabled || settings.scalar_mode == SliceScalarMode::DeclarativeField);
         let axes = [
             (0u32, settings.x_enabled, settings.x_frac),
             (1u32, settings.y_enabled, settings.y_frac),
@@ -296,16 +334,16 @@ impl SliceRenderer {
             };
             let u = SliceUniforms {
                 view_proj: view_proj.to_cols_array_2d(),
-                nx: cfg.nx,
-                ny: cfg.ny,
-                nz: cfg.nz,
+                nx,
+                ny,
+                nz,
                 axis,
                 scalar_mode: settings.scalar_mode as u32,
                 colormap: settings.colormap as u32,
                 has_scalar,
                 _pad1: 0,
                 slice_frac: frac,
-                u_ref: solver.reference_velocity_lb(),
+                u_ref,
                 opacity: settings.opacity,
                 _pad2: 0.0,
                 clip_min_lat,

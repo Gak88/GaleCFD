@@ -30,4 +30,4 @@ modules:
     sources:
       - type: git
         url: https://github.com/Gak88/GaleCFD.git
-        tag: v1.2.0
+        tag: v1.2.1

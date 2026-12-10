@@ -1,4 +1,4 @@
-//! GPU `D3Q7` thermal LBM solver (`F32` & `F16`) with TRT collision, curved Dirichlet/Neumann/CHT
+//! GPU `D3Q7` thermal LBM solver (pure `FP32`) with TRT collision, curved Dirichlet/Neumann/CHT
 //! boundary conditions, arbitrary 3D gravity Boussinesq buoyancy, and Low-Mach Variable-Density mode.
 
 use crate::thermo::{evaluate_thermo, T_MAX_K, T_MIN_K};
@@ -11,7 +11,6 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 const SHADER_THERMAL_F32: &str = include_str!("../../../shaders/thermal_d3q7.wgsl");
-const SHADER_THERMAL_F16: &str = include_str!("../../../shaders/thermal_d3q7_f16.wgsl");
 
 const D3Q7_W: [f32; 7] = [0.25, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125];
 
@@ -192,25 +191,6 @@ struct ThermalUniformsRaw {
 }
 
 #[inline]
-fn f32_to_f16_bits(val: f32) -> u16 {
-    let bits = val.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exp = ((bits >> 23) & 0xFF) as i32 - 127 + 15;
-    let frac = bits & 0x007F_FFFF;
-    if exp <= 0 {
-        if exp < -10 {
-            return sign;
-        }
-        let m = (frac | 0x0080_0000) >> (14 - exp);
-        sign | (m as u16)
-    } else if exp >= 31 {
-        sign | 0x7C00
-    } else {
-        sign | ((exp as u16) << 10) | ((frac >> 13) as u16)
-    }
-}
-
-#[inline]
 fn dispatch_2d_for_wgs(total_wgs: u32) -> (u32, u32) {
     let max_x = 65_535_u32;
     if total_wgs <= max_x {
@@ -222,12 +202,11 @@ fn dispatch_2d_for_wgs(total_wgs: u32) -> (u32, u32) {
     }
 }
 
-/// GPU `D3Q7` thermal LBM solver supporting `F32` and `F16` precision, CHT interface coupling,
+/// GPU `D3Q7` thermal LBM solver (pure `FP32`) with CHT interface coupling,
 /// arbitrary 3D gravity buoyancy, and Low-Mach Variable-Density mode.
 pub struct ThermalD3Q7Solver {
     gpu: GpuContext,
     pub config: ThermalConfig,
-    is_f16: bool,
     step_count: u64,
     vram_bytes: u64,
     _g_buffers: [wgpu::Buffer; 2],
@@ -255,9 +234,7 @@ impl ThermalD3Q7Solver {
         assert_eq!(initial_temp_k.len(), n_cells);
         assert_eq!(bc_cells.len(), n_cells);
 
-        let use_f16 = config.precision == StoragePrecision::F16 && gpu.has_shader_f16;
-        let g_elem_bytes = if use_f16 { 2usize } else { 4usize };
-        let g_bytes = (7 * n_cells * g_elem_bytes) as u64;
+        let g_bytes = (7 * n_cells * 4) as u64;
         let f32_bytes = (n_cells * 4) as u64;
         let vec4_bytes = (n_cells * 16) as u64;
         gpu.ensure_storage_binding_fits(g_bytes)?;
@@ -265,53 +242,27 @@ impl ThermalD3Q7Solver {
 
         // Initialize equilibrium D3Q7 populations from initial_temp_k
         let t_ref = config.t_ref_k.clamp(T_MIN_K, T_MAX_K) as f32;
-        let (g_buf_0, g_buf_1) = if use_f16 {
-            let mut raw = vec![0_u16; 7 * n_cells];
-            for (i, &tk) in initial_temp_k.iter().enumerate() {
-                let theta = tk.clamp(T_MIN_K as f32, T_MAX_K as f32) - t_ref;
-                for (q, &wq) in D3Q7_W.iter().enumerate() {
-                    raw[q * n_cells + i] = f32_to_f16_bits(wq * theta);
-                }
+        let mut raw = vec![0.0_f32; 7 * n_cells];
+        for (i, &tk) in initial_temp_k.iter().enumerate() {
+            let theta = tk.clamp(T_MIN_K as f32, T_MAX_K as f32) - t_ref;
+            for (q, &wq) in D3Q7_W.iter().enumerate() {
+                raw[q * n_cells + i] = wq * theta;
             }
-            let b0 = gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("thermal-g-0-f16"),
-                    contents: bytemuck::cast_slice(&raw),
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                });
-            let b1 = gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("thermal-g-1-f16"),
-                    contents: bytemuck::cast_slice(&raw),
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                });
-            (b0, b1)
-        } else {
-            let mut raw = vec![0.0_f32; 7 * n_cells];
-            for (i, &tk) in initial_temp_k.iter().enumerate() {
-                let theta = tk.clamp(T_MIN_K as f32, T_MAX_K as f32) - t_ref;
-                for (q, &wq) in D3Q7_W.iter().enumerate() {
-                    raw[q * n_cells + i] = wq * theta;
-                }
-            }
-            let b0 = gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("thermal-g-0-f32"),
-                    contents: bytemuck::cast_slice(&raw),
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                });
-            let b1 = gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("thermal-g-1-f32"),
-                    contents: bytemuck::cast_slice(&raw),
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                });
-            (b0, b1)
-        };
+        }
+        let g_buf_0 = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("thermal-g-0-f32"),
+                contents: bytemuck::cast_slice(&raw),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            });
+        let g_buf_1 = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("thermal-g-1-f32"),
+                contents: bytemuck::cast_slice(&raw),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            });
 
         let bc_raw: Vec<[f32; 4]> = bc_cells.iter().map(|c| c.to_vec4()).collect();
         let bc_buffer = gpu
@@ -360,20 +311,11 @@ impl ThermalD3Q7Solver {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
 
-        let wgsl = if use_f16 {
-            SHADER_THERMAL_F16
-        } else {
-            SHADER_THERMAL_F32
-        };
         let shader = gpu
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(if use_f16 {
-                    "thermal_d3q7_f16.wgsl"
-                } else {
-                    "thermal_d3q7.wgsl"
-                }),
-                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+                label: Some("thermal_d3q7.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(SHADER_THERMAL_F32.into()),
             });
 
         let ro = |b: u32| wgpu::BindGroupLayoutEntry {
@@ -495,7 +437,6 @@ impl ThermalD3Q7Solver {
         Ok(Self {
             gpu,
             config,
-            is_f16: use_f16,
             step_count: 0,
             vram_bytes,
             _g_buffers: [g_buf_0, g_buf_1],
@@ -679,11 +620,6 @@ impl ThermalD3Q7Solver {
     #[must_use]
     pub fn force_buffer_arc(&self) -> Arc<wgpu::Buffer> {
         Arc::clone(&self.force_buffer)
-    }
-
-    #[must_use]
-    pub fn is_f16(&self) -> bool {
-        self.is_f16
     }
 
     #[must_use]

@@ -9,36 +9,15 @@ use galecfd_project::{
 };
 use std::sync::mpsc;
 
-pub(super) enum InitPopBuf {
-    F32(Vec<f32>),
-    F16(Vec<u16>),
-    PackedU32(Vec<u32>),
-}
+pub(super) struct InitPopBuf(pub(super) Vec<f32>);
 
 impl InitPopBuf {
     pub(super) fn as_split_bytes(&self, n: usize) -> (&[u8], &[u8]) {
         let split = 10 * n;
-        match self {
-            Self::F32(v) => (
-                bytemuck::cast_slice(&v[..split]),
-                bytemuck::cast_slice(&v[split..]),
-            ),
-            Self::F16(v) => (
-                bytemuck::cast_slice(&v[..split]),
-                bytemuck::cast_slice(&v[split..]),
-            ),
-            Self::PackedU32(v) => (
-                bytemuck::cast_slice(&v[..split]),
-                bytemuck::cast_slice(&v[split..]),
-            ),
-        }
-    }
-
-    pub(super) fn as_packed_u32(&self) -> &[u32] {
-        match self {
-            Self::PackedU32(v) => v,
-            _ => &[],
-        }
+        (
+            bytemuck::cast_slice(&self.0[..split]),
+            bytemuck::cast_slice(&self.0[split..]),
+        )
     }
 }
 
@@ -256,6 +235,11 @@ pub(super) struct BoundaryLinkRaw {
     pub(super) opp_q: u32,
     pub(super) qw: f32,
     pub(super) body_id: u32,
+    pub(super) nx_w: f32,
+    pub(super) ny_w: f32,
+    pub(super) nz_w: f32,
+    /// Bit 0: exact BVH surface normal present; Bit 1: double-sided thin baffle link.
+    pub(super) link_flags: u32,
 }
 
 #[repr(C)]
@@ -415,45 +399,4 @@ pub fn dispatch_2d_for_wgs(num_wgs: u32) -> (u32, u32) {
         let gy = num_wgs.div_ceil(gx);
         (gx, gy)
     }
-}
-
-/// Converts an `f32` to IEEE-754 `f16` bits (round-to-nearest-even).
-#[must_use]
-pub fn f32_to_f16_bits(val: f32) -> u16 {
-    let bits = val.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exp = ((bits >> 23) & 0xff) as i32;
-    let mant = bits & 0x007f_ffff;
-
-    if exp == 255 {
-        return sign | 0x7c00 | u16::from(mant != 0);
-    }
-    let unbiased = exp - 127;
-    if unbiased < -24 {
-        return sign;
-    }
-    if unbiased < -14 {
-        let shift = (-14 - unbiased) + 13;
-        let m = (mant | 0x0080_0000) >> shift;
-        return sign | (m as u16);
-    }
-    if unbiased > 15 {
-        return sign | 0x7c00;
-    }
-    let h_exp = ((unbiased + 15) as u16) << 10;
-    let h_mant = (mant >> 13) as u16;
-    let round_bit = (mant >> 12) & 1;
-    let sticky = mant & 0x0fff;
-    let mut res = sign | h_exp | h_mant;
-    if round_bit != 0 && (sticky != 0 || (h_mant & 1) != 0) {
-        res = res.wrapping_add(1);
-    }
-    res
-}
-
-#[must_use]
-pub fn pack_2xf16(lo: f32, hi: f32) -> u32 {
-    let a = u32::from(f32_to_f16_bits(lo));
-    let b = u32::from(f32_to_f16_bits(hi));
-    a | (b << 16)
 }

@@ -62,7 +62,6 @@ grid_fast = Rask (128×64×64)
 grid_default = Standard (256×128×128)
 grid_high = Høy (384×160×160)
 grid_ultra = Ultra (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = Egendefinert
 nested_refinement = Nestet 2:1-forfining
 view_label = Visning:
@@ -78,8 +77,6 @@ turb_laminar = Laminær (ingen modell)
 turb_wale = WALE LES
 turb_wmles = WALE + veggmodell WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = Presisjon:
-precision_f16 = f16 (2× minnekapasitet)
 ref_area_label = Ref.-areal:
 area_frontal = Frontal
 area_planform = Planform (vinge)
@@ -276,6 +273,5 @@ use_mesh_scale_btn = Bruk X ({0} m)
 fluid_is_liquid_checkbox = Inkompressibel væske (kontinuum)
 mars_nominal_note = Mars CO2-referanse: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: grense for inkompressibel LBM overskredet
-f16_low_drag_warning_fmt = F16 med |Cd|={0} < 0.05: fare for kvantiseringsstøy (velg f32)
 liquid_compress_warning_fmt = Væskeavvik {0}% > 5%: senk fart/ΔP (ingen kavitasjon)
 scalar_nested_note = Passiv skalar krever enkeltgitter (deaktiver Nested)

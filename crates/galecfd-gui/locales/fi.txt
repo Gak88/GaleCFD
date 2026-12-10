@@ -62,7 +62,6 @@ grid_fast = Nopea (128×64×64)
 grid_default = Oletus (256×128×128)
 grid_high = Tarkka (384×160×160)
 grid_ultra = Ultra (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = Mukautettu
 nested_refinement = Sisäkkäinen 2:1-tihennys
 view_label = Näkymä:
@@ -78,8 +77,6 @@ turb_laminar = Laminaarinen (ei mallia)
 turb_wale = WALE LES
 turb_wmles = WALE + seinämämalli WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = Tarkkuus:
-precision_f16 = f16 (2× muistikapasiteetti)
 ref_area_label = Vertailuala:
 area_frontal = Otsapinta
 area_planform = Tasoprojektio (siipi)
@@ -276,6 +273,5 @@ use_mesh_scale_btn = Käytä X ({0} m)
 fluid_is_liquid_checkbox = Kokoonpuristumaton neste (jatkumo)
 mars_nominal_note = Mars CO2 vertailu: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: kokoonpuristumattoman LBM:n raja ylitetty
-f16_low_drag_warning_fmt = F16 kun |Cd|={0} < 0.05: kvantisointikohinan riski (käytä f32)
 liquid_compress_warning_fmt = Nesteen ajautuma {0}% > 5%: laske u_lb/ΔP (ei kavitaatiota)
 scalar_nested_note = Passiivinen skalaari vaatii yksittäishilan (poista Nested)

@@ -5,13 +5,13 @@ use crate::i18n::{
     TextKey,
 };
 use crate::panels::{
-    build_auto_nested_patch, draw_module_manager_section, draw_task_profile_strip,
+    build_auto_nested_for_gui, draw_module_manager_section, draw_task_profile_strip,
     ModuleManagerAction, ModuleManagerState, ModuleRuntimeInfo, TaskProfile,
 };
 use anyhow::Result;
 use egui_plot::{Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points};
 #[cfg(not(target_arch = "wasm32"))]
-use galecfd_cli::cli::{write_telemetry_csv, AreaCli, CliArgs, PrecisionCli, Vis3dScalarCli};
+use galecfd_cli::cli::{write_telemetry_csv, AreaCli, CliArgs, Vis3dScalarCli};
 use galecfd_geo::{
     load_3mf_bytes, load_mesh_bytes, load_vector2d_bytes, voxelize_mesh, GeometryPreset, Mesh,
     TransformConfig, Vector2D, VoxelGrid,
@@ -26,14 +26,16 @@ use galecfd_lbm::{
     ProbeEvalRequest, ProbeEvalResults, ProbeEvaluator, ScalarSourceMode, SimulationMode,
     SolarActivity, StoragePrecision, TurbulenceModel, MAX_FAN_PORTS, MAX_POROUS_ZONES,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use galecfd_lbm::{AutoOctreeConfig, SparseOctreeSolver};
 use galecfd_project::{
     preset_to_code, BodyRole, JsonVal, ObjectTransform, ProjectFile, ProjectRuntimeSnapshot,
     SceneTree, SceneZoneBounds,
 };
 use galecfd_render::{
     ClipBox, Colormap, EmitterMode, MeshSurfaceMode, OrbitCamera, ParticleColorMode,
-    QCriterionColorMode, RenderTarget, SceneOptions, SceneRenderer, SliceScalarMode, Vis2dMode,
-    Vis2dRenderer,
+    QCriterionColorMode, RenderFieldView, RenderTarget, SceneOptions, SceneRenderer,
+    SliceScalarMode, Vis2dMode, Vis2dRenderer,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use galecfd_render::{GifRecorder, OffscreenTarget};
@@ -69,19 +71,47 @@ enum TunnelBackend {
         solver: Box<NestedGridSolver>,
         fine_voxel: Box<VoxelGrid>,
     },
+    #[cfg(not(target_arch = "wasm32"))]
+    SparseOctree {
+        solver: Box<SparseOctreeSolver>,
+        pending_sample: Option<Box<ForceSample>>,
+        last_amr_step: u64,
+    },
 }
 
 impl TunnelBackend {
-    fn active_solver(&self, view_fine: bool) -> &Lbm3dSolver {
+    fn active_lbm(&self, view_fine: bool) -> Option<&Lbm3dSolver> {
         match self {
-            Self::Single(s) => s,
-            Self::Nested { solver, .. } => {
-                if view_fine {
-                    solver.finest()
-                } else {
-                    solver.coarsest()
-                }
-            }
+            Self::Single(s) => Some(s),
+            Self::Nested { solver, .. } => Some(if view_fine {
+                solver.force_level()
+            } else {
+                solver.coarsest()
+            }),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { .. } => None,
+        }
+    }
+
+    fn telemetry_lbm(&self) -> Option<&Lbm3dSolver> {
+        match self {
+            Self::Single(s) => Some(s),
+            Self::Nested { solver, .. } => Some(solver.force_level()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { .. } => None,
+        }
+    }
+
+    fn render_view(&self, view_fine: bool) -> RenderFieldView<'_> {
+        match self {
+            Self::Single(s) => RenderFieldView::from_lbm(s),
+            Self::Nested { solver, .. } => RenderFieldView::from_lbm(if view_fine {
+                solver.force_level()
+            } else {
+                solver.coarsest()
+            }),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { solver, .. } => RenderFieldView::from_octree(solver),
         }
     }
 
@@ -95,13 +125,41 @@ impl TunnelBackend {
                     &coarse_voxel.transformed_mesh
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { .. } => &coarse_voxel.transformed_mesh,
         }
     }
 
-    fn telemetry_solver(&self) -> &Lbm3dSolver {
+    fn telemetry_config(&self) -> &Lbm3dConfig {
         match self {
-            Self::Single(s) => s,
-            Self::Nested { solver, .. } => solver.finest(),
+            Self::Single(s) => s.config(),
+            Self::Nested { solver, .. } => solver.force_level().config(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { solver, .. } => solver.force_level_config(),
+        }
+    }
+
+    fn step_count(&self) -> u64 {
+        match self {
+            Self::Single(s) => s.step_count(),
+            Self::Nested { solver, .. } => solver.force_level().step_count(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { solver, .. } => solver.coarse_step_count(),
+        }
+    }
+
+    fn passive_scalar_enabled(&self, view_fine: bool) -> bool {
+        match self {
+            Self::Single(s) => s.passive_scalar_enabled(),
+            Self::Nested { solver, .. } => {
+                if view_fine {
+                    solver.force_level().passive_scalar_enabled()
+                } else {
+                    solver.coarsest().passive_scalar_enabled()
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { .. } => true, // Exposes live Octree Level heatmap via Scalar slice mode
         }
     }
 
@@ -109,6 +167,8 @@ impl TunnelBackend {
         match self {
             Self::Single(s) => s.vram_bytes(),
             Self::Nested { solver, .. } => solver.total_vram_bytes(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { solver, .. } => solver.total_vram_bytes(),
         }
     }
 
@@ -133,6 +193,11 @@ impl TunnelBackend {
                     + 2.0 * f64::from(c1.nx) * f64::from(c1.ny) * f64::from(c1.nz))
                     * f64::from(coarse_steps)
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { solver, .. } => {
+                let coarse_steps = (steps / 2).clamp(1, 4);
+                solver.step_in_encoder_gui(encoder, coarse_steps, reduce_forces)
+            }
         }
     }
 
@@ -140,6 +205,16 @@ impl TunnelBackend {
         match self {
             Self::Single(s) => s.schedule_force_readback(),
             Self::Nested { solver, .. } => solver.schedule_force_readback(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree {
+                solver,
+                pending_sample,
+                ..
+            } => {
+                if let Ok(sample) = solver.read_last_force_sample_blocking() {
+                    *pending_sample = Some(Box::new(sample));
+                }
+            }
         }
     }
 
@@ -147,13 +222,52 @@ impl TunnelBackend {
         match self {
             Self::Single(s) => s.poll_force_sample(),
             Self::Nested { solver, .. } => solver.poll_force_sample(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { pending_sample, .. } => pending_sample.take().map(|b| *b),
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn maybe_adapt_octree_wake(&mut self) -> Option<String> {
+        let Self::SparseOctree {
+            solver,
+            last_amr_step,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if !solver.dynamic_amr_enabled() {
+            return None;
+        }
+        let step = solver.coarse_step_count();
+        if step < last_amr_step.saturating_add(160) {
+            return None;
+        }
+        *last_amr_step = step;
+        let rep = solver.adapt_dynamic_amr().ok()?;
+        if rep.refined_bricks == 0 && rep.coarsened_bricks == 0 {
+            return None;
+        }
+        let sum = solver.summary();
+        Some(format!(
+            "Auto-Octree: {}L ({}x BL, y+~{:.1}, {:.1}x VRAM save, {} bricks, AMR +{}/-{})",
+            sum.num_levels,
+            sum.max_refinement_factor,
+            sum.estimated_y_plus,
+            rep.vram_savings_ratio,
+            rep.total_active_bricks,
+            rep.refined_bricks,
+            rep.coarsened_bricks,
+        ))
     }
 
     fn set_u_phys(&mut self, u_phys: f32) {
         match self {
             Self::Single(s) => s.set_u_phys(u_phys),
             Self::Nested { solver, .. } => solver.set_u_phys(u_phys),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { solver, .. } => solver.set_u_phys(u_phys),
         }
     }
 
@@ -161,6 +275,8 @@ impl TunnelBackend {
         match self {
             Self::Single(s) => s.set_l_phys(l_phys),
             Self::Nested { solver, .. } => solver.set_l_phys(l_phys),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { solver, .. } => solver.set_l_phys(l_phys),
         }
     }
 
@@ -168,6 +284,8 @@ impl TunnelBackend {
         match self {
             Self::Single(s) => s.config_mut().area_mode = mode,
             Self::Nested { solver, .. } => solver.set_area_mode(mode),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { solver, .. } => solver.set_area_mode(mode),
         }
     }
 
@@ -181,6 +299,8 @@ impl TunnelBackend {
         match self {
             Self::Single(s) => s.last_internal_telemetry(),
             Self::Nested { .. } => None,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { .. } => None,
         }
     }
 
@@ -188,6 +308,8 @@ impl TunnelBackend {
         match self {
             Self::Single(s) => s.set_fluid(fluid),
             Self::Nested { solver, .. } => solver.set_fluid(fluid),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { solver, .. } => solver.set_fluid(fluid),
         }
     }
 
@@ -195,6 +317,8 @@ impl TunnelBackend {
         match self {
             Self::Single(s) => s.supports_zones_and_duct_bc(),
             Self::Nested { .. } => true,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { .. } => false,
         }
     }
 
@@ -202,6 +326,8 @@ impl TunnelBackend {
         match self {
             Self::Single(s) => s.set_porous_zones(zones),
             Self::Nested { solver, .. } => solver.set_porous_zones(zones),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { .. } => {}
         }
     }
 
@@ -209,6 +335,8 @@ impl TunnelBackend {
         match self {
             Self::Single(s) => s.set_duct_bc(bc, sdf),
             Self::Nested { solver, .. } => solver.set_duct_bc(bc, sdf),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SparseOctree { .. } => {}
         }
     }
 
@@ -313,7 +441,6 @@ pub(crate) struct RenderState {
     re_override: Option<f32>,
     imported_extent_x_m: Option<f32>,
     area_mode: AreaMode,
-    precision: StoragePrecision,
 
     // Internal flow / fan P–Q controls
     fan_category: FanCategory,
@@ -474,13 +601,11 @@ struct SidebarModel<'a> {
     aoa_deg: &'a mut f32,
     u_phys: &'a mut f32,
     grid_preset: &'a mut GridPreset,
-    supports_ultra_plus: bool,
     nested_enabled: &'a mut bool,
     has_nested_backend: bool,
     nested_view_fine: &'a mut bool,
     ground_mode: &'a mut GroundMode,
     turbulence_mode: &'a mut TurbulenceModel,
-    precision: &'a mut StoragePrecision,
     area_mode: &'a mut AreaMode,
     scene_opts: &'a mut SceneOptions,
     camera: &'a mut OrbitCamera,
@@ -2279,17 +2404,11 @@ fn draw_controls_and_viewport(
                                     GridPreset::Default,
                                     GridPreset::High,
                                     GridPreset::Ultra,
-                                    GridPreset::UltraPlus,
                                 ] {
-                                    let enabled =
-                                        g != GridPreset::UltraPlus || m.supports_ultra_plus;
-                                    let resp = ui.add_enabled(
-                                        enabled,
-                                        egui::Button::selectable(
-                                            *m.grid_preset == g,
-                                            lang.grid_preset(g),
-                                        ),
-                                    );
+                                    let resp = ui.add(egui::Button::selectable(
+                                        *m.grid_preset == g,
+                                        lang.grid_preset(g),
+                                    ));
                                     if resp.clicked() {
                                         act.selected_grid = Some(g);
                                     }
@@ -2298,15 +2417,8 @@ fn draw_controls_and_viewport(
                         );
 
                         ui.horizontal_wrapped(|ui| {
-                            let is_up = matches!(*m.grid_preset, GridPreset::UltraPlus);
                             if ui
-                                .add_enabled(
-                                    !is_up,
-                                    egui::Checkbox::new(
-                                        m.nested_enabled,
-                                        lang.tr(TextKey::NestedRefinement),
-                                    ),
-                                )
+                                .checkbox(m.nested_enabled, lang.tr(TextKey::NestedRefinement))
                                 .changed()
                             {
                                 act.rebuild_3d = Some(true);
@@ -2381,35 +2493,6 @@ fn draw_controls_and_viewport(
                                 }
                             },
                         );
-
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(lang.tr(TextKey::PrecisionLabel));
-                            let is_up = matches!(*m.grid_preset, GridPreset::UltraPlus);
-                            if ui
-                                .add_enabled(
-                                    !is_up,
-                                    egui::RadioButton::new(
-                                        *m.precision == StoragePrecision::F32,
-                                        "f32",
-                                    ),
-                                )
-                                .clicked()
-                                && *m.precision != StoragePrecision::F32
-                            {
-                                *m.precision = StoragePrecision::F32;
-                                act.rebuild_3d = Some(true);
-                            }
-                            if ui
-                                .radio_value(
-                                    m.precision,
-                                    StoragePrecision::F16,
-                                    lang.tr(TextKey::PrecisionF16),
-                                )
-                                .changed()
-                            {
-                                act.rebuild_3d = Some(true);
-                            }
-                        });
 
                         ui.horizontal_wrapped(|ui| {
                             ui.label(lang.tr(TextKey::RefAreaLabel));
@@ -2739,18 +2822,6 @@ fn draw_controls_and_viewport(
                                     &format!("{:.2}", s.lift_n),
                                     &format!("{:.2}", s.side_n),
                                 ));
-                                if matches!(*m.precision, StoragePrecision::F16)
-                                    && s.step > 0
-                                    && s.cd.abs() < 0.05
-                                {
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(245, 190, 65),
-                                        fmt1(
-                                            lang.tr(TextKey::F16LowDragWarningFmt),
-                                            &format!("{:.4}", s.cd.abs()),
-                                        ),
-                                    );
-                                }
                             } else {
                                 ui.label("Cd: --  |  Cl: --  |  L/D: --");
                             }
@@ -3092,7 +3163,7 @@ impl RenderState {
             area_mode,
             ..Default::default()
         };
-        let solver3d = Lbm3dSolver::new(gpu.clone(), sim3d_cfg, &voxel.sdf)?;
+        let solver3d = Lbm3dSolver::new_from_voxel(gpu.clone(), sim3d_cfg, &voxel)?;
         let particle_count = if (nx * ny * nz) <= 600_000 {
             64_000
         } else {
@@ -3157,7 +3228,6 @@ impl RenderState {
             re_override: None,
             imported_extent_x_m: None,
             area_mode,
-            precision: StoragePrecision::F32,
             fan_category: FanCategory::Printers3d,
             selected_fan_id: "5015".to_string(),
             fan_pwm_pct: 100.0,
@@ -3272,10 +3342,6 @@ impl RenderState {
     }
 
     fn rebuild_3d_geometry(&mut self, reallocate_grid: bool) {
-        if matches!(self.grid_preset, GridPreset::UltraPlus) {
-            self.precision = StoragePrecision::F16;
-            self.nested_enabled = false;
-        }
         if self.sim_mode == SimulationMode::InternalFlow {
             self.nested_enabled = false;
         }
@@ -3415,7 +3481,7 @@ impl RenderState {
                     frontal_area_lb: voxel.frontal_area_lb,
                     planform_area_lb: voxel.planform_area_lb,
                     turbulence: turb,
-                    precision: self.precision,
+                    precision: StoragePrecision::F32,
                     simulation_mode: SimulationMode::InternalFlow,
                     internal_flow: setup.internal_flow,
                     fluid: self.fluid.clone(),
@@ -3424,19 +3490,20 @@ impl RenderState {
                     passive_scalar: self.passive_scalar,
                     ..Default::default()
                 };
-                match Lbm3dSolver::new(self.gpu.clone(), cfg, &voxel.sdf) {
+                match Lbm3dSolver::new_from_voxel(self.gpu.clone(), cfg, &voxel) {
                     Ok(new_solver) => {
                         self.backend = TunnelBackend::Single(Box::new(new_solver));
                         self.voxel = voxel;
-                        let active = self.backend.active_solver(false);
-                        self.scene.bind_scene(
-                            &self.gpu.device,
-                            &self.gpu.queue,
-                            active,
-                            &self.voxel.transformed_mesh,
-                        );
-                        if self.passive_scalar.enabled {
-                            self.scene.rebind_scalar(&self.gpu.device, active);
+                        if let Some(active) = self.backend.active_lbm(false) {
+                            self.scene.bind_scene(
+                                &self.gpu.device,
+                                &self.gpu.queue,
+                                active,
+                                &self.voxel.transformed_mesh,
+                            );
+                            if self.passive_scalar.enabled {
+                                self.scene.rebind_scalar(&self.gpu.device, active);
+                            }
                         }
                         self.refresh_declarative_overlays();
                         self.error_banner = None;
@@ -3453,13 +3520,97 @@ impl RenderState {
         }
 
         if self.nested_enabled {
-            let max_fine = if cfg!(target_arch = "wasm32") {
-                1_500_000
+            let vram_budget = if cfg!(target_arch = "wasm32") {
+                256 * 1024 * 1024
             } else {
-                10_000_000
+                self.gpu
+                    .limits
+                    .max_buffer_size
+                    .clamp(512 * 1024 * 1024, 2_000_000_000)
             };
-            let (spec, fine_voxel) =
-                build_auto_nested_patch(&voxel, self.ground_mode, false, max_fine);
+            let nu = self.fluid.kinematic_viscosity_m2_s();
+            let est_re = self.re_override.map_or_else(
+                || (f64::from(self.u_phys) * f64::from(self.l_phys) / nu).max(1.0),
+                f64::from,
+            );
+            let zones_or_duct_or_scalar = self.porous_zones.iter().any(|z| z.enabled)
+                || self.duct_bc.inlet != DuctInletMode::DefaultVelocity
+                || self.duct_bc.outlet != DuctOutletMode::DefaultAmbient
+                || self.passive_scalar.enabled;
+
+            #[cfg(not(target_arch = "wasm32"))]
+            if !zones_or_duct_or_scalar && self.gpu.limits.max_storage_buffers_per_shader_stage >= 9
+            {
+                let default_cfg = Lbm3dConfig::default();
+                let oct_sim_cfg = Lbm3dConfig {
+                    nx,
+                    ny,
+                    nz,
+                    u_phys: self.u_phys,
+                    l_phys: self.l_phys,
+                    u_lb: self.u_lb_override.unwrap_or(default_cfg.u_lb),
+                    re_override: self.re_override,
+                    char_length_lb: voxel.char_length_lb as f32,
+                    frontal_area_lb: voxel.frontal_area_lb,
+                    planform_area_lb: voxel.planform_area_lb,
+                    ground_mode: self.ground_mode,
+                    turbulence: self.turbulence_mode,
+                    precision: StoragePrecision::F32,
+                    area_mode: self.area_mode,
+                    fluid: self.fluid.clone(),
+                    ..default_cfg
+                };
+                let oct_cfg = AutoOctreeConfig {
+                    reynolds: est_re,
+                    vram_budget_bytes: vram_budget,
+                    max_levels: None,
+                    auto_wake_corridor: true,
+                    dynamic_amr_enabled: true,
+                    ..Default::default()
+                };
+                if let Ok(octree) = SparseOctreeSolver::new_auto(
+                    self.gpu.clone(),
+                    oct_sim_cfg,
+                    &voxel.transformed_mesh,
+                    oct_cfg,
+                ) {
+                    let sum = octree.summary();
+                    let baffles = sum
+                        .per_level_stats
+                        .last()
+                        .map_or(0, |s| s.thin_baffle_links);
+                    self.status_banner = Some(format!(
+                        "Auto-Octree: {}L ({}x BL, y+~{:.1}, {:.1}x VRAM save, {} bricks, baffles={})",
+                        sum.num_levels,
+                        sum.max_refinement_factor,
+                        sum.estimated_y_plus,
+                        sum.vram_savings_ratio,
+                        sum.total_active_bricks,
+                        baffles,
+                    ));
+                    self.voxel = voxel;
+                    self.scene.bind_octree_scene(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        &octree,
+                        &self.voxel.transformed_mesh,
+                    );
+                    self.backend = TunnelBackend::SparseOctree {
+                        solver: Box::new(octree),
+                        pending_sample: None,
+                        last_amr_step: 0,
+                    };
+                    self.error_banner = None;
+                    return;
+                }
+            }
+            let _ = zones_or_duct_or_scalar;
+
+            let hierarchy =
+                build_auto_nested_for_gui(&voxel, self.ground_mode, false, est_re, vram_budget);
+            let f_idx = hierarchy.force_level_idx.max(1);
+            let area_scale = 4.0_f64.powi(f_idx as i32);
+            let force_voxel = hierarchy.voxels[f_idx - 1].clone();
             let default_cfg = Lbm3dConfig::default();
             let cfg = Lbm3dConfig {
                 nx,
@@ -3470,11 +3621,11 @@ impl RenderState {
                 u_lb: self.u_lb_override.unwrap_or(default_cfg.u_lb),
                 re_override: self.re_override,
                 char_length_lb: voxel.char_length_lb as f32,
-                frontal_area_lb: fine_voxel.frontal_area_lb / 4.0,
-                planform_area_lb: fine_voxel.planform_area_lb / 4.0,
+                frontal_area_lb: force_voxel.frontal_area_lb / area_scale,
+                planform_area_lb: force_voxel.planform_area_lb / area_scale,
                 ground_mode: self.ground_mode,
                 turbulence: self.turbulence_mode,
-                precision: self.precision,
+                precision: StoragePrecision::F32,
                 area_mode: self.area_mode,
                 fluid: self.fluid.clone(),
                 porous_zones: self.porous_zones.clone(),
@@ -3482,22 +3633,37 @@ impl RenderState {
                 passive_scalar: self.passive_scalar,
                 ..default_cfg
             };
-            match NestedGridSolver::new(self.gpu.clone(), cfg, &voxel.sdf, &[spec]) {
+            match NestedGridSolver::new_from_auto_hierarchy(
+                self.gpu.clone(),
+                cfg,
+                &voxel,
+                &hierarchy,
+            ) {
                 Ok(nested) => {
+                    let n_lvls = nested.levels().len();
+                    let baffles = nested.force_level().thin_baffle_link_count();
+                    self.status_banner = Some(format!(
+                        "Auto-Mesh: {} levels ({}x BL, est y+~{:.1}, baffles={})",
+                        n_lvls,
+                        hierarchy.effective_refinement_factor,
+                        hierarchy.estimated_finest_y_plus,
+                        baffles,
+                    ));
                     self.voxel = voxel;
                     self.backend = TunnelBackend::Nested {
                         solver: Box::new(nested),
-                        fine_voxel: Box::new(fine_voxel),
+                        fine_voxel: Box::new(force_voxel),
                     };
-                    let active = self.backend.active_solver(self.nested_view_fine);
-                    self.scene.bind_scene(
-                        &self.gpu.device,
-                        &self.gpu.queue,
-                        active,
-                        self.backend.active_mesh(&self.voxel, self.nested_view_fine),
-                    );
-                    if self.passive_scalar.enabled {
-                        self.scene.rebind_scalar(&self.gpu.device, active);
+                    if let Some(active) = self.backend.active_lbm(self.nested_view_fine) {
+                        self.scene.bind_scene(
+                            &self.gpu.device,
+                            &self.gpu.queue,
+                            active,
+                            self.backend.active_mesh(&self.voxel, self.nested_view_fine),
+                        );
+                        if self.passive_scalar.enabled {
+                            self.scene.rebind_scalar(&self.gpu.device, active);
+                        }
                     }
                     self.error_banner = None;
                     return;
@@ -3531,7 +3697,7 @@ impl RenderState {
                 planform_area_lb: voxel.planform_area_lb,
                 ground_mode: self.ground_mode,
                 turbulence: self.turbulence_mode,
-                precision: self.precision,
+                precision: StoragePrecision::F32,
                 area_mode: self.area_mode,
                 fluid: self.fluid.clone(),
                 porous_zones: self.porous_zones.clone(),
@@ -3539,19 +3705,20 @@ impl RenderState {
                 passive_scalar: self.passive_scalar,
                 ..default_cfg
             };
-            match Lbm3dSolver::new(self.gpu.clone(), cfg, &voxel.sdf) {
+            match Lbm3dSolver::new_from_voxel(self.gpu.clone(), cfg, &voxel) {
                 Ok(new_solver) => {
                     self.backend = TunnelBackend::Single(Box::new(new_solver));
                     self.voxel = voxel;
-                    let active = self.backend.active_solver(self.nested_view_fine);
-                    self.scene.bind_scene(
-                        &self.gpu.device,
-                        &self.gpu.queue,
-                        active,
-                        &self.voxel.transformed_mesh,
-                    );
-                    if self.passive_scalar.enabled {
-                        self.scene.rebind_scalar(&self.gpu.device, active);
+                    if let Some(active) = self.backend.active_lbm(self.nested_view_fine) {
+                        self.scene.bind_scene(
+                            &self.gpu.device,
+                            &self.gpu.queue,
+                            active,
+                            &self.voxel.transformed_mesh,
+                        );
+                        if self.passive_scalar.enabled {
+                            self.scene.rebind_scalar(&self.gpu.device, active);
+                        }
                     }
                     self.error_banner = None;
                 }
@@ -3561,12 +3728,7 @@ impl RenderState {
                 }
             }
         } else if let TunnelBackend::Single(solver) = &mut self.backend {
-            if let Err(e) = solver.reset_with_sdf(
-                &voxel.sdf,
-                voxel.char_length_lb as f32,
-                voxel.frontal_area_lb,
-                voxel.planform_area_lb,
-            ) {
+            if let Err(e) = solver.reset_with_voxel(&voxel) {
                 self.error_banner =
                     Some(fmt1(self.lang.tr(TextKey::ErrSolverReset), &e.to_string()));
                 return;
@@ -3691,7 +3853,6 @@ impl RenderState {
         self.imported_extent_x_m = None;
         self.ground_mode = proj.ground_mode;
         self.turbulence_mode = proj.turbulence;
-        self.precision = proj.precision;
         self.fluid = proj.fluid;
         self.fluid_preset = self.fluid.preset;
         self.altitude_km = sync.altitude_km;
@@ -3980,14 +4141,14 @@ impl RenderState {
                 label: Some("clean-snapshot"),
             });
         if self.config.format == target.color_format {
-            self.scene.render(
+            self.scene.render_view(
                 &self.gpu.queue,
                 &mut encoder,
                 RenderTarget {
                     view: &target.color_view,
                     viewport: None,
                 },
-                self.backend.active_solver(self.nested_view_fine),
+                self.backend.render_view(self.nested_view_fine),
                 &self.camera,
                 &self.scene_opts,
             );
@@ -4022,14 +4183,14 @@ impl RenderState {
                 view_formats: &[],
             });
             let off_view = off_tex.create_view(&wgpu::TextureViewDescriptor::default());
-            self.scene.render(
+            self.scene.render_view(
                 &self.gpu.queue,
                 &mut encoder,
                 RenderTarget {
                     view: &off_view,
                     viewport: None,
                 },
-                self.backend.active_solver(self.nested_view_fine),
+                self.backend.render_view(self.nested_view_fine),
                 &self.camera,
                 &self.scene_opts,
             );
@@ -4194,14 +4355,14 @@ impl RenderState {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("gif-capture"),
             });
-        self.scene.render(
+        self.scene.render_view(
             &self.gpu.queue,
             &mut encoder,
             RenderTarget {
                 view: &cap.view,
                 viewport: None,
             },
-            self.backend.active_solver(self.nested_view_fine),
+            self.backend.render_view(self.nested_view_fine),
             &self.camera,
             &self.scene_opts,
         );
@@ -4299,9 +4460,8 @@ impl RenderState {
                 &self.thermal_ui,
             ));
         }
-        let cfg = self.backend.active_solver(self.nested_view_fine).config();
-        self.scene
-            .set_overlays(&self.gpu.device, &overlays, [cfg.nx, cfg.ny, cfg.nz]);
+        let dims = self.backend.render_view(self.nested_view_fine).dims;
+        self.scene.set_overlays(&self.gpu.device, &overlays, dims);
     }
 
     fn apply_module_manager_action(&mut self, action: ModuleManagerAction) {
@@ -4483,14 +4643,13 @@ impl RenderState {
         let prev_fan_pwm = self.fan_pwm_pct;
         let prev_re_2d = self.reynolds_2d;
         let prev_u_lb_2d = self.u_lb_2d;
-        let supports_ultra_plus = self.gpu.supports_ultra_plus();
         let has_nested_backend = matches!(self.backend, TunnelBackend::Nested { .. });
         let cur_fan = self.current_fan_spec();
-        let telem = self.backend.telemetry_solver();
-        let tau_0_3d = telem.config().tau_0();
-        let active_fan_ports = telem.config().internal_flow.ports.len();
-        let step_count_3d = telem.step_count();
-        let effective_re_3d = telem.config().effective_reynolds();
+        let telem_cfg = self.backend.telemetry_config();
+        let tau_0_3d = telem_cfg.tau_0();
+        let active_fan_ports = telem_cfg.internal_flow.ports.len();
+        let step_count_3d = self.backend.step_count();
+        let effective_re_3d = telem_cfg.effective_reynolds();
         let mass_drift_pct_3d = self.telemetry_history.back().map(|s| s.mass_drift_pct);
         let step_count_2d = self.solver2d.step_count();
         let vram_mib = self.backend.vram_bytes() as f64 / (1024.0 * 1024.0);
@@ -4510,9 +4669,7 @@ impl RenderState {
             &self.gpu,
             self.grid_preset,
             self.backend.vram_bytes(),
-            self.backend
-                .active_solver(self.nested_view_fine)
-                .passive_scalar_enabled(),
+            self.backend.passive_scalar_enabled(self.nested_view_fine),
         );
         let raw_input = self.egui_winit.take_egui_input(&self.window);
         let mut viewport_rect = egui::Rect::NOTHING;
@@ -4565,13 +4722,11 @@ impl RenderState {
                 aoa_deg: &mut self.aoa_deg,
                 u_phys: &mut self.u_phys,
                 grid_preset: &mut self.grid_preset,
-                supports_ultra_plus,
                 nested_enabled: &mut self.nested_enabled,
                 has_nested_backend,
                 nested_view_fine: &mut self.nested_view_fine,
                 ground_mode: &mut self.ground_mode,
                 turbulence_mode: &mut self.turbulence_mode,
-                precision: &mut self.precision,
                 area_mode: &mut self.area_mode,
                 scene_opts: &mut self.scene_opts,
                 camera: &mut self.camera,
@@ -4661,10 +4816,9 @@ impl RenderState {
             match self.backend.set_passive_scalar_config(self.passive_scalar) {
                 Ok(()) => {
                     if self.passive_scalar.enabled {
-                        self.scene.rebind_scalar(
-                            &self.gpu.device,
-                            self.backend.active_solver(self.nested_view_fine),
-                        );
+                        if let Some(active) = self.backend.active_lbm(self.nested_view_fine) {
+                            self.scene.rebind_scalar(&self.gpu.device, active);
+                        }
                     }
                 }
                 Err(e) => {
@@ -4772,7 +4926,7 @@ impl RenderState {
                 }
             }
             if save_project_clicked {
-                let c = self.backend.telemetry_solver().config();
+                let c = self.backend.telemetry_config();
                 let proj = ProjectFile::from_snapshot(
                     &ProjectRuntimeSnapshot {
                         simulation_mode: c.simulation_mode,
@@ -4959,7 +5113,7 @@ impl RenderState {
                 crate::wasm::trigger_file_input();
             }
             if save_project_clicked {
-                let c = self.backend.telemetry_solver().config();
+                let c = self.backend.telemetry_config();
                 let proj = ProjectFile::from_snapshot(
                     &ProjectRuntimeSnapshot {
                         simulation_mode: c.simulation_mode,
@@ -5017,22 +5171,20 @@ impl RenderState {
         }
         if let Some(g) = selected_grid {
             self.grid_preset = g;
-            if matches!(g, GridPreset::UltraPlus) {
-                self.precision = StoragePrecision::F16;
-                self.nested_enabled = false;
-            }
             rebuild_3d = Some(true);
         }
         if let Some(realloc) = rebuild_3d {
             self.rebuild_3d_geometry(realloc);
             self.mlups_ema = 0.0;
         } else if rebind_nested_view {
-            self.scene.bind_scene(
-                &self.gpu.device,
-                &self.gpu.queue,
-                self.backend.active_solver(self.nested_view_fine),
-                self.backend.active_mesh(&self.voxel, self.nested_view_fine),
-            );
+            if let Some(active) = self.backend.active_lbm(self.nested_view_fine) {
+                self.scene.bind_scene(
+                    &self.gpu.device,
+                    &self.gpu.queue,
+                    active,
+                    self.backend.active_mesh(&self.voxel, self.nested_view_fine),
+                );
+            }
         }
         if reextrude_3d_vector {
             self.apply_vector2d_to_3d();
@@ -5085,10 +5237,10 @@ impl RenderState {
                         self.steps_per_frame_3d,
                         sample_this_frame,
                     );
-                    self.scene.advect_particles(
+                    self.scene.advect_particles_view(
                         &self.gpu.queue,
                         &mut encoder,
-                        self.backend.active_solver(self.nested_view_fine),
+                        self.backend.render_view(self.nested_view_fine),
                         &self.scene_opts,
                         1,
                     );
@@ -5119,14 +5271,14 @@ impl RenderState {
 
         match self.app_mode {
             AppMode::Tunnel3D => {
-                self.scene.render(
+                self.scene.render_view(
                     &self.gpu.queue,
                     &mut encoder,
                     RenderTarget {
                         view: &view,
                         viewport: Some(vp),
                     },
-                    self.backend.active_solver(self.nested_view_fine),
+                    self.backend.render_view(self.nested_view_fine),
                     &self.camera,
                     &self.scene_opts,
                 );
@@ -5191,18 +5343,25 @@ impl RenderState {
         if !self.paused && self.app_mode == AppMode::Tunnel3D && sample_this_frame {
             self.backend.schedule_force_readback();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.paused && self.app_mode == AppMode::Tunnel3D {
+            if let Some(msg) = self.backend.maybe_adapt_octree_wake() {
+                self.status_banner = Some(msg);
+            }
+        }
         if !self.paused
             && self.app_mode == AppMode::Tunnel3D
             && self.frame_counter.is_multiple_of(8)
             && (self.point_probe_enabled || self.line_rake_enabled || !self.flux_planes.is_empty())
         {
-            let req = ProbeEvalRequest {
-                point: self.point_probe_enabled.then(|| self.point_probe.clone()),
-                rake: self.line_rake_enabled.then(|| self.line_rake.clone()),
-                flux_planes: self.flux_planes.clone(),
-            };
-            self.probe_eval
-                .schedule_eval(self.backend.telemetry_solver(), &req);
+            if let Some(telem) = self.backend.telemetry_lbm() {
+                let req = ProbeEvalRequest {
+                    point: self.point_probe_enabled.then(|| self.point_probe.clone()),
+                    rake: self.line_rake_enabled.then(|| self.line_rake.clone()),
+                    flux_planes: self.flux_planes.clone(),
+                };
+                self.probe_eval.schedule_eval(telem, &req);
+            }
         }
         frame.present();
         self.window.request_redraw();
@@ -5344,18 +5503,10 @@ impl RenderState {
             self.aoa_deg = args.aoa.clamp(-45.0, 45.0);
             self.u_phys = args.speed.clamp(0.5, 300.0);
             self.grid_preset = GridPreset::from(args.grid);
-            self.precision = if matches!(self.grid_preset, GridPreset::UltraPlus) {
-                StoragePrecision::F16
-            } else {
-                match args.precision {
-                    PrecisionCli::F32 => StoragePrecision::F32,
-                    PrecisionCli::F16 => StoragePrecision::F16,
-                }
-            };
             self.turbulence_mode = TurbulenceModel::from(args.turbulence);
             self.fan_pwm_pct = args.fan_pwm.clamp(20.0, 100.0);
             self.scene_opts.slices.z_enabled = args.z_slice;
-            self.nested_enabled = args.nested && !matches!(self.grid_preset, GridPreset::UltraPlus);
+            self.nested_enabled = args.nested || args.octree;
         }
 
         if let Some(m) = args.mode {
@@ -5375,10 +5526,7 @@ impl RenderState {
             };
             self.backend.set_area_mode(self.area_mode);
         }
-        if args.nested
-            && !matches!(self.grid_preset, GridPreset::UltraPlus)
-            && self.sim_mode != SimulationMode::InternalFlow
-        {
+        if (args.nested || args.octree) && self.sim_mode != SimulationMode::InternalFlow {
             self.nested_enabled = true;
         }
         if let Some(lp) = args.l_phys {
@@ -5633,7 +5781,6 @@ mod tests {
             let mut nested_view_fine = true;
             let mut ground_mode = GroundMode::MovingBelt;
             let mut turb_mode = TurbulenceModel::WaleWallModeled;
-            let mut precision = StoragePrecision::F32;
             let mut area_mode = AreaMode::Planform;
             let mut scene_opts = SceneOptions::default();
             let mut camera = OrbitCamera::default();
@@ -5744,13 +5891,11 @@ mod tests {
                     aoa_deg: &mut aoa,
                     u_phys: &mut u_phys,
                     grid_preset: &mut grid_preset,
-                    supports_ultra_plus: true,
                     nested_enabled: &mut nested_enabled,
                     has_nested_backend: true,
                     nested_view_fine: &mut nested_view_fine,
                     ground_mode: &mut ground_mode,
                     turbulence_mode: &mut turb_mode,
-                    precision: &mut precision,
                     area_mode: &mut area_mode,
                     scene_opts: &mut scene_opts,
                     camera: &mut camera,

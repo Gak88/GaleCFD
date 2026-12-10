@@ -1,5 +1,5 @@
 use super::config::{AaUniforms, BoundaryLinkRaw, FanPortGpu, FanPortsUniform, Lbm3dConfig};
-use super::solver::{Lbm3dSolver, SolverBackend};
+use super::solver::Lbm3dSolver;
 use crate::fans::{cfm_to_m3s, FanShape};
 use crate::fluid::FluidSpec;
 use crate::lattice::{D3Q19_E, D3Q19_OPP};
@@ -9,7 +9,9 @@ use crate::porous::{
 };
 use bytemuck::Zeroable;
 use galecfd_fans::{DomainWallMode, FanPort, FanPortRole, InternalFlowTelemetry, MAX_FAN_PORTS};
+use galecfd_geo::SurfaceBoundaryHints;
 use galecfd_project::{CollisionModel, GroundMode, SimulationMode, TurbulenceModel};
+use std::collections::HashSet;
 
 impl Lbm3dSolver {
     pub(super) fn build_active_tiles(config: &Lbm3dConfig, sdf: &[f32]) -> Vec<u32> {
@@ -114,11 +116,12 @@ impl Lbm3dSolver {
         tiles
     }
 
-    pub(super) fn build_boundary_links_with_bodies(
+    pub(super) fn build_boundary_links_with_hints(
         config: &Lbm3dConfig,
         sdf: &[f32],
         body_ids: Option<&[u16]>,
-    ) -> Vec<BoundaryLinkRaw> {
+        hints: Option<&SurfaceBoundaryHints>,
+    ) -> (Vec<BoundaryLinkRaw>, u32, u32) {
         let (nx, ny, nz) = (config.nx, config.ny, config.nz);
         let nx_i = nx as i32;
         let ny_i = ny as i32;
@@ -136,7 +139,27 @@ impl Lbm3dSolver {
             }
         };
 
+        // Directed step `(cell_idx, step_dir_q)` that crosses a sub-voxel thin baffle
+        // so Bouzidi `ff`/`fff` stencils never reach across a thin sheet/trailing edge.
+        let mut baffle_steps: HashSet<(u32, u8)> = HashSet::new();
+        if let Some(h) = hints {
+            baffle_steps.reserve(h.thin_baffles.len() * 2);
+            for b in &h.thin_baffles {
+                let q = b.q as usize;
+                if (1..19).contains(&q) {
+                    let opp = D3Q19_OPP[q] as u8;
+                    // Moving from fluid_idx along +c_{opp} hits other_idx across the baffle
+                    baffle_steps.insert((b.fluid_idx, opp));
+                    // Moving from other_idx along +c_q hits fluid_idx across the baffle
+                    baffle_steps.insert((b.other_idx, b.q));
+                }
+            }
+        }
+
         let mut links = Vec::new();
+        let mut exact_normal_count = 0_u32;
+        let mut thin_baffle_count = 0_u32;
+
         for z in 0..nz_i {
             for y in 0..ny_i {
                 for x in 0..nx_i {
@@ -145,6 +168,7 @@ impl Lbm3dSolver {
                     if d_here < 0.0 {
                         continue;
                     }
+                    let exact_n = hints.and_then(|h| h.normal_for_cell(idx as u32));
                     for q in 1..19 {
                         let [ex, ey, ez] = D3Q19_E[q];
                         let Some(sx) = wrap(x - ex, nx_i, config.x_periodic) else {
@@ -160,22 +184,28 @@ impl Lbm3dSolver {
                         let d_nb = sdf[s_idx];
                         if d_nb < 0.0 {
                             let qw = (d_here / (d_here - d_nb).max(1.0e-5)).clamp(0.02, 1.0);
-                            let ff_idx = match (
-                                wrap(x + ex, nx_i, config.x_periodic),
-                                wrap(y + ey, ny_i, config.y_periodic),
-                                wrap(z + ez, nz_i, config.z_periodic),
-                            ) {
-                                (Some(fx), Some(fy), Some(fz)) => {
-                                    let id = idx3(fx, fy, fz);
-                                    if sdf[id] >= 0.0 {
-                                        id as u32
-                                    } else {
-                                        u32::MAX
+                            let ff_idx = if baffle_steps.contains(&(idx as u32, q as u8)) {
+                                u32::MAX
+                            } else {
+                                match (
+                                    wrap(x + ex, nx_i, config.x_periodic),
+                                    wrap(y + ey, ny_i, config.y_periodic),
+                                    wrap(z + ez, nz_i, config.z_periodic),
+                                ) {
+                                    (Some(fx), Some(fy), Some(fz)) => {
+                                        let id = idx3(fx, fy, fz);
+                                        if sdf[id] >= 0.0 {
+                                            id as u32
+                                        } else {
+                                            u32::MAX
+                                        }
                                     }
+                                    _ => u32::MAX,
                                 }
-                                _ => u32::MAX,
                             };
-                            let fff_idx = if ff_idx != u32::MAX {
+                            let fff_idx = if ff_idx != u32::MAX
+                                && !baffle_steps.contains(&(ff_idx, q as u8))
+                            {
                                 match (
                                     wrap(x + 2 * ex, nx_i, config.x_periodic),
                                     wrap(y + 2 * ey, ny_i, config.y_periodic),
@@ -199,6 +229,12 @@ impl Lbm3dSolver {
                                 .and_then(|b| b.get(s_idx).copied())
                                 .filter(|&v| v > 0)
                                 .unwrap_or(1) as u32;
+                            let (nx_w, ny_w, nz_w, link_flags) = if let Some(n) = exact_n {
+                                exact_normal_count += 1;
+                                (n[0], n[1], n[2], 1_u32)
+                            } else {
+                                (0.0, 0.0, 0.0, 0_u32)
+                            };
                             links.push(BoundaryLinkRaw {
                                 fluid_idx: idx as u32,
                                 solid_idx: s_idx as u32,
@@ -208,17 +244,103 @@ impl Lbm3dSolver {
                                 opp_q: D3Q19_OPP[q] as u32,
                                 qw,
                                 body_id: bid,
+                                nx_w,
+                                ny_w,
+                                nz_w,
+                                link_flags,
                             });
                         }
                     }
                 }
             }
         }
-        links
+
+        // Append double-sided sub-voxel thin baffle links (fluid-to-fluid edges cut by thin geometry)
+        if let Some(h) = hints {
+            let n_total = (nx as usize) * (ny as usize) * (nz as usize);
+            for b in &h.thin_baffles {
+                let q = b.q as usize;
+                let fi = b.fluid_idx as usize;
+                let oi = b.other_idx as usize;
+                if !(1..19).contains(&q) || fi >= n_total || oi >= n_total {
+                    continue;
+                }
+                if sdf[fi] < 0.0 || sdf[oi] < 0.0 {
+                    continue;
+                }
+                let x = (b.fluid_idx % nx) as i32;
+                let tmp = b.fluid_idx / nx;
+                let y = (tmp % ny) as i32;
+                let z = (tmp / ny) as i32;
+                let [ex, ey, ez] = D3Q19_E[q];
+
+                let ff_idx = if baffle_steps.contains(&(b.fluid_idx, b.q)) {
+                    u32::MAX
+                } else {
+                    match (
+                        wrap(x + ex, nx_i, config.x_periodic),
+                        wrap(y + ey, ny_i, config.y_periodic),
+                        wrap(z + ez, nz_i, config.z_periodic),
+                    ) {
+                        (Some(fx), Some(fy), Some(fz)) => {
+                            let id = idx3(fx, fy, fz);
+                            if sdf[id] >= 0.0 {
+                                id as u32
+                            } else {
+                                u32::MAX
+                            }
+                        }
+                        _ => u32::MAX,
+                    }
+                };
+                let fff_idx = if ff_idx != u32::MAX && !baffle_steps.contains(&(ff_idx, b.q)) {
+                    match (
+                        wrap(x + 2 * ex, nx_i, config.x_periodic),
+                        wrap(y + 2 * ey, ny_i, config.y_periodic),
+                        wrap(z + 2 * ez, nz_i, config.z_periodic),
+                    ) {
+                        (Some(fx), Some(fy), Some(fz)) => {
+                            let id = idx3(fx, fy, fz);
+                            if sdf[id] >= 0.0 {
+                                id as u32
+                            } else {
+                                u32::MAX
+                            }
+                        }
+                        _ => u32::MAX,
+                    }
+                } else {
+                    u32::MAX
+                };
+
+                exact_normal_count += 1;
+                thin_baffle_count += 1;
+                links.push(BoundaryLinkRaw {
+                    fluid_idx: b.fluid_idx,
+                    solid_idx: b.other_idx,
+                    ff_idx,
+                    fff_idx,
+                    q: q as u32,
+                    opp_q: D3Q19_OPP[q] as u32,
+                    qw: b.qw.clamp(0.02, 0.98),
+                    body_id: b.body_id.max(1) as u32,
+                    nx_w: b.normal[0],
+                    ny_w: b.normal[1],
+                    nz_w: b.normal[2],
+                    link_flags: 3, // bit0: exact normal | bit1: double-sided thin baffle
+                });
+            }
+        }
+
+        (links, exact_normal_count, thin_baffle_count)
     }
 
-    pub(super) fn build_boundary_links(config: &Lbm3dConfig, sdf: &[f32]) -> Vec<BoundaryLinkRaw> {
-        Self::build_boundary_links_with_bodies(config, sdf, None)
+    pub(super) fn build_boundary_links_with_bodies(
+        config: &Lbm3dConfig,
+        sdf: &[f32],
+        body_ids: Option<&[u16]>,
+    ) -> Vec<BoundaryLinkRaw> {
+        Self::build_boundary_links_with_hints(config, sdf, body_ids, None).0
     }
 
     pub(super) fn build_aa_uniform(
@@ -228,12 +350,7 @@ impl Lbm3dSolver {
         write_macro: bool,
         collect_forces: bool,
     ) -> AaUniforms {
-        let aa = match &self.backend {
-            SolverBackend::Aa(s) => s,
-            SolverBackend::PackedF16(_) => {
-                return AaUniforms::zeroed();
-            }
-        };
+        let aa = &self.aa;
         let n = (self.config.nx * self.config.ny * self.config.nz).max(1);
         let turb_bits: u32 = match self.config.effective_turbulence() {
             TurbulenceModel::None => 0,
@@ -332,9 +449,7 @@ impl Lbm3dSolver {
     }
 
     pub(super) fn write_aa_uniform_slots(&self, steps: u32, collect_forces: bool) {
-        let SolverBackend::Aa(aa) = &self.backend else {
-            return;
-        };
+        let aa = &self.aa;
         const MAX_SLOTS: usize = 64;
         const DIRECT_SLOTS: u32 = 60;
         let u_sz = std::mem::size_of::<AaUniforms>();
@@ -381,9 +496,7 @@ impl Lbm3dSolver {
     /// `galecfd-rotors`, etc.) can encode hundreds of interleaved `(LBM + Module)` steps inside
     /// a single `wgpu::CommandEncoder` with zero CPU-GPU synchronization.
     pub fn prepare_coupled_uniforms(&self) {
-        let SolverBackend::Aa(aa) = &self.backend else {
-            return;
-        };
+        let aa = &self.aa;
         let u_sz = std::mem::size_of::<AaUniforms>();
         let mut buf = [0_u8; 512];
         let step_val = self
@@ -597,41 +710,26 @@ impl Lbm3dSolver {
             );
             self.warned_liquid_compressibility = true;
         }
-        if let SolverBackend::Aa(aa) = &self.backend {
-            self.gpu.queue.write_buffer(
-                &aa.zones_buffer,
-                0,
-                bytemuck::bytes_of(&self.zones_uniform),
-            );
-        }
+        self.gpu.queue.write_buffer(
+            &self.aa.zones_buffer,
+            0,
+            bytemuck::bytes_of(&self.zones_uniform),
+        );
     }
 
     /// Returns true if the active solver backend includes the `zones_buffer` binding
     /// required by porous media zones and duct inlet/outlet boundary conditions.
     #[must_use]
     pub fn supports_zones_and_duct_bc(&self) -> bool {
-        matches!(self.backend, SolverBackend::Aa(_))
+        true
     }
 
     pub fn set_porous_zones(&mut self, zones: Vec<PorousZone>) {
-        if zones.iter().any(|z| z.enabled) && !self.supports_zones_and_duct_bc() {
-            log::warn!(
-                "set_porous_zones ignored by PackedF16 backend; rebuild solver to switch to AA backend"
-            );
-        }
         self.config.porous_zones = zones;
         self.upload_zones_uniform();
     }
 
     pub fn set_duct_bc(&mut self, bc: DuctBoundaryConfig, sdf: Option<&[f32]>) {
-        if (bc.inlet != DuctInletMode::DefaultVelocity
-            || bc.outlet != DuctOutletMode::DefaultAmbient)
-            && !self.supports_zones_and_duct_bc()
-        {
-            log::warn!(
-                "set_duct_bc ignored by PackedF16 backend; rebuild solver to switch to AA backend"
-            );
-        }
         self.config.duct_bc = bc;
         if let Some(s) = sdf {
             self.inlet_open_cells = Self::count_inlet_open_cells(&self.config, s);
@@ -671,11 +769,8 @@ impl Lbm3dSolver {
         self.sync_transport_and_zones();
     }
 
-    pub(crate) fn aa_f_buffers(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer, bool)> {
-        match &self.backend {
-            SolverBackend::Aa(aa) => Some((&aa.f_buf_a, &aa.f_buf_b, aa.is_f16)),
-            SolverBackend::PackedF16(_) => None,
-        }
+    pub(crate) fn aa_f_buffers(&self) -> (&wgpu::Buffer, &wgpu::Buffer) {
+        (&self.aa.f_buf_a, &self.aa.f_buf_b)
     }
 
     #[must_use]
@@ -958,18 +1053,16 @@ impl Lbm3dSolver {
     }
 
     pub(super) fn upload_fan_ports(&self) {
-        if let SolverBackend::Aa(aa) = &self.backend {
-            let uni = Self::build_fan_ports_uniform_from_parts(
-                &self.config,
-                &self.port_prev_u_lb,
-                &self.port_prev_rho_op,
-                self.fan_ramp_start,
-                self.fan_ramp_len,
-            );
-            self.gpu
-                .queue
-                .write_buffer(&aa.fan_ports_buffer, 0, bytemuck::bytes_of(&uni));
-        }
+        let uni = Self::build_fan_ports_uniform_from_parts(
+            &self.config,
+            &self.port_prev_u_lb,
+            &self.port_prev_rho_op,
+            self.fan_ramp_start,
+            self.fan_ramp_len,
+        );
+        self.gpu
+            .queue
+            .write_buffer(&self.aa.fan_ports_buffer, 0, bytemuck::bytes_of(&uni));
     }
 
     pub(super) fn current_port_blended_u(&self, idx: usize) -> f32 {

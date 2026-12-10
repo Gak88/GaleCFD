@@ -16,26 +16,27 @@ All pull requests must pass formatting, strict Clippy lints, CPU unit tests, and
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --target wasm32-unknown-unknown -p aero-app -- -D warnings
-cargo test -p aero-geo -p aero-core --release
+cargo clippy -p galecfd-cli --no-default-features -- -D warnings
+cargo clippy -p galecfd-gui --no-default-features -- -D warnings
+cargo clippy --target wasm32-unknown-unknown -p galecfd-gui --lib -- -D warnings
+cargo test -p galecfd-geo -p galecfd-project -p galecfd-lbm --release
 cargo test --workspace --release
 ```
 
-When modifying CFD kernels (`shaders/lbm_d3q19*.wgsl`, `shaders/boundary*.wgsl`, `shaders/grid_couple*.wgsl`), fan P–Q logic (`crates/aero-core/src/fans.rs`), or geometry/vector importers (`crates/aero-geo`), verify that the automated physics benchmarks pass without loosening tolerances:
+When modifying CFD kernels (`shaders/lbm_d3q19_aa.wgsl`, `shaders/boundary_aa.wgsl`, `shaders/grid_couple.wgsl`, `shaders/sparse_*.wgsl`), fan P–Q logic (`crates/galecfd-fans`), or geometry/vector importers (`crates/galecfd-geo`), verify that the automated physics benchmarks pass without loosening tolerances:
 
 ```bash
-cargo run --release --bin galecfd -- --validate
-cargo run --release --bin galecfd -- --physics-audit
-cargo run --release --bin galecfd -- --bench
+cargo run --release --bin galecfd -- --headless --validate
+cargo run --release --bin galecfd -- --headless --physics-audit
+cargo run --release --bin galecfd -- --headless --bench
 ```
 
 ## Architecture Overview
 
-- `crates/aero-core` — Lattice constants, `D2Q9` and `D3Q19` in-place AA-pattern GPU solvers (`F32` / `F16` split storage, Dynamic HRR-Cumulant + exact Guo forcing, Quadratic Bouzidi walls, WALE + Exchange-Point Slip WMLES), 2:1 multi-level nested refinement (`NestedGridSolver`), internal fan P–Q solver & preset library (`fans.rs`), and MEM force reduction
-- `crates/aero-geo` — Hardened STL/OBJ parsers, pure-Rust WASM-safe DXF (R12–R2018) & SVG 2D/3D-extrusion importer (`vector2d.rs`), procedural aerodynamic & internal duct/chassis geometries, parallel Flat Linear BVH SDF voxelizer
-- `crates/aero-render` — 3D orbit camera, surface $C_p$ mesh pipeline with double-sided cutaway clipping, X/Y/Z slices, 200k RK2 streamline ribbons, Q-criterion volumetric vortex raymarcher, offscreen PNG target
-- `crates/aero-app` — Desktop GUI (`egui` + `egui-wgpu`), headless CLI (`--validate`, `--physics-audit`, `--bench`, `--mode internal`, `--dxf`/`--svg`, `--screenshot`, `--csv`), and WebGPU WASM entrypoint
-- `shaders/` — Pure WGSL compute and render shaders shared across Vulkan, Metal, DX12, and browser WebGPU
+- **Layer 0 (pure CPU):** `galecfd-atmosphere` (`0–1500 km` ISA/GOST/US76/NRLMSISE-00 + Knudsen), `galecfd-fluids`, `galecfd-fans` (~50 P–Q models), `galecfd-geo` (STL/OBJ/3MF/STEP/IGES/DXF/SVG importers, parallel Flat Linear BVH SDF voxelizer with sub-cell exact normals and thin-baffle ray queries), and `galecfd-project` (`SceneTree` & `.galecfd` JSON serialization)
+- **Layer 1 (GPU Core & Render):** `galecfd-gpu` (`SimulationWorld`, `PhysicsModule`, 6-phase scheduler, VRAM pre-flight), `galecfd-lbm` (pure FP32 `D2Q9` and `D3Q19` in-place AA HRR-Cumulant, exact Guo forcing, TVD Quadratic Bouzidi walls + thin baffles, WALE + Duprat 2011 non-equilibrium pressure-gradient WMLES, automatic 2–4 level `NestedGridSolver`, production `Sparse 8³ Brick` solver, surface-conforming 3D `2:1` `SparseOctreeSolver` + Dynamic Wake AMR, and MEM force reduction), and `galecfd-render` (3D orbit camera, surface $C_p$, slices, 200k streamlines, volumetric Q-criterion, PNG/GIF capture)
+- **Layer 2 (Physics Modules & Apps):** `galecfd-internal`, `galecfd-transport`, `galecfd-thermal`, `galecfd-analytics`, `galecfd-multiphase`, `galecfd-rotors`, `galecfd-rarefied`, `galecfd-fsi`, `galecfd-opt`, plus `galecfd-ffi` / `galecfd-py` / `galecfd-wasm-sdk`, `galecfd-cli` (headless CLI + `--octree`, `--nested`, `--validate`, `--physics-audit`, `--bench`), and `galecfd-gui` (desktop `egui` + WebGPU WASM entrypoint)
+- `shaders/` — Pure FP32 WGSL compute and render shaders shared across Vulkan, Metal, DX12, and browser WebGPU
 - `integrations/` — CAD integration plugins for FreeCAD, Blender 4.2+, and CADCraft (`--mcp-stdio`)
 
 ## Licensing

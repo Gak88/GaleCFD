@@ -62,7 +62,6 @@ grid_fast = 快速 (128×64×64)
 grid_default = 標準 (256×128×128)
 grid_high = 高精度 (384×160×160)
 grid_ultra = 極高 (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = 自訂
 nested_refinement = 2:1 巢狀加密網格
 view_label = 檢視:
@@ -78,8 +77,6 @@ turb_laminar = 層流 (無模型)
 turb_wale = WALE LES
 turb_wmles = WALE + 滑移 WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = 儲存精度:
-precision_f16 = f16 (雙倍容量)
 ref_area_label = 參考面積:
 area_frontal = 迎風面積
 area_planform = 投影平面 (機翼)
@@ -276,6 +273,5 @@ use_mesh_scale_btn = 套用網格 X ({0} m)
 fluid_is_liquid_checkbox = 不可壓縮液體（連續介質）
 mars_nominal_note = 火星 CO2 基準: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: 超出不可壓縮 LBM 適用範圍
-f16_low_drag_warning_fmt = F16 且 |Cd|={0} < 0.05: 量化誤差風險（建議改用 f32）
 liquid_compress_warning_fmt = 液體密度漂移 {0}% > 5%: 請降低速度/ΔP（無空蝕模型）
 scalar_nested_note = 被動純量僅支援單層網格（請停用 Nested）

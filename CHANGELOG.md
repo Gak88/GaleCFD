@@ -4,6 +4,21 @@ All notable changes to **GaleCFD** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-10
+
+### Added
+- **Automatic multi-level nested refinement & curvature feature zones (`galecfd-lbm/src/nested.rs`):** Added `AutoMeshPlanner` (`AutoMeshConfig`, `build_auto_nested_hierarchy`) that automatically plans optimal 2–4 level `2:1` nested grid hierarchies from geometry bounds, Reynolds number, boundary-layer $y^+$ targets, and GPU VRAM budgets — including automatic feature-focus refinement around high-curvature leading edges, wingtips, and flap gaps (`--nested`, `--nested-levels`).
+- **Production `Sparse 8³ Bricks` AA-HRR-Cumulant solver (`galecfd-lbm/src/sparse_brick.rs`, `shaders/sparse_aa_lbm.wgsl`, `shaders/sparse_boundary.wgsl`):** Full in-place AA-pattern `D3Q19` HRR-Cumulant + WALE + Duprat WMLES + Quadratic Bouzidi + thin baffles on sparse `8³` brick pools with `0.000e0` parity against the dense solver and automatic culling of deep solid interior bricks.
+- **Surface-conforming 3D `2:1` Sparse Brick Octree AMR & Live Dynamic Wake AMR (`galecfd-lbm/src/sparse_octree.rs`, `shaders/sparse_octree_couple.wgsl`, `shaders/sparse_octree_vis.wgsl`, `galecfd-render`, `galecfd-gui`, `galecfd-cli`):** End-to-end integration into the main 3D GUI viewport (`Nested 2:1 Refinement` auto-selects `SparseOctree` when applicable), renderer (`RenderFieldView`), and CLI (`--octree`, `--octree-levels`, `--no-dynamic-amr`). Resolves an equivalent `512×256×256` virtual boundary layer in `430–444 MiB` VRAM (`9.2–9.5×` VRAM savings vs `4096 MiB` dense) while dynamically refining and coarsening wake bricks via live vorticity and Q-criterion indicators.
+- **Sub-cell BVH exact normals, double-sided thin baffles & Duprat (2011) WMLES (`galecfd-geo`, `galecfd-lbm`, `shaders/boundary_aa.wgsl`, `shaders/sparse_boundary.wgsl`):** Added exact closest-triangle BVH surface normals (`exact_surface_normals`), zero-leak double-sided thin-wall baffle boundary links (`thin_baffle_links`) for sub-voxel sheets/wings/ducts, and Duprat (2011) non-equilibrium pressure-gradient Wall-Modeled LES.
+
+### Changed
+- **Full transition to pure FP32 precision across the entire physics engine:**
+  - Upgraded internal velocity and pressure storage buffers (`vel_in` / `vel_out` / `old_vel` / `new_vel`) from `vec2<u32>` (`pack2x16float` half-precision) to pure `vec4<f32>` (`ux, uy, uz, rho - 1.0`) across all dense, sparse-brick, and octree WGSL shaders — eliminating half-precision quantization in WALE/HRR velocity gradients and Duprat WMLES pressure gradients.
+  - Removed all FP16 solver backends, `--precision` CLI option, `GridPreset::UltraPlus`, F16 GUI controls/warnings (across all 25 locales), and 7 obsolete `*_f16.wgsl` shaders + `packed_f16.rs`.
+  - Preserved full backward compatibility when loading legacy v1.x `.galecfd` project files (`"precision": "f16"` and `"preset": "ultra_plus"` transparently upgrade to pure FP32 `Ultra`).
+- **Updated CAD plugins & project documentation:** Removed obsolete `ultra-plus` F16 presets from Blender and FreeCAD plugins and refreshed `README.md`, `README.ru.md`, `CONTRIBUTING.md`, `docs/INSTALL.md`, `docs/VALIDATION.md` (55/55 pure-FP32 benchmarks PASS), and `docs/PHYSICS_AUDIT.md`.
+
 ## [1.2.0] - 2026-12-09
 
 ### Added
@@ -86,6 +101,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **CAD & 2D geometry importers** (binary/ASCII STL, OBJ, pure-Rust DXF/SVG 2D & 3D extrusion) plus **FreeCAD**, **Blender**, and **CADCraft** plugins.
 - **Cross-platform installers & WebGPU GitHub Pages demo** (Linux `.deb`/`.rpm`/AppImage/Flatpak/AUR, macOS `.dmg`/Homebrew, Windows `.msi`/WinGet, and `wasm32` WebGPU).
 
+[1.2.1]: https://github.com/Gak88/GaleCFD/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Gak88/GaleCFD/compare/v1.1.0-beta.2...v1.2.0
 [1.1.0-beta.2]: https://github.com/Gak88/GaleCFD/compare/v1.1.0-beta.1...v1.1.0-beta.2
 [1.1.0-beta.1]: https://github.com/Gak88/GaleCFD/compare/v1.0.2...v1.1.0-beta.1

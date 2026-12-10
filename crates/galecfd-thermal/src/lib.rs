@@ -1,7 +1,7 @@
 //! GaleCFD Layer-2 Thermal Physics Module (`galecfd-thermal`, Stage 2 `v1.2`):
 //! - High-temperature fluid thermodynamics (`173 K – 1273 K`, NASA Glenn polynomials + Sutherland + NIST liquids)
 //! - Solid material database (`10` presets) & thin contact interface resistance `R_contact`
-//! - GPU `D3Q7` TRT thermal LBM (`F32` & `F16`) with curved Dirichlet/Neumann/CHT walls
+//! - GPU `D3Q7` TRT thermal LBM (pure `FP32`) with curved Dirichlet/Neumann/CHT walls
 //! - Arbitrary 3D gravity vector Boussinesq buoyancy (`-g_y`, `+g_y`, `0g`, arbitrary 3D)
 //! - Low-Mach Variable-Density (`300 K – 1200 K`: `rho = p_0 / (R T)`, `div(u) = (1/T) DT/Dt`)
 //! - GPU 3D Solid Conjugate Heat Transfer (CHT) with automatic sub-stepping & Stefan–Boltzmann radiation

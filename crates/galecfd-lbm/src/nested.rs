@@ -6,10 +6,12 @@ use crate::lbm3d::{
     dispatch_2d_for_wgs, AreaMode, ForceSample, GroundMode, Lbm3dConfig, Lbm3dSolver,
 };
 use bytemuck::{Pod, Zeroable};
+use galecfd_geo::{
+    map_mesh_to_nested_level, voxelize_transformed_mesh, SurfaceBoundaryHints, VoxelGrid,
+};
 use wgpu::util::DeviceExt;
 
 const COUPLE_SHADER_F32: &str = include_str!("../../../shaders/grid_couple.wgsl");
-const COUPLE_SHADER_F16: &str = include_str!("../../../shaders/grid_couple_f16.wgsl");
 
 /// Specification of a 2× refined nested patch embedded inside its parent grid level.
 #[derive(Clone, Debug)]
@@ -20,6 +22,437 @@ pub struct NestedLevelSpec {
     pub dims: [u32; 3],
     /// Signed distance field on the fine patch (`< 0` solid, `>= 0` fluid).
     pub sdf: Vec<f32>,
+}
+
+/// Configuration for the zero-config [`AutoMeshPlanner`] multi-level 2:1 nested grid generator.
+#[derive(Clone, Copy, Debug)]
+pub struct AutoMeshConfig {
+    /// Maximum total grid levels (`None` = automatic 2..=4 based on Re, curvature & VRAM budget).
+    pub max_levels: Option<u8>,
+    /// Total VRAM budget across all levels in bytes (`0` = automatic safe default).
+    pub vram_budget_bytes: u64,
+    pub ground_mode: GroundMode,
+    pub z_periodic: bool,
+    pub reynolds: f64,
+    /// Allow an automatic 4th (`8x`) local feature-focus level when full-body 8x exceeds VRAM.
+    pub allow_feature_focus_level: bool,
+}
+
+impl Default for AutoMeshConfig {
+    fn default() -> Self {
+        Self {
+            max_levels: None,
+            vram_budget_bytes: if cfg!(target_arch = "wasm32") {
+                256 * 1024 * 1024
+            } else {
+                2 * 1024 * 1024 * 1024
+            },
+            ground_mode: GroundMode::FreeSlip,
+            z_periodic: false,
+            reynolds: 100_000.0,
+            allow_feature_focus_level: !cfg!(target_arch = "wasm32"),
+        }
+    }
+}
+
+/// Summary metadata for a single automatically planned 2:1 child level.
+#[derive(Clone, Debug)]
+pub struct PlannedNestedLevel {
+    pub level_index: usize,
+    pub origin_in_parent: [u32; 3],
+    pub dims: [u32; 3],
+    pub purpose: &'static str,
+    pub encloses_full_body: bool,
+    pub estimated_vram_bytes: u64,
+}
+
+/// Complete automatically constructed multi-level 2:1 mesh hierarchy ready for [`NestedGridSolver`].
+#[derive(Clone, Debug)]
+pub struct AutoNestedHierarchy {
+    pub plan: Vec<PlannedNestedLevel>,
+    pub voxels: Vec<VoxelGrid>,
+    /// Index of the finest level in `[0..=voxels.len()]` that encloses 100% of the body for MEM forces.
+    pub force_level_idx: usize,
+    pub total_estimated_vram_bytes: u64,
+    pub effective_refinement_factor: u32,
+    pub estimated_finest_y_plus: f64,
+}
+
+#[inline]
+fn estimate_level_vram_bytes(dims: [u32; 3]) -> u64 {
+    let cells = (dims[0] as u64) * (dims[1] as u64) * (dims[2] as u64);
+    // AA f_buf_a + f_buf_b (76 B) + sdf (4 B) + macro (16 B) + 2x vec4<f32> vel (32 B) + ~15% headroom
+    cells.saturating_mul(146_u64)
+}
+
+#[derive(Clone, Copy)]
+struct ChildBoxParams {
+    parent_dims: [u32; 3],
+    bmin_raw: [f32; 3],
+    bmax_raw: [f32; 3],
+    pad_up: f32,
+    pad_wake: f32,
+    pad_t: f32,
+    ground_mode: GroundMode,
+    z_periodic: bool,
+    halo_margin: u32,
+    max_fine_cells: usize,
+}
+
+#[inline]
+fn compute_clamped_child_box(p: ChildBoxParams) -> Option<([u32; 3], [u32; 3])> {
+    let [nx, ny, nz] = p.parent_dims;
+    let margin = p.halo_margin.max(2);
+    if nx < margin * 2 + 8 || ny < margin * 2 + 8 || (!p.z_periodic && nz < margin * 2 + 4) {
+        return None;
+    }
+    let max_cells = p.max_fine_cells.max(16 * 16 * 8);
+    let bmin = [
+        if p.bmin_raw[0].is_finite() {
+            p.bmin_raw[0]
+        } else {
+            nx as f32 * 0.25
+        },
+        if p.bmin_raw[1].is_finite() {
+            p.bmin_raw[1]
+        } else {
+            ny as f32 * 0.25
+        },
+        if p.bmin_raw[2].is_finite() {
+            p.bmin_raw[2]
+        } else {
+            nz as f32 * 0.25
+        },
+    ];
+    let bmax = [
+        if p.bmax_raw[0].is_finite() {
+            p.bmax_raw[0].max(bmin[0] + 2.0)
+        } else {
+            nx as f32 * 0.75
+        },
+        if p.bmax_raw[1].is_finite() {
+            p.bmax_raw[1].max(bmin[1] + 2.0)
+        } else {
+            ny as f32 * 0.75
+        },
+        if p.bmax_raw[2].is_finite() {
+            p.bmax_raw[2].max(bmin[2] + 2.0)
+        } else {
+            nz as f32 * 0.75
+        },
+    ];
+
+    for &k in &[1.0_f32, 0.7, 0.45, 0.25, 0.1, 0.0] {
+        let snap_y0 =
+            !matches!(p.ground_mode, GroundMode::FreeSlip) && bmin[1] < (k * p.pad_t + 4.0);
+        let mut x0 = (bmin[0] - k * p.pad_up).floor().max(margin as f32) as u32;
+        let mut x1 = (bmax[0] + k * p.pad_wake).ceil().min((nx - margin) as f32) as u32;
+        if x1 < x0 + 8 {
+            x1 = (x0 + 8).min(nx - margin);
+            x0 = x1.saturating_sub(8).max(margin);
+        }
+        let mut y0 = if snap_y0 {
+            0
+        } else {
+            (bmin[1] - k * p.pad_t).floor().max(margin as f32) as u32
+        };
+        let mut y1 = (bmax[1] + k * p.pad_t).ceil().min((ny - margin) as f32) as u32;
+        if y1 < y0 + 8 {
+            y1 = (y0 + 8).min(ny - margin);
+            y0 = if snap_y0 {
+                0
+            } else {
+                y1.saturating_sub(8).max(margin)
+            };
+        }
+        let (z0, z1) = if p.z_periodic {
+            (0, nz)
+        } else {
+            let mut za = (bmin[2] - k * p.pad_t).floor().max(margin as f32) as u32;
+            let mut zb = (bmax[2] + k * p.pad_t).ceil().min((nz - margin) as f32) as u32;
+            if zb < za + 4 {
+                zb = (za + 4).min(nz - margin);
+                za = zb.saturating_sub(4).max(margin);
+            }
+            (za, zb)
+        };
+        if x1 <= x0 + 7 || y1 <= y0 + 7 || (!p.z_periodic && z1 <= z0 + 3) {
+            continue;
+        }
+        let dims = [(x1 - x0) * 2, (y1 - y0) * 2, (z1 - z0) * 2];
+        let cells = (dims[0] as usize) * (dims[1] as usize) * (dims[2] as usize);
+        if cells <= max_cells {
+            return Some(([x0, y0, z0], dims));
+        }
+    }
+    None
+}
+
+#[inline]
+fn level_encloses_mesh(dims: [u32; 3], bmin: [f32; 3], bmax: [f32; 3], z_periodic: bool) -> bool {
+    let x_ok = bmin[0] >= 1.5 && bmax[0] <= (dims[0] as f32 - 1.5);
+    let y_ok = bmin[1] >= 0.5 && bmax[1] <= (dims[1] as f32 - 1.5);
+    let z_ok = z_periodic || (bmin[2] >= 1.5 && bmax[2] <= (dims[2] as f32 - 1.5));
+    x_ok && y_ok && z_ok
+}
+
+/// Estimates turbulent first-cell `y+` on a flat-plate/wing boundary layer at resolution `char_len_cells`.
+#[must_use]
+pub fn estimate_wall_y_plus(reynolds: f64, char_len_cells: f64) -> f64 {
+    let re = reynolds.max(10.0);
+    let lc = char_len_cells.max(2.0);
+    let cf = if re < 5.0e4 {
+        1.328 / re.sqrt()
+    } else {
+        0.058 * re.powf(-0.2)
+    };
+    let u_tau_ratio = (0.5 * cf).sqrt();
+    // First fluid cell center is on average ~0.5 dx from the Bouzidi wall
+    0.5 * (re / lc) * u_tau_ratio
+}
+
+/// Automatically plans and voxelizes an optimal 2–4 level 2:1 nested mesh hierarchy around
+/// `coarse_voxel`, balancing wall `y+` resolution, wake capture, high-curvature/thin-edge focus,
+/// strict 2:1 halo margins, and GPU VRAM budget without manual user box placement.
+#[must_use]
+pub fn build_auto_nested_hierarchy(
+    coarse_voxel: &VoxelGrid,
+    cfg: &AutoMeshConfig,
+) -> AutoNestedHierarchy {
+    let base_dims = [coarse_voxel.nx, coarse_voxel.ny, coarse_voxel.nz];
+    let base_vram = estimate_level_vram_bytes(base_dims);
+    let budget = if cfg.vram_budget_bytes == 0 {
+        AutoMeshConfig::default().vram_budget_bytes
+    } else {
+        cfg.vram_budget_bytes
+    };
+    let mut used_vram = base_vram;
+    let bytes_per_cell = estimate_level_vram_bytes([1, 1, 1]).max(1);
+
+    let desired_max_levels: usize = match cfg.max_levels {
+        Some(n) => n.clamp(1, 4) as usize,
+        None => {
+            if cfg!(target_arch = "wasm32") {
+                2
+            } else if cfg.reynolds >= 50_000.0
+                || !coarse_voxel.surface_hints.thin_baffles.is_empty()
+            {
+                4
+            } else if cfg.reynolds >= 2_000.0 {
+                3
+            } else {
+                2
+            }
+        }
+    };
+
+    let mut plan: Vec<PlannedNestedLevel> = Vec::new();
+    let mut voxels: Vec<VoxelGrid> = Vec::new();
+    let mut force_level_idx: usize = 0;
+
+    if desired_max_levels < 2 {
+        return AutoNestedHierarchy {
+            plan,
+            voxels,
+            force_level_idx,
+            total_estimated_vram_bytes: used_vram,
+            effective_refinement_factor: 1,
+            estimated_finest_y_plus: estimate_wall_y_plus(
+                cfg.reynolds,
+                coarse_voxel.char_length_lb,
+            ),
+        };
+    }
+
+    // Reserve a share of remaining VRAM for deeper levels when planning >=3 levels so Level 1
+    // doesn't greedily consume 100% of the budget before Level 2 (4x boundary layer) is placed.
+    let remaining_total = budget.saturating_sub(used_vram);
+    let lvl1_vram_cap = if desired_max_levels >= 3 {
+        ((remaining_total as f64) * 0.55) as u64
+    } else {
+        remaining_total
+    };
+    let max_lvl1_cells = (lvl1_vram_cap / bytes_per_cell).clamp(16 * 16 * 8, 12_000_000) as usize;
+
+    let (orig1, dims1) = compute_auto_nested_bounds(
+        base_dims,
+        coarse_voxel.transformed_mesh.bounds_min,
+        coarse_voxel.transformed_mesh.bounds_max,
+        cfg.ground_mode,
+        cfg.z_periodic,
+        max_lvl1_cells,
+    );
+    let mesh1 = map_mesh_to_nested_level(&coarse_voxel.transformed_mesh, orig1);
+    let voxel1 = voxelize_transformed_mesh(mesh1, dims1[0], dims1[1], dims1[2]);
+    let vram1 = estimate_level_vram_bytes(dims1);
+    let enc1 = level_encloses_mesh(
+        dims1,
+        voxel1.transformed_mesh.bounds_min,
+        voxel1.transformed_mesh.bounds_max,
+        cfg.z_periodic,
+    );
+    used_vram = used_vram.saturating_add(vram1);
+    if enc1 {
+        force_level_idx = 1;
+    }
+    plan.push(PlannedNestedLevel {
+        level_index: 1,
+        origin_in_parent: orig1,
+        dims: dims1,
+        purpose: "Wake + Near-Field (2x)",
+        encloses_full_body: enc1,
+        estimated_vram_bytes: vram1,
+    });
+    voxels.push(voxel1);
+
+    // Level 2 (4x): Tight conformal near-body boundary layer shell inside Level 1
+    if desired_max_levels >= 3 && used_vram < budget {
+        let rem = budget.saturating_sub(used_vram);
+        let lvl2_cap = if desired_max_levels >= 4 {
+            ((rem as f64) * 0.65) as u64
+        } else {
+            rem
+        };
+        let max_lvl2_cells = (lvl2_cap / bytes_per_cell).min(12_000_000) as usize;
+        if max_lvl2_cells >= 24 * 24 * 8 {
+            let v1 = &voxels[0];
+            let bmin1 = v1.transformed_mesh.bounds_min;
+            let bmax1 = v1.transformed_mesh.bounds_max;
+            let lx1 = (bmax1[0] - bmin1[0]).max(4.0);
+            let ly1 = (bmax1[1] - bmin1[1]).max(4.0);
+            let lz1 = (bmax1[2] - bmin1[2]).max(4.0);
+            let g1 = if orig1[1] == 0 {
+                cfg.ground_mode
+            } else {
+                GroundMode::FreeSlip
+            };
+            if let Some((orig2, dims2)) = compute_clamped_child_box(ChildBoxParams {
+                parent_dims: dims1,
+                bmin_raw: bmin1,
+                bmax_raw: bmax1,
+                pad_up: 0.15 * lx1,
+                pad_wake: 0.28 * lx1,
+                pad_t: 0.18 * ly1.max(lz1),
+                ground_mode: g1,
+                z_periodic: cfg.z_periodic,
+                halo_margin: 4, // keep 4-cell grading margin inside Level 1 halo
+                max_fine_cells: max_lvl2_cells,
+            }) {
+                let mesh2 = map_mesh_to_nested_level(&v1.transformed_mesh, orig2);
+                let voxel2 = voxelize_transformed_mesh(mesh2, dims2[0], dims2[1], dims2[2]);
+                let vram2 = estimate_level_vram_bytes(dims2);
+                let enc2 = level_encloses_mesh(
+                    dims2,
+                    voxel2.transformed_mesh.bounds_min,
+                    voxel2.transformed_mesh.bounds_max,
+                    cfg.z_periodic,
+                );
+                used_vram = used_vram.saturating_add(vram2);
+                if enc2 {
+                    force_level_idx = 2;
+                }
+                plan.push(PlannedNestedLevel {
+                    level_index: 2,
+                    origin_in_parent: orig2,
+                    dims: dims2,
+                    purpose: "Boundary Layer (4x)",
+                    encloses_full_body: enc2,
+                    estimated_vram_bytes: vram2,
+                });
+                voxels.push(voxel2);
+            }
+        }
+    }
+
+    // Level 3 (8x): Ultra-tight full-body shell OR automatic leading-edge / curvature focus patch
+    if desired_max_levels >= 4 && voxels.len() == 2 && used_vram < budget {
+        let rem = budget.saturating_sub(used_vram);
+        let max_lvl3_cells = (rem / bytes_per_cell).min(12_000_000) as usize;
+        if max_lvl3_cells >= 24 * 24 * 8 {
+            let v2 = &voxels[1];
+            let dims2 = [v2.nx, v2.ny, v2.nz];
+            let bmin2 = v2.transformed_mesh.bounds_min;
+            let bmax2 = v2.transformed_mesh.bounds_max;
+            let lx2 = (bmax2[0] - bmin2[0]).max(4.0);
+            let ly2 = (bmax2[1] - bmin2[1]).max(4.0);
+            let lz2 = (bmax2[2] - bmin2[2]).max(4.0);
+            let g2 = if plan[0].origin_in_parent[1] == 0 && plan[1].origin_in_parent[1] == 0 {
+                cfg.ground_mode
+            } else {
+                GroundMode::FreeSlip
+            };
+
+            // Try tight full-body 8x first; if it doesn't fit VRAM, fall back to BVH curvature/LE focus
+            let candidate = compute_clamped_child_box(ChildBoxParams {
+                parent_dims: dims2,
+                bmin_raw: bmin2,
+                bmax_raw: bmax2,
+                pad_up: 0.08 * lx2,
+                pad_wake: 0.12 * lx2,
+                pad_t: 0.10 * ly2.max(lz2),
+                ground_mode: g2,
+                z_periodic: cfg.z_periodic,
+                halo_margin: 4,
+                max_fine_cells: max_lvl3_cells,
+            })
+            .map(|(o, d)| (o, d, "Full-Body Ultra-BL (8x)"))
+            .or_else(|| {
+                if !cfg.allow_feature_focus_level {
+                    return None;
+                }
+                let focus = v2.surface_hints.feature_focus?;
+                compute_clamped_child_box(ChildBoxParams {
+                    parent_dims: dims2,
+                    bmin_raw: focus.bmin,
+                    bmax_raw: focus.bmax,
+                    pad_up: 4.0,
+                    pad_wake: 6.0,
+                    pad_t: 4.0,
+                    ground_mode: g2,
+                    z_periodic: cfg.z_periodic,
+                    halo_margin: 4,
+                    max_fine_cells: max_lvl3_cells,
+                })
+                .map(|(o, d)| (o, d, "Curvature / Edge Focus (8x)"))
+            });
+
+            if let Some((orig3, dims3, purpose)) = candidate {
+                let mesh3 = map_mesh_to_nested_level(&v2.transformed_mesh, orig3);
+                let voxel3 = voxelize_transformed_mesh(mesh3, dims3[0], dims3[1], dims3[2]);
+                let vram3 = estimate_level_vram_bytes(dims3);
+                let enc3 = level_encloses_mesh(
+                    dims3,
+                    voxel3.transformed_mesh.bounds_min,
+                    voxel3.transformed_mesh.bounds_max,
+                    cfg.z_periodic,
+                );
+                used_vram = used_vram.saturating_add(vram3);
+                if enc3 {
+                    force_level_idx = 3;
+                }
+                plan.push(PlannedNestedLevel {
+                    level_index: 3,
+                    origin_in_parent: orig3,
+                    dims: dims3,
+                    purpose,
+                    encloses_full_body: enc3,
+                    estimated_vram_bytes: vram3,
+                });
+                voxels.push(voxel3);
+            }
+        }
+    }
+
+    let refine_factor = 1_u32 << (voxels.len().min(4) as u32);
+    let finest_char_len = coarse_voxel.char_length_lb * f64::from(refine_factor);
+    AutoNestedHierarchy {
+        plan,
+        voxels,
+        force_level_idx,
+        total_estimated_vram_bytes: used_vram,
+        effective_refinement_factor: refine_factor,
+        estimated_finest_y_plus: estimate_wall_y_plus(cfg.reynolds, finest_char_len),
+    }
 }
 
 /// Computes an automatically sized 2:1 nested refinement box `(origin_in_parent, fine_dims)`
@@ -263,6 +696,15 @@ pub struct NestedGridSolver {
     f2c_pipeline: wgpu::ComputePipeline,
     _couple_bgl: wgpu::BindGroupLayout,
     total_vram_bytes: u64,
+    /// Finest level index enclosing the entire obstacle for unbiased global MEM force integration.
+    force_level_idx: usize,
+}
+
+#[derive(Clone, Copy)]
+struct FineLevelInput<'a> {
+    spec: &'a NestedLevelSpec,
+    body_ids: Option<&'a [u16]>,
+    hints: Option<&'a SurfaceBoundaryHints>,
 }
 
 impl NestedGridSolver {
@@ -274,6 +716,80 @@ impl NestedGridSolver {
         base_sdf: &[f32],
         fine_specs: &[NestedLevelSpec],
     ) -> Result<Self, GpuError> {
+        let fine_inputs: Vec<FineLevelInput<'_>> = fine_specs
+            .iter()
+            .map(|spec| FineLevelInput {
+                spec,
+                body_ids: None,
+                hints: None,
+            })
+            .collect();
+        Self::new_with_hints(
+            gpu,
+            base_config,
+            base_sdf,
+            None,
+            None,
+            &fine_inputs,
+            fine_specs.len(),
+        )
+    }
+
+    /// Creates a nested multi-level solver directly from an [`AutoNestedHierarchy`] and coarse
+    /// [`VoxelGrid`], wiring exact BVH normals, double-sided thin baffles, multi-body IDs, and
+    /// automatic `force_level_idx` selection across every refinement level.
+    pub fn new_from_auto_hierarchy(
+        gpu: GpuContext,
+        base_config: Lbm3dConfig,
+        base_voxel: &VoxelGrid,
+        hierarchy: &AutoNestedHierarchy,
+    ) -> Result<Self, GpuError> {
+        if hierarchy.plan.is_empty() || hierarchy.plan.len() != hierarchy.voxels.len() {
+            return Err(GpuError::Validation(
+                "AutoNestedHierarchy must contain at least one planned child level".to_string(),
+            ));
+        }
+        let specs: Vec<NestedLevelSpec> = hierarchy
+            .plan
+            .iter()
+            .zip(hierarchy.voxels.iter())
+            .map(|(p, v)| NestedLevelSpec {
+                origin_in_parent: p.origin_in_parent,
+                dims: p.dims,
+                sdf: v.sdf.clone(),
+            })
+            .collect();
+        let fine_inputs: Vec<FineLevelInput<'_>> = specs
+            .iter()
+            .zip(hierarchy.voxels.iter())
+            .map(|(spec, v)| FineLevelInput {
+                spec,
+                body_ids: (!v.body_ids.is_empty()).then_some(v.body_ids.as_slice()),
+                hints: Some(&v.surface_hints),
+            })
+            .collect();
+        let base_body_ids =
+            (!base_voxel.body_ids.is_empty()).then_some(base_voxel.body_ids.as_slice());
+        Self::new_with_hints(
+            gpu,
+            base_config,
+            &base_voxel.sdf,
+            base_body_ids,
+            Some(&base_voxel.surface_hints),
+            &fine_inputs,
+            hierarchy.force_level_idx,
+        )
+    }
+
+    fn new_with_hints(
+        gpu: GpuContext,
+        base_config: Lbm3dConfig,
+        base_sdf: &[f32],
+        base_body_ids: Option<&[u16]>,
+        base_hints: Option<&SurfaceBoundaryHints>,
+        fine_specs: &[FineLevelInput<'_>],
+        force_level_idx: usize,
+    ) -> Result<Self, GpuError> {
         if fine_specs.is_empty() {
             return Err(GpuError::Validation(
                 "NestedGridSolver requires at least one fine level".to_string(),
@@ -281,16 +797,19 @@ impl NestedGridSolver {
         }
 
         let mut levels = Vec::with_capacity(1 + fine_specs.len());
-        let base_solver = Lbm3dSolver::new(gpu.clone(), base_config, base_sdf)?;
-        let Some((_, _, base_is_f16)) = base_solver.aa_f_buffers() else {
-            return Err(GpuError::Validation(
-                "NestedGridSolver requires AA-pattern backend (F32 or F16 with shader-f16)"
-                    .to_string(),
-            ));
-        };
+        let base_solver = Lbm3dSolver::new_with_hints(
+            gpu.clone(),
+            base_config,
+            base_sdf,
+            base_body_ids,
+            base_hints,
+        )?;
         levels.push(base_solver);
 
-        for (lvl_idx, spec) in fine_specs.iter().enumerate() {
+        for (lvl_idx, input) in fine_specs.iter().enumerate() {
+            let spec = input.spec;
+            let child_body_ids = input.body_ids;
+            let child_hints = input.hints;
             let parent_cfg = levels[lvl_idx].config().clone();
             let [nx_f, ny_f, nz_f] = spec.dims;
             let [ox, oy, oz] = spec.origin_in_parent;
@@ -368,30 +887,21 @@ impl NestedGridSolver {
                 ..parent_cfg
             };
 
-            let child_solver = Lbm3dSolver::new(gpu.clone(), child_cfg, &spec.sdf)?;
-            let Some((_, _, child_is_f16)) = child_solver.aa_f_buffers() else {
-                return Err(GpuError::Validation(
-                    "Child nested level does not use AA backend".to_string(),
-                ));
-            };
-            if child_is_f16 != base_is_f16 {
-                return Err(GpuError::Validation(
-                    "Nested levels must share storage precision".to_string(),
-                ));
-            }
+            let child_solver = Lbm3dSolver::new_with_hints(
+                gpu.clone(),
+                child_cfg,
+                &spec.sdf,
+                child_body_ids,
+                child_hints,
+            )?;
             levels.push(child_solver);
         }
 
-        let shader_src = if base_is_f16 {
-            COUPLE_SHADER_F16
-        } else {
-            COUPLE_SHADER_F32
-        };
         let couple_shader = gpu
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("grid-couple-shader"),
-                source: wgpu::ShaderSource::Wgsl(shader_src.into()),
+                source: wgpu::ShaderSource::Wgsl(COUPLE_SHADER_F32.into()),
             });
 
         let storage_rw = wgpu::BufferBindingType::Storage { read_only: false };
@@ -465,17 +975,14 @@ impl NestedGridSolver {
         let u_size = std::num::NonZeroU64::new(std::mem::size_of::<CoupleUniformsRaw>() as u64);
         let mut total_vram_bytes: u64 = levels.iter().map(Lbm3dSolver::vram_bytes).sum();
 
-        for (i, spec) in fine_specs.iter().enumerate() {
+        for (i, input) in fine_specs.iter().enumerate() {
+            let spec = input.spec;
             let coarse = &levels[i];
             let fine = &levels[i + 1];
             let c_cfg = coarse.config();
             let f_cfg = fine.config();
-            let (c_fa, c_fb, _) = coarse
-                .aa_f_buffers()
-                .ok_or_else(|| GpuError::Validation("Coarse AA buffers missing".to_string()))?;
-            let (f_fa, f_fb, _) = fine
-                .aa_f_buffers()
-                .ok_or_else(|| GpuError::Validation("Fine AA buffers missing".to_string()))?;
+            let (c_fa, c_fb) = coarse.aa_f_buffers();
+            let (f_fa, f_fb) = fine.aa_f_buffers();
 
             let u_bytes = build_couple_uniform_bytes(c_cfg, f_cfg, spec.origin_in_parent);
 
@@ -536,6 +1043,7 @@ impl NestedGridSolver {
             });
         }
 
+        let clamped_force_lvl = force_level_idx.min(levels.len() - 1);
         let solver = Self {
             gpu,
             levels,
@@ -544,6 +1052,7 @@ impl NestedGridSolver {
             f2c_pipeline,
             _couple_bgl: couple_bgl,
             total_vram_bytes,
+            force_level_idx: clamped_force_lvl,
         };
         solver.prolongate_all_halos_initial();
         Ok(solver)
@@ -594,16 +1103,21 @@ impl NestedGridSolver {
         reduce_finest: bool,
     ) {
         let finest = self.levels.len() - 1;
+        let reduce_here = reduce_finest && level == self.force_level_idx;
         if level == finest {
-            self.levels[level].step_in_encoder(encoder, 1, reduce_finest);
+            self.levels[level].step_in_encoder(encoder, 1, reduce_here);
             return;
         }
 
         if level + 1 == finest {
-            self.levels[finest].step_in_encoder(encoder, 2, reduce_finest);
+            self.levels[finest].step_in_encoder(
+                encoder,
+                2,
+                reduce_finest && finest == self.force_level_idx,
+            );
         } else {
             self.step_level(level + 1, encoder, false);
-            if reduce_finest {
+            if reduce_finest && self.force_level_idx > level {
                 // Flush first branch before recording the final branch's `reduce_forces = true` uniforms.
                 let finished = std::mem::replace(
                     encoder,
@@ -618,7 +1132,7 @@ impl NestedGridSolver {
             self.step_level(level + 1, encoder, reduce_finest);
         }
 
-        self.levels[level].step_in_encoder(encoder, 1, false);
+        self.levels[level].step_in_encoder(encoder, 1, reduce_here);
         let new_parity = (self.levels[level].step_count() & 1) as u32;
         let dyn_off = new_parity * 256;
         self.dispatch_f2c(encoder, level, dyn_off);
@@ -645,15 +1159,12 @@ impl NestedGridSolver {
         }
     }
 
-    /// Advances by `coarse_steps` steps at level 0 and reads the MEM aerodynamic forces from the finest level.
+    /// Advances by `coarse_steps` steps at level 0 and reads the MEM aerodynamic forces from `force_level_idx`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn step_and_sample_force(&mut self, coarse_steps: u32) -> Result<ForceSample, GpuError> {
+        let f_idx = self.force_level_idx;
         if coarse_steps == 0 {
-            return self
-                .levels
-                .last_mut()
-                .expect("finest")
-                .read_last_force_blocking();
+            return self.levels[f_idx].read_last_force_blocking();
         }
         if coarse_steps > 1 {
             self.step_coarse_steps(coarse_steps - 1);
@@ -666,8 +1177,7 @@ impl NestedGridSolver {
             });
         self.step_level(0, &mut encoder, true);
         self.gpu.queue.submit(Some(encoder.finish()));
-        let finest = self.levels.len() - 1;
-        self.levels[finest].read_last_force_blocking()
+        self.levels[f_idx].read_last_force_blocking()
     }
 
     /// Records `coarse_steps` nested hierarchy substeps into an active command encoder (GUI/WASM path).
@@ -698,13 +1208,25 @@ impl NestedGridSolver {
     }
 
     pub fn schedule_force_readback(&mut self) {
-        if let Some(finest) = self.levels.last_mut() {
-            finest.schedule_force_readback();
+        let f_idx = self.force_level_idx;
+        if let Some(lvl) = self.levels.get_mut(f_idx) {
+            lvl.schedule_force_readback();
         }
     }
 
     pub fn poll_force_sample(&mut self) -> Option<ForceSample> {
-        self.levels.last_mut()?.poll_force_sample()
+        let f_idx = self.force_level_idx;
+        self.levels.get_mut(f_idx)?.poll_force_sample()
+    }
+
+    #[must_use]
+    pub fn force_level_idx(&self) -> usize {
+        self.force_level_idx
+    }
+
+    #[must_use]
+    pub fn force_level(&self) -> &Lbm3dSolver {
+        &self.levels[self.force_level_idx]
     }
 
     fn sync_coupling_uniforms(&self) {
@@ -1232,6 +1754,165 @@ mod tests {
         assert_eq!(
             proj2[0].half_extents_lb_override.unwrap(),
             [12.0, 16.0, 10.0]
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gpu_thin_baffle_double_sided_zero_leak_and_drag() {
+        use galecfd_geo::{SurfaceBoundaryHints, ThinBaffleLink};
+        let gpu = GpuContext::new_headless_blocking().expect("GPU");
+        let (nx, ny, nz) = (96_u32, 48_u32, 8_u32);
+        let n = (nx * ny * nz) as usize;
+        // Pure fluid SDF everywhere — zero solid cells; flow must be blocked ONLY by the
+        // zero-thickness vertical double-sided Bouzidi baffle sheet at x = 32.5, y in 16..=32.
+        let mut sdf = vec![3.0_f32; n];
+        let mut thin_baffles = Vec::new();
+        for z in 0..nz {
+            for y in 16..=32 {
+                let idx_l = 32 + nx * (y + ny * z);
+                let idx_r = 33 + nx * (y + ny * z);
+                sdf[idx_l as usize] = 0.5;
+                sdf[idx_r as usize] = 0.5;
+                // Left cell (x=32) sees wall toward +X (other=33 => q_in = -X = 2)
+                thin_baffles.push(ThinBaffleLink {
+                    fluid_idx: idx_l,
+                    other_idx: idx_r,
+                    q: 2,
+                    qw: 0.5,
+                    normal: [-1.0, 0.0, 0.0],
+                    body_id: 1,
+                });
+                // Right cell (x=33) sees wall toward -X (other=32 => q_in = +X = 1)
+                thin_baffles.push(ThinBaffleLink {
+                    fluid_idx: idx_r,
+                    other_idx: idx_l,
+                    q: 1,
+                    qw: 0.5,
+                    normal: [1.0, 0.0, 0.0],
+                    body_id: 1,
+                });
+            }
+        }
+        let hints = SurfaceBoundaryHints {
+            cell_normals: Vec::new(),
+            thin_baffles,
+            feature_focus: None,
+        };
+        let cfg = Lbm3dConfig {
+            nx,
+            ny,
+            nz,
+            u_lb: 0.05,
+            re_override: Some(100.0),
+            char_length_lb: 17.0,
+            frontal_area_lb: 17.0 * f64::from(nz),
+            planform_area_lb: 17.0 * f64::from(nz),
+            z_periodic: true,
+            ..Default::default()
+        };
+        let mut solver =
+            Lbm3dSolver::new_with_hints(gpu, cfg, &sdf, None, Some(&hints)).expect("baffle solver");
+        assert!(
+            solver.thin_baffle_link_count() >= 17 * nz * 2,
+            "thin baffle links must be uploaded"
+        );
+        let sample = solver.step_and_sample_force(500).expect("step");
+        let mac = solver.read_macro_field().expect("macro");
+        let mid_l = mac[(32 + nx * (24 + ny * 4)) as usize];
+        let mid_r = mac[(33 + nx * (24 + ny * 4)) as usize];
+        println!(
+            "THIN_BAFFLE Cd={:.3} bad={} rho_L={:.5} rho_R={:.5} ux_L={:.4} ux_R={:.4}",
+            sample.cd, sample.bad_cells, mid_l[3], mid_r[3], mid_l[0], mid_r[0]
+        );
+        assert_eq!(sample.bad_cells, 0);
+        assert!(
+            sample.cd > 0.5,
+            "zero-thickness baffle plate perpendicular to flow must produce strong positive drag, got Cd={:.4}",
+            sample.cd
+        );
+        assert!(
+            mid_l[3] > mid_r[3] + 1.0e-4,
+            "stagnation pressure upstream of thin baffle must exceed wake suction (no leak): rho_L={}, rho_R={}",
+            mid_l[3],
+            mid_r[3]
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gpu_auto_mesh_planner_multilevel_naca0012() {
+        use galecfd_geo::{generate_naca_4digit, voxelize_mesh, TransformConfig};
+        let gpu = GpuContext::new_headless_blocking().expect("GPU");
+        let wing = generate_naca_4digit("2412", 1.0, 0.6, 48, 8, true).expect("naca2412");
+        let coarse = voxelize_mesh(
+            &wing,
+            128,
+            64,
+            8,
+            &TransformConfig {
+                pitch_aoa_deg: 5.0,
+                target_length_lb: Some(28.0),
+                center_lb: Some([44.0, 32.0, 3.5]),
+                full_span_z: true,
+                ..Default::default()
+            },
+        );
+        let auto_cfg = AutoMeshConfig {
+            max_levels: Some(3),
+            vram_budget_bytes: 512 * 1024 * 1024,
+            ground_mode: GroundMode::FreeSlip,
+            z_periodic: true,
+            reynolds: 50_000.0,
+            allow_feature_focus_level: true,
+        };
+        let hier = build_auto_nested_hierarchy(&coarse, &auto_cfg);
+        assert_eq!(
+            hier.plan.len(),
+            2,
+            "AutoMeshPlanner should construct 3 total levels (base + L1 wake + L2 BL), got {:?}",
+            hier.plan
+        );
+        assert_eq!(hier.effective_refinement_factor, 4);
+        assert!(hier.total_estimated_vram_bytes <= auto_cfg.vram_budget_bytes);
+
+        let f_idx = hier.force_level_idx.max(1);
+        let area_scale = 4.0_f64.powi(f_idx as i32);
+        let f_vox = &hier.voxels[f_idx - 1];
+        let base_cfg = Lbm3dConfig {
+            nx: coarse.nx,
+            ny: coarse.ny,
+            nz: coarse.nz,
+            u_lb: 0.05,
+            re_override: Some(50_000.0),
+            char_length_lb: coarse.char_length_lb as f32,
+            frontal_area_lb: f_vox.frontal_area_lb / area_scale,
+            planform_area_lb: f_vox.planform_area_lb / area_scale,
+            z_periodic: true,
+            area_mode: AreaMode::Planform,
+            ..Default::default()
+        };
+        let mut nested = NestedGridSolver::new_from_auto_hierarchy(gpu, base_cfg, &coarse, &hier)
+            .expect("auto nested solver");
+        assert!(nested.force_level().exact_normal_link_count() > 0);
+        let sample = nested.step_and_sample_force(200).expect("step");
+        println!(
+            "AUTO_MESH_3LVL_NACA2412 levels={} refine={}x y+~{:.1} exact_n={} baffles={} Cl={:.3} Cd={:.3} bad={}",
+            nested.levels().len(),
+            hier.effective_refinement_factor,
+            hier.estimated_finest_y_plus,
+            nested.force_level().exact_normal_link_count(),
+            nested.force_level().thin_baffle_link_count(),
+            sample.cl,
+            sample.cd,
+            sample.bad_cells,
+        );
+        assert_eq!(sample.bad_cells, 0);
+        assert!(
+            sample.cl > 0.25 && sample.cd > 0.005,
+            "NACA 2412 at 5 deg on 3-level auto mesh must produce positive lift & drag: Cl={:.4}, Cd={:.4}",
+            sample.cl,
+            sample.cd
         );
     }
 }

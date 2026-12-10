@@ -62,7 +62,6 @@ grid_fast = Hızlı (128×64×64)
 grid_default = Varsayılan (256×128×128)
 grid_high = Yüksek (384×160×160)
 grid_ultra = Ultra (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = Özel
 nested_refinement = 2:1 İç İçe Sıklaştırma
 view_label = Görünüm:
@@ -78,8 +77,6 @@ turb_laminar = Laminer (Modelsiz)
 turb_wale = WALE LES
 turb_wmles = WALE + Kaymalı WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = Hassasiyet:
-precision_f16 = f16 (2× Bellek Verimi)
 ref_area_label = Ref. Alanı:
 area_frontal = Ön Kesit
 area_planform = Planform (Kanat)
@@ -276,6 +273,5 @@ use_mesh_scale_btn = Ağ X Kullan ({0} m)
 fluid_is_liquid_checkbox = Sıkıştırılamaz sıvı (sürekli ortam)
 mars_nominal_note = Mars CO2 referansı: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: sıkıştırılamaz LBM sınırı aşıldı
-f16_low_drag_warning_fmt = F16 ile |Cd|={0} < 0.05: kuantizasyon gürültüsü riski (f32 seçin)
 liquid_compress_warning_fmt = Sıvı sapması {0}% > %5: hızı/ΔP azaltın (kavitasyon yok)
 scalar_nested_note = Pasif skaler için tek ağ gerekir (Nested kapatın)

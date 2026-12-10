@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Compact GPU Lattice Boltzmann core (D2Q9, D3Q19 AA F32/F16, PackedF16, 2:1 NestedGridSolver, MEM force reduction)"
+description = "Compact GPU FP32 Lattice Boltzmann core (D2Q9, D3Q19 AA FP32, 2:1 NestedGridSolver, Sparse Brick 3D Octree AMR, MEM)"
 keywords = ["lbm", "cfd", "wgpu", "turbulence", "wmles"]
 categories = ["science", "simulation"]
 
@@ -14,6 +14,7 @@ bytemuck.workspace = true
 galecfd-atmosphere.workspace = true
 galecfd-fans.workspace = true
 galecfd-fluids.workspace = true
+galecfd-geo.workspace = true
 galecfd-gpu.workspace = true
 galecfd-project.workspace = true
 glam.workspace = true
@@ -24,3 +25,4 @@ wgpu.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster.workspace = true
+rayon.workspace = true

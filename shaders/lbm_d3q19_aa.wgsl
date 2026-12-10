@@ -108,8 +108,8 @@ struct Pop19 {
 @group(0) @binding(2) var<storage, read> sdf: array<f32>;
 @group(0) @binding(3) var<storage, read_write> macro_field: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> active_tiles: array<u32>;
-@group(0) @binding(5) var<storage, read> vel_in: array<vec2<u32>>;
-@group(0) @binding(6) var<storage, read_write> vel_out: array<vec2<u32>>;
+@group(0) @binding(5) var<storage, read> vel_in: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> vel_out: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read_write> partial_reduce: array<PartialReduce>;
 @group(0) @binding(8) var<storage, read_write> f_buf_b: array<f32>;
 @group(0) @binding(9) var<uniform> fan_cfg: FanPortsUniform;
@@ -197,14 +197,11 @@ fn feq_pop(rho: f32, ux: f32, uy: f32, uz: f32) -> Pop19 {
 }
 
 fn unpack_vel(idx: u32) -> vec3<f32> {
-    let p = vel_in[idx];
-    let xy = unpack2x16float(p.x);
-    let zw = unpack2x16float(p.y);
-    return vec3<f32>(xy.x, xy.y, zw.x);
+    return vel_in[idx].xyz;
 }
 
-fn pack_vel(v: vec3<f32>) -> vec2<u32> {
-    return vec2<u32>(pack2x16float(vec2<f32>(v.x, v.y)), pack2x16float(vec2<f32>(v.z, 0.0)));
+fn pack_vel(v: vec3<f32>, drho: f32) -> vec4<f32> {
+    return vec4<f32>(v.x, v.y, v.z, drho);
 }
 
 struct TurbResult {
@@ -516,7 +513,7 @@ fn collide_cumulant_cell(
         macro_field[idx] = vec4<f32>(ux, uy, uz, rho);
     }
     if (u.flags & 16384u) != 0u {
-        vel_out[idx] = pack_vel(vec3<f32>(ux, uy, uz));
+        vel_out[idx] = pack_vel(vec3<f32>(ux, uy, uz), rho - 1.0);
     }
 
     // 2. Shift raw moments to co-moving central frame (-ux, -uy, -uz)

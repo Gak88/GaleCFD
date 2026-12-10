@@ -62,7 +62,6 @@ grid_fast = Szybka (128×64×64)
 grid_default = Standardowa (256×128×128)
 grid_high = Wysoka (384×160×160)
 grid_ultra = Ultra (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = Własna
 nested_refinement = Zagęszczanie zagnieżdżone 2:1
 view_label = Widok:
@@ -78,8 +77,6 @@ turb_laminar = Laminarny (brak modelu)
 turb_wale = WALE LES
 turb_wmles = WALE + przyścienny WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = Precyzja:
-precision_f16 = f16 (2× pamięć)
 ref_area_label = Pow. odniesienia:
 area_frontal = Czołowa
 area_planform = Rzut z góry (skrzydło)
@@ -276,6 +273,5 @@ use_mesh_scale_btn = Użyj X ({0} m)
 fluid_is_liquid_checkbox = Ciecz nieściśliwa (kontinuum)
 mars_nominal_note = Mars CO2 wzorzec: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: przekroczono zakres nieściśliwego LBM
-f16_low_drag_warning_fmt = F16 przy |Cd|={0} < 0.05: szum kwantyzacji (zalecane f32)
 liquid_compress_warning_fmt = Dryf cieczy {0}% > 5%: zmniejsz prędkość/ΔP (brak kawitacji)
 scalar_nested_note = Skalar pasywny wymaga pojedynczej siatki (wyłącz Nested)

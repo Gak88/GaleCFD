@@ -1,30 +1,25 @@
 //! Core External Wind Tunnel & 2D Lab helpers shared across desktop and WebGPU builds.
 
-use galecfd_geo::{map_mesh_to_nested_level, voxelize_transformed_mesh, VoxelGrid};
-use galecfd_lbm::{compute_auto_nested_bounds, GroundMode, NestedLevelSpec};
+use galecfd_geo::VoxelGrid;
+use galecfd_lbm::{build_auto_nested_hierarchy, AutoMeshConfig, AutoNestedHierarchy, GroundMode};
 
-/// Builds an automatically sized 2:1 refined nested patch around `coarse_voxel`.
+/// Automatically plans and builds an optimal 2–4 level 2:1 nested refinement hierarchy around
+/// `coarse_voxel` respecting GPU VRAM budget, Reynolds number, and detected curvature features.
 #[must_use]
-pub fn build_auto_nested_patch(
+pub fn build_auto_nested_for_gui(
     coarse_voxel: &VoxelGrid,
     ground_mode: GroundMode,
     z_periodic: bool,
-    max_fine_cells: usize,
-) -> (NestedLevelSpec, VoxelGrid) {
-    let (origin, dims) = compute_auto_nested_bounds(
-        [coarse_voxel.nx, coarse_voxel.ny, coarse_voxel.nz],
-        coarse_voxel.transformed_mesh.bounds_min,
-        coarse_voxel.transformed_mesh.bounds_max,
+    reynolds: f64,
+    vram_budget_bytes: u64,
+) -> AutoNestedHierarchy {
+    let cfg = AutoMeshConfig {
+        max_levels: None,
+        vram_budget_bytes,
         ground_mode,
         z_periodic,
-        max_fine_cells,
-    );
-    let fine_mesh = map_mesh_to_nested_level(&coarse_voxel.transformed_mesh, origin);
-    let fine_voxel = voxelize_transformed_mesh(fine_mesh, dims[0], dims[1], dims[2]);
-    let spec = NestedLevelSpec {
-        origin_in_parent: origin,
-        dims,
-        sdf: fine_voxel.sdf.clone(),
+        reynolds,
+        allow_feature_focus_level: !cfg!(target_arch = "wasm32"),
     };
-    (spec, fine_voxel)
+    build_auto_nested_hierarchy(coarse_voxel, &cfg)
 }

@@ -2,7 +2,7 @@
 //! 100% release, declarative `VisualFieldDesc` exports (`Temperature`, `Heat Flux`, `Density ρ/ρ∞`),
 //! 3D gravity overlay, and complete owned validation benchmarks (De Vahl Davis `Ra=10^3..10^6`,
 //! mirror gravity `+9.81/-9.81/0g`, circular pipe `Nu=4.364`, CHT composite wall + `R_contact`,
-//! Low-Mach `300K->1200K` heated duct, vacuum Stefan-Boltzmann equilibrium, and `F16` vs `F32` parity).
+//! Low-Mach `300K->1200K` heated duct, and vacuum Stefan-Boltzmann equilibrium in pure FP32).
 
 use crate::thermal::{ThermalConfig, ThermalD3Q7Solver};
 #[cfg(not(target_arch = "wasm32"))]
@@ -64,13 +64,8 @@ impl PhysicsModule for ThermalModule {
 
     fn vram_estimate_bytes(&self, dims: [u32; 3]) -> u64 {
         let cells = u64::from(dims[0]) * u64::from(dims[1]) * u64::from(dims[2]);
-        let g_elem = if self.config.precision == galecfd_project::StoragePrecision::F16 {
-            2_u64
-        } else {
-            4_u64
-        };
-        // 2x D3Q7 ping-pong + bc(vec4) + temp(f32) + force(vec4) + heat_flux(f32)
-        let d3q7 = cells * (14 * g_elem + 16 + 4 + 16 + 4);
+        // 2x D3Q7 f32 ping-pong + bc(vec4) + temp(f32) + force(vec4) + heat_flux(f32)
+        let d3q7 = cells * (14 * 4 + 16 + 4 + 16 + 4);
         let cht = if self.enable_cht { cells * (4 + 32) } else { 0 };
         d3q7 + cht + 512
     }
@@ -410,30 +405,6 @@ pub fn run_all_thermal_benchmarks(
         if (ra - 1.0e4).abs() < 1.0 {
             t_ra4_neg = Some((nu, t_f, m_f));
         }
-    }
-
-    // 1b. F16 vs F32 parity on De Vahl Davis Ra = 10^4
-    if gpu.has_shader_f16 {
-        let (nu_f16, _, _) = run_de_vahl_davis_case(
-            gpu,
-            64,
-            1.0e4,
-            0.71,
-            0.06,
-            -1.0,
-            36_000,
-            StoragePrecision::F16,
-        )?;
-        let nu_f32 = t_ra4_neg.as_ref().map_or(2.243, |x| x.0);
-        let f16_err = ((nu_f16 - nu_f32).abs() / nu_f32) * 100.0;
-        results.push(ModuleBenchmarkResult {
-            module_id: "thermal".to_string(),
-            name: "De Vahl Davis Ra=1e4 F16 vs F32 Parity".to_string(),
-            measured: format!("Nu_f16={nu_f16:.4} vs Nu_f32={nu_f32:.4}"),
-            reference: "<1.0% F16/F32 parity".to_string(),
-            rel_error_pct: f16_err,
-            passed: f16_err < 1.0,
-        });
     }
 
     // 2. Mirror Gravity Symmetry (+9.81 vs -9.81) & 0g Microgravity Conduction

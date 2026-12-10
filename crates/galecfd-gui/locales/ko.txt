@@ -62,7 +62,6 @@ grid_fast = 고속 (128×64×64)
 grid_default = 표준 (256×128×128)
 grid_high = 고정밀 (384×160×160)
 grid_ultra = 울트라 (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = 사용자 정의
 nested_refinement = 2:1 중첩 격자 세분화
 view_label = 보기:
@@ -78,8 +77,6 @@ turb_laminar = 층류 (모델 없음)
 turb_wale = WALE LES
 turb_wmles = WALE + 슬립 WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = 저장 정밀도:
-precision_f16 = f16 (2× 메모리 절약)
 ref_area_label = 기준 면적:
 area_frontal = 전방 투영면적
 area_planform = 평면 투영 (익면)
@@ -276,6 +273,5 @@ use_mesh_scale_btn = 메시 X 적용 ({0} m)
 fluid_is_liquid_checkbox = 비압축성 액체 (연속체)
 mars_nominal_note = 화성 CO2 기준: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: 비압축성 LBM 유효 범위 초과
-f16_low_drag_warning_fmt = F16 및 |Cd|={0} < 0.05: 양자화 잡음 위험 (f32 권장)
 liquid_compress_warning_fmt = 액체 밀도 드리프트 {0}% > 5%: 속도/ΔP 축소 필요 (공동 현상 미모델)
 scalar_nested_note = 수동 스칼라는 단일 격자만 지원 (Nested 해제)

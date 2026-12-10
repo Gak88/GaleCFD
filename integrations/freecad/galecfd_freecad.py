@@ -184,7 +184,7 @@ def build_cli_command(
             "--ground",
             "moving-belt" if moving_belt else "free-slip",
         ])
-        if nested and grid_preset != "ultra-plus":
+        if nested:
             cmd.append("--nested")
 
     if not live_gui:
@@ -277,7 +277,7 @@ def open_dialog() -> None:
     form.addRow("Wind speed [m/s]:", speed_spin)
 
     grid_combo = QtWidgets.QComboBox()
-    grid_combo.addItems(["fast", "default", "high", "ultra", "ultra-plus"])
+    grid_combo.addItems(["fast", "default", "high", "ultra"])
     grid_combo.setCurrentText("default")
     form.addRow("Grid resolution:", grid_combo)
 

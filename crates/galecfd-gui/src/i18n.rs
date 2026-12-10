@@ -240,7 +240,6 @@ impl Lang {
             GridPreset::Default => TextKey::GridDefault,
             GridPreset::High => TextKey::GridHigh,
             GridPreset::Ultra => TextKey::GridUltra,
-            GridPreset::UltraPlus => TextKey::GridUltraPlus,
             GridPreset::Custom(..) => TextKey::GridCustom,
         };
         self.tr(key)
@@ -453,7 +452,6 @@ define_text_keys! {
     GridDefault => "grid_default",
     GridHigh => "grid_high",
     GridUltra => "grid_ultra",
-    GridUltraPlus => "grid_ultra_plus",
     GridCustom => "grid_custom",
     NestedRefinement => "nested_refinement",
     ViewLabel => "view_label",
@@ -469,8 +467,6 @@ define_text_keys! {
     TurbWale => "turb_wale",
     TurbWmles => "turb_wmles",
     TurbSmagorinsky => "turb_smagorinsky",
-    PrecisionLabel => "precision_label",
-    PrecisionF16 => "precision_f16",
     RefAreaLabel => "ref_area_label",
     AreaFrontal => "area_frontal",
     AreaPlanform => "area_planform",
@@ -667,7 +663,6 @@ define_text_keys! {
     FluidIsLiquidCheckbox => "fluid_is_liquid_checkbox",
     MarsNominalNote => "mars_nominal_note",
     MachWarningFmt => "mach_warning_fmt",
-    F16LowDragWarningFmt => "f16_low_drag_warning_fmt",
     LiquidCompressWarningFmt => "liquid_compress_warning_fmt",
     ScalarNestedNote => "scalar_nested_note",
 }
@@ -1112,7 +1107,6 @@ mod tests {
                 GridPreset::Default,
                 GridPreset::High,
                 GridPreset::Ultra,
-                GridPreset::UltraPlus,
                 GridPreset::Custom(64, 32, 32),
             ] {
                 assert!(!lang.grid_preset(g).is_empty());

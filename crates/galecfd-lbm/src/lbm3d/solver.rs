@@ -1,28 +1,25 @@
 use super::config::{
-    dispatch_2d_for_wgs, f32_to_f16_bits, pack_2xf16, AaUniforms, BoundaryLinkRaw, FanPortsUniform,
-    InitPopBuf, Lbm3dConfig, PartialReduceRaw, PendingForceRx, TotalReduceRaw,
+    dispatch_2d_for_wgs, AaUniforms, BoundaryLinkRaw, FanPortsUniform, InitPopBuf, Lbm3dConfig,
+    PartialReduceRaw, PendingForceRx, TotalReduceRaw,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::config::{BodyForce6Dof, ForceSample};
 use crate::fans::{cfm_to_lpm, cfm_to_m3h, cfm_to_m3s, m3s_to_cfm, pa_to_mmh2o};
 use crate::gpu::{FieldKey, GpuContext, GpuError, SimulationWorld};
-use crate::lattice::{d3q19_feq, D3Q19_W};
-use crate::packed_f16::PackedF16Backend;
-use crate::porous::{DuctInletMode, DuctOutletMode, MultiZoneUniform};
+use crate::lattice::d3q19_feq;
+use crate::porous::{DuctInletMode, MultiZoneUniform};
 use crate::scalar::{PassiveScalarConfig, PassiveScalarState};
 use bytemuck::Zeroable;
 use galecfd_fans::{DomainWallMode, FanPort, FanPortRole, InternalFlowTelemetry, MAX_FAN_PORTS};
-use galecfd_project::{SimulationMode, StoragePrecision, TurbulenceModel};
+use galecfd_geo::{SurfaceBoundaryHints, VoxelGrid};
+use galecfd_project::{SimulationMode, TurbulenceModel};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 const SHADER_AA_F32: &str = include_str!("../../../../shaders/lbm_d3q19_aa.wgsl");
 const SHADER_BOUNDARY_AA_F32: &str = include_str!("../../../../shaders/boundary_aa.wgsl");
-const SHADER_AA_F16: &str = include_str!("../../../../shaders/lbm_d3q19_aa_f16.wgsl");
-const SHADER_BOUNDARY_AA_F16: &str = include_str!("../../../../shaders/boundary_aa_f16.wgsl");
 const SHADER_FORCE_REDUCE: &str = include_str!("../../../../shaders/force_reduce.wgsl");
 const SHADER_FORCE_INJECT_F32: &str = include_str!("../../../../shaders/force_inject.wgsl");
-const SHADER_FORCE_INJECT_F16: &str = include_str!("../../../../shaders/force_inject_f16.wgsl");
 
 /// Coupling mode for an attached volumetric `FieldKey::Force` buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -57,7 +54,6 @@ pub(super) struct ForceInjectState {
 }
 
 pub(super) struct AaGpuState {
-    pub(super) is_f16: bool,
     pub(super) f_buf_a: wgpu::Buffer,
     pub(super) f_buf_b: wgpu::Buffer,
     pub(super) active_tiles_buffer: wgpu::Buffer,
@@ -67,6 +63,8 @@ pub(super) struct AaGpuState {
     pub(super) links_cap: usize,
     pub(super) num_boundary_links: u32,
     pub(super) num_boundary_wgs: u32,
+    pub(super) exact_normal_links: u32,
+    pub(super) thin_baffle_links: u32,
     pub(super) active_body_ids: Vec<u16>,
     pub(super) bouzidi_vals_buffer: wgpu::Buffer,
     pub(super) vel_buffers: Option<[wgpu::Buffer; 2]>,
@@ -83,11 +81,6 @@ pub(super) struct AaGpuState {
     pub(super) boundary_bgl: wgpu::BindGroupLayout,
     pub(super) step_bgs: [wgpu::BindGroup; 2],
     pub(super) boundary_bgs: [wgpu::BindGroup; 2],
-}
-
-pub(super) enum SolverBackend {
-    Aa(Box<AaGpuState>),
-    PackedF16(Box<PackedF16Backend>),
 }
 
 pub struct Lbm3dSolver {
@@ -127,7 +120,7 @@ pub struct Lbm3dSolver {
     pub(super) reduce_pipeline: wgpu::ComputePipeline,
     pub(super) reduce_bgl: wgpu::BindGroupLayout,
     pub(super) reduce_bind_group: wgpu::BindGroup,
-    pub(super) backend: SolverBackend,
+    pub(super) aa: Box<AaGpuState>,
     pub(super) force_inject: Option<ForceInjectState>,
 
     pub(super) pending_force_rx: Option<PendingForceRx>,
@@ -135,6 +128,33 @@ pub struct Lbm3dSolver {
 
 impl Lbm3dSolver {
     pub fn new(gpu: GpuContext, config: Lbm3dConfig, sdf: &[f32]) -> Result<Self, GpuError> {
+        Self::new_with_hints(gpu, config, sdf, None, None)
+    }
+
+    /// Constructs a 3D LBM solver directly from a [`VoxelGrid`], automatically activating exact
+    /// BVH outward surface normals, double-sided sub-voxel thin baffles, and multi-body IDs.
+    pub fn new_from_voxel(
+        gpu: GpuContext,
+        config: Lbm3dConfig,
+        voxel: &VoxelGrid,
+    ) -> Result<Self, GpuError> {
+        let body_ids = (!voxel.body_ids.is_empty()).then_some(voxel.body_ids.as_slice());
+        Self::new_with_hints(
+            gpu,
+            config,
+            &voxel.sdf,
+            body_ids,
+            Some(&voxel.surface_hints),
+        )
+    }
+
+    pub fn new_with_hints(
+        gpu: GpuContext,
+        config: Lbm3dConfig,
+        sdf: &[f32],
+        body_ids: Option<&[u16]>,
+        hints: Option<&SurfaceBoundaryHints>,
+    ) -> Result<Self, GpuError> {
         if config.nx < 16 || config.ny < 8 || config.nz < 4 {
             return Err(GpuError::Validation(format!(
                 "3D grid {}x{}x{} too small (minimum 16x8x4)",
@@ -172,25 +192,11 @@ impl Lbm3dSolver {
             ));
         }
 
-        let force_aa_features = config.simulation_mode == SimulationMode::InternalFlow
-            || !config.porous_zones.is_empty()
-            || config.duct_bc.inlet != DuctInletMode::DefaultVelocity
-            || config.duct_bc.outlet != DuctOutletMode::DefaultAmbient;
-        let use_aa_f16 = config.precision == StoragePrecision::F16 && gpu.has_shader_f16;
-        let use_aa = config.precision == StoragePrecision::F32 || use_aa_f16 || force_aa_features;
-
-        let elem_bytes = if use_aa_f16 { 2usize } else { 4usize };
-        let f_bytes = if use_aa {
-            let a = (10_usize * n * elem_bytes) as u64;
-            let b = (((9_usize * n).div_ceil(2) * 2) * elem_bytes) as u64;
-            gpu.ensure_storage_binding_fits(a)?;
-            gpu.ensure_storage_binding_fits(b)?;
-            a + b
-        } else {
-            let f = (10_usize * n * 4) as u64;
-            gpu.ensure_storage_binding_fits(f)?;
-            f
-        };
+        let f_a_bytes = (10_usize * n * std::mem::size_of::<f32>()) as u64;
+        let f_b_bytes = (9_usize * n * std::mem::size_of::<f32>()) as u64;
+        gpu.ensure_storage_binding_fits(f_a_bytes)?;
+        gpu.ensure_storage_binding_fits(f_b_bytes)?;
+        let f_bytes = f_a_bytes + f_b_bytes;
 
         let sdf_bytes = (n * std::mem::size_of::<f32>()) as u64;
         let macro_bytes = (n * std::mem::size_of::<[f32; 4]>()) as u64;
@@ -299,108 +305,35 @@ impl Lbm3dSolver {
             || matches!(config.duct_bc.inlet, DuctInletMode::Pressure { .. })
             || config.top_wall_velocity.iter().any(|&v| v.abs() > 0.0);
 
-        let f_init = if use_aa {
-            if use_aa_f16 {
-                let w32: [f32; 19] = std::array::from_fn(|q| D3Q19_W[q] as f32);
-                let padded_elems = (19 * n).div_ceil(2) * 2;
-                let mut f_u16 = vec![0_u16; padded_elems];
-                for (idx, &d) in sdf.iter().enumerate() {
-                    if d < 0.0 {
-                        macro_init[idx] = [0.0, 0.0, 0.0, 1.0];
-                    } else {
-                        initial_mass += 1.0;
-                        let ux = if rest_start {
-                            0.0
-                        } else if d >= 2.0 {
-                            u_init_lb
-                        } else {
-                            u_init_lb * (d / 2.0).clamp(0.0, 1.0)
-                        };
-                        macro_init[idx] = [ux, 0.0, 0.0, 1.0];
-                        for q in 0..19 {
-                            let val = if rest_start {
-                                u_rest[q]
-                            } else if d >= 2.0 {
-                                u_free[q]
-                            } else {
-                                d3q19_feq(q, 1.0, [f64::from(ux), 0.0, 0.0]) as f32
-                            };
-                            f_u16[q * n + idx] = f32_to_f16_bits(val - w32[q]);
-                        }
-                    }
+        let mut f_f32 = vec![0.0_f32; 19 * n];
+        for (idx, &d) in sdf.iter().enumerate() {
+            if d < 0.0 {
+                macro_init[idx] = [0.0, 0.0, 0.0, 1.0];
+                for q in 0..19 {
+                    f_f32[q * n + idx] = u_rest[q];
                 }
-                InitPopBuf::F16(f_u16)
             } else {
-                let mut f_f32 = vec![0.0_f32; 19 * n];
-                for (idx, &d) in sdf.iter().enumerate() {
-                    if d < 0.0 {
-                        macro_init[idx] = [0.0, 0.0, 0.0, 1.0];
-                        for q in 0..19 {
-                            f_f32[q * n + idx] = u_rest[q];
-                        }
-                    } else {
-                        initial_mass += 1.0;
-                        let ux = if rest_start {
-                            0.0
-                        } else if d >= 2.0 {
-                            u_init_lb
-                        } else {
-                            u_init_lb * (d / 2.0).clamp(0.0, 1.0)
-                        };
-                        macro_init[idx] = [ux, 0.0, 0.0, 1.0];
-                        for q in 0..19 {
-                            f_f32[q * n + idx] = if rest_start {
-                                u_rest[q]
-                            } else if d >= 2.0 {
-                                u_free[q]
-                            } else {
-                                d3q19_feq(q, 1.0, [f64::from(ux), 0.0, 0.0]) as f32
-                            };
-                        }
-                    }
-                }
-                InitPopBuf::F32(f_f32)
-            }
-        } else {
-            let mut f_packed = vec![0_u32; 10 * n];
-            let pairs_a = [1usize, 3, 5, 7, 8, 11, 12, 15, 16];
-            let pairs_b = [2usize, 4, 6, 10, 9, 14, 13, 18, 17];
-            let w32: [f32; 19] = std::array::from_fn(|q| D3Q19_W[q] as f32);
-
-            let pack_cell = |vals: &[f32; 19], buf: &mut [u32], idx: usize, stride: usize| {
-                buf[idx] = pack_2xf16(vals[0] - w32[0], 0.0);
-                for p in 0..9 {
-                    let qa = pairs_a[p];
-                    let qb = pairs_b[p];
-                    buf[(p + 1) * stride + idx] =
-                        pack_2xf16(vals[qa] - w32[qa], vals[qb] - w32[qb]);
-                }
-            };
-            for (idx, &d) in sdf.iter().enumerate() {
-                if d < 0.0 {
-                    macro_init[idx] = [0.0, 0.0, 0.0, 1.0];
+                initial_mass += 1.0;
+                let ux = if rest_start {
+                    0.0
+                } else if d >= 2.0 {
+                    u_init_lb
                 } else {
-                    initial_mass += 1.0;
-                    let ux = if rest_start {
-                        0.0
+                    u_init_lb * (d / 2.0).clamp(0.0, 1.0)
+                };
+                macro_init[idx] = [ux, 0.0, 0.0, 1.0];
+                for q in 0..19 {
+                    f_f32[q * n + idx] = if rest_start {
+                        u_rest[q]
                     } else if d >= 2.0 {
-                        u_init_lb
+                        u_free[q]
                     } else {
-                        u_init_lb * (d / 2.0).clamp(0.0, 1.0)
+                        d3q19_feq(q, 1.0, [f64::from(ux), 0.0, 0.0]) as f32
                     };
-                    macro_init[idx] = [ux, 0.0, 0.0, 1.0];
-                    if d >= 2.0 && !rest_start {
-                        pack_cell(&u_free, &mut f_packed, idx, n);
-                    } else if !rest_start {
-                        let u_vals: [f32; 19] = std::array::from_fn(|q| {
-                            d3q19_feq(q, 1.0, [f64::from(ux), 0.0, 0.0]) as f32
-                        });
-                        pack_cell(&u_vals, &mut f_packed, idx, n);
-                    }
                 }
             }
-            InitPopBuf::PackedU32(f_packed)
-        };
+        }
+        let f_init = InitPopBuf(f_f32);
 
         let macro_buffer = Arc::new(gpu.device.create_buffer_init(
             &wgpu::util::BufferInitDescriptor {
@@ -442,9 +375,16 @@ impl Lbm3dSolver {
             .as_ref()
             .map_or(0, PassiveScalarState::vram_bytes);
 
-        if use_aa {
+        {
             let tiles = Self::build_active_tiles(&config, sdf);
-            let links = Self::build_boundary_links(&config, sdf);
+            let (links, exact_normal_links, thin_baffle_links) =
+                Self::build_boundary_links_with_hints(&config, sdf, body_ids, hints);
+            let mut active_body_ids: Vec<u16> = links.iter().map(|l| l.body_id as u16).collect();
+            active_body_ids.sort_unstable();
+            active_body_ids.dedup();
+            if active_body_ids.is_empty() {
+                active_body_ids.push(1);
+            }
             let num_active_tiles = tiles.len() as u32;
             let num_boundary_links = links.len() as u32;
             let num_boundary_wgs = num_boundary_links.div_ceil(64);
@@ -561,11 +501,9 @@ impl Lbm3dSolver {
                 }),
             ];
             let vel_buffers = if needs_vel {
-                gpu.ensure_storage_binding_fits((n * 8) as u64)?;
-                let vel_init: Vec<[u32; 2]> = macro_init
-                    .iter()
-                    .map(|m| [pack_2xf16(m[0], m[1]), pack_2xf16(m[2], 0.0)])
-                    .collect();
+                gpu.ensure_storage_binding_fits((n * 16) as u64)?;
+                let vel_init: Vec<[f32; 4]> =
+                    macro_init.iter().map(|m| [m[0], m[1], m[2], 0.0]).collect();
                 let va = gpu
                     .device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -626,22 +564,17 @@ impl Lbm3dSolver {
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 });
 
-            let (step_src, bnd_src) = if use_aa_f16 {
-                (SHADER_AA_F16, SHADER_BOUNDARY_AA_F16)
-            } else {
-                (SHADER_AA_F32, SHADER_BOUNDARY_AA_F32)
-            };
             let step_shader = gpu
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("lbm_d3q19_aa"),
-                    source: wgpu::ShaderSource::Wgsl(step_src.into()),
+                    source: wgpu::ShaderSource::Wgsl(SHADER_AA_F32.into()),
                 });
             let bnd_shader = gpu
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("boundary_aa"),
-                    source: wgpu::ShaderSource::Wgsl(bnd_src.into()),
+                    source: wgpu::ShaderSource::Wgsl(SHADER_BOUNDARY_AA_F32.into()),
                 });
 
             let uniform_dyn = wgpu::BindGroupLayoutEntry {
@@ -804,7 +737,7 @@ impl Lbm3dSolver {
                 &sdf_buffer,
             );
 
-            let vel_bytes = vel_buffers.as_ref().map_or(0, |_| 2 * (n * 8) as u64);
+            let vel_bytes = vel_buffers.as_ref().map_or(0, |_| 2 * (n * 16) as u64);
             let vram_bytes = f_bytes
                 + sdf_bytes
                 + macro_bytes
@@ -818,7 +751,6 @@ impl Lbm3dSolver {
                 + std::mem::size_of::<MultiZoneUniform>() as u64;
 
             let aa = AaGpuState {
-                is_f16: use_aa_f16,
                 f_buf_a,
                 f_buf_b,
                 active_tiles_buffer,
@@ -828,7 +760,9 @@ impl Lbm3dSolver {
                 links_cap,
                 num_boundary_links,
                 num_boundary_wgs,
-                active_body_ids: vec![1],
+                exact_normal_links,
+                thin_baffle_links,
+                active_body_ids,
                 bouzidi_vals_buffer,
                 vel_buffers,
                 dummy_vel_buffers,
@@ -882,106 +816,12 @@ impl Lbm3dSolver {
                 reduce_pipeline,
                 reduce_bgl,
                 reduce_bind_group,
-                backend: SolverBackend::Aa(Box::new(aa)),
+                aa: Box::new(aa),
                 force_inject: None,
                 pending_force_rx: None,
             };
             solver.write_aa_uniform_slots(1, false);
             Ok(solver)
-        } else {
-            let wg_x = config.nx.div_ceil(8);
-            let wg_y = config.ny.div_ceil(4);
-            let wg_z = config.nz.div_ceil(4);
-            let num_partials = (wg_x * wg_y * wg_z).max(1);
-            let partial_bytes =
-                (num_partials as usize * std::mem::size_of::<PartialReduceRaw>()) as u64;
-            gpu.ensure_storage_binding_fits(partial_bytes)?;
-            let partial_reduce_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("d3q19-partial-reduce"),
-                size: partial_bytes,
-                usage: wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
-            let total_init = TotalReduceRaw {
-                num_partials,
-                ..TotalReduceRaw::zeroed()
-            };
-            let total_reduce_buffer =
-                gpu.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("d3q19-total-reduce"),
-                        contents: bytemuck::bytes_of(&total_init),
-                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-                    });
-            let reduce_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("force-reduce-bg"),
-                layout: &reduce_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: partial_reduce_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: total_reduce_buffer.as_entire_binding(),
-                    },
-                ],
-            });
-            let f_packed = f_init.as_packed_u32();
-            let packed_backend = PackedF16Backend::new(
-                &gpu,
-                &config,
-                f_packed,
-                &sdf_buffer,
-                &macro_buffer,
-                &partial_reduce_buffer,
-            )?;
-            let vram_bytes = packed_backend.vram_bytes
-                + sdf_bytes
-                + macro_bytes
-                + partial_bytes
-                + scalar_vram
-                + 256;
-            let u_prev_lb = config.u_lb;
-            Ok(Self {
-                gpu,
-                config,
-                step_count: 0,
-                ramp_start_step: 0,
-                ramp_steps: 200,
-                u_prev_lb,
-                initial_mass,
-                num_partials,
-                partial_cap: num_partials,
-                vram_bytes,
-                last_mlups: 0.0,
-                port_cell_counts: Vec::new(),
-                port_prev_u_lb: Vec::new(),
-                port_prev_rho_op: Vec::new(),
-                fan_ramp_start: 0,
-                fan_ramp_len: 240,
-                fan_next_pq_step: 400,
-                last_internal_telemetry: None,
-                inlet_open_cells,
-                zones_uniform,
-                warned_rho_clamp: false,
-                warned_liquid_compressibility: initial_liquid_compress,
-                sdf_buffer,
-                macro_buffer,
-                dummy_scalar_buffer,
-                passive_scalar,
-                partial_reduce_buffer,
-                total_reduce_buffer,
-                force_staging,
-                staging_slot: 0,
-                staging_mapped: [false, false],
-                reduce_pipeline,
-                reduce_bgl,
-                reduce_bind_group,
-                backend: SolverBackend::PackedF16(Box::new(packed_backend)),
-                force_inject: None,
-                pending_force_rx: None,
-            })
         }
     }
 
@@ -1163,14 +1003,13 @@ impl Lbm3dSolver {
     /// Theoretical DRAM traffic per internal fluid LBM step (`bytes/cell/step`).
     #[must_use]
     pub fn bytes_per_cell_step(&self) -> f64 {
-        match &self.backend {
-            SolverBackend::Aa(aa) => {
-                let f_rw = if aa.is_f16 { 76.0 } else { 152.0 };
-                let vel_rw = if aa.vel_buffers.is_some() { 16.0 } else { 0.0 };
-                f_rw + vel_rw
-            }
-            SolverBackend::PackedF16(_) => 80.0 + 16.0,
-        }
+        let f_rw = 152.0;
+        let vel_rw = if self.aa.vel_buffers.is_some() {
+            32.0
+        } else {
+            0.0
+        };
+        f_rw + vel_rw
     }
 
     #[must_use]
@@ -1637,76 +1476,32 @@ impl Lbm3dSolver {
         self.ramp_start_step = 0;
         self.u_prev_lb = self.config.u_lb;
 
-        match &mut self.backend {
-            SolverBackend::Aa(aa) => {
-                let f_init = if aa.is_f16 {
-                    let w32: [f32; 19] = std::array::from_fn(|q| D3Q19_W[q] as f32);
-                    let mut out = vec![0_u16; (19 * n).div_ceil(2) * 2];
-                    for i in 0..n {
-                        let r = f64::from(rho[i].max(0.1));
-                        let u = [
-                            f64::from(vel[i][0]),
-                            f64::from(vel[i][1]),
-                            f64::from(vel[i][2]),
-                        ];
-                        for q in 0..19 {
-                            out[q * n + i] = f32_to_f16_bits(d3q19_feq(q, r, u) as f32 - w32[q]);
-                        }
-                    }
-                    InitPopBuf::F16(out)
-                } else {
-                    let mut out = vec![0.0_f32; 19 * n];
-                    for i in 0..n {
-                        let r = f64::from(rho[i].max(0.1));
-                        let u = [
-                            f64::from(vel[i][0]),
-                            f64::from(vel[i][1]),
-                            f64::from(vel[i][2]),
-                        ];
-                        for q in 0..19 {
-                            out[q * n + i] = d3q19_feq(q, r, u) as f32;
-                        }
-                    }
-                    InitPopBuf::F32(out)
-                };
-                let (bytes_a, bytes_b) = f_init.as_split_bytes(n);
-                self.gpu.queue.write_buffer(&aa.f_buf_a, 0, bytes_a);
-                self.gpu.queue.write_buffer(&aa.f_buf_b, 0, bytes_b);
-                if let Some([va, vb]) = &aa.vel_buffers {
-                    let vel_init: Vec<[u32; 2]> = macro_init
-                        .iter()
-                        .map(|m| [pack_2xf16(m[0], m[1]), pack_2xf16(m[2], 0.0)])
-                        .collect();
-                    let raw = bytemuck::cast_slice(&vel_init);
-                    self.gpu.queue.write_buffer(va, 0, raw);
-                    self.gpu.queue.write_buffer(vb, 0, raw);
+        {
+            let aa = &self.aa;
+            let mut out = vec![0.0_f32; 19 * n];
+            for i in 0..n {
+                let r = f64::from(rho[i].max(0.1));
+                let u = [
+                    f64::from(vel[i][0]),
+                    f64::from(vel[i][1]),
+                    f64::from(vel[i][2]),
+                ];
+                for q in 0..19 {
+                    out[q * n + i] = d3q19_feq(q, r, u) as f32;
                 }
             }
-            SolverBackend::PackedF16(pf) => {
-                let mut f_packed = vec![0_u32; 10 * n];
-                let pairs_a = [1usize, 3, 5, 7, 8, 11, 12, 15, 16];
-                let pairs_b = [2usize, 4, 6, 10, 9, 14, 13, 18, 17];
-                let w32: [f32; 19] = std::array::from_fn(|q| D3Q19_W[q] as f32);
-                for i in 0..n {
-                    let r = f64::from(rho[i].max(0.1));
-                    let u = [
-                        f64::from(vel[i][0]),
-                        f64::from(vel[i][1]),
-                        f64::from(vel[i][2]),
-                    ];
-                    let vals: [f32; 19] = std::array::from_fn(|q| d3q19_feq(q, r, u) as f32);
-                    f_packed[i] = pack_2xf16(vals[0] - w32[0], 0.0);
-                    for p in 0..9 {
-                        f_packed[(p + 1) * n + i] = pack_2xf16(
-                            vals[pairs_a[p]] - w32[pairs_a[p]],
-                            vals[pairs_b[p]] - w32[pairs_b[p]],
-                        );
-                    }
-                }
-                let raw = bytemuck::cast_slice(&f_packed);
-                self.gpu.queue.write_buffer(&pf.f_buffers[0], 0, raw);
-                self.gpu.queue.write_buffer(&pf.f_buffers[1], 0, raw);
-                pf.ping_pong = false;
+            let f_init = InitPopBuf(out);
+            let (bytes_a, bytes_b) = f_init.as_split_bytes(n);
+            self.gpu.queue.write_buffer(&aa.f_buf_a, 0, bytes_a);
+            self.gpu.queue.write_buffer(&aa.f_buf_b, 0, bytes_b);
+            if let Some([va, vb]) = &aa.vel_buffers {
+                let vel_init: Vec<[f32; 4]> = macro_init
+                    .iter()
+                    .map(|m| [m[0], m[1], m[2], m[3] - 1.0])
+                    .collect();
+                let raw = bytemuck::cast_slice(&vel_init);
+                self.gpu.queue.write_buffer(va, 0, raw);
+                self.gpu.queue.write_buffer(vb, 0, raw);
             }
         }
         self.gpu
@@ -1718,16 +1513,7 @@ impl Lbm3dSolver {
     /// Reads raw population buffer on native targets (used in GPU-vs-CPU exact parity tests).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_f_buffer_f32(&self) -> Result<Vec<f32>, GpuError> {
-        let SolverBackend::Aa(aa) = &self.backend else {
-            return Err(GpuError::Validation(
-                "read_f_buffer_f32 requires AA backend".to_string(),
-            ));
-        };
-        if aa.is_f16 {
-            return Err(GpuError::Validation(
-                "read_f_buffer_f32 requires f32 precision".to_string(),
-            ));
-        }
+        let aa = &self.aa;
         let n = (self.config.nx as usize) * (self.config.ny as usize) * (self.config.nz as usize);
         let bytes_a = (10 * n * std::mem::size_of::<f32>()) as u64;
         let bytes_b = (9 * n * std::mem::size_of::<f32>()) as u64;
@@ -1779,6 +1565,39 @@ impl Lbm3dSolver {
         char_length_lb: f32,
         frontal_area_lb: f64,
         planform_area_lb: f64,
+    ) -> Result<(), GpuError> {
+        self.reset_with_sdf_and_hints(
+            sdf,
+            char_length_lb,
+            frontal_area_lb,
+            planform_area_lb,
+            None,
+            None,
+        )
+    }
+
+    /// Resets the solver in place from a [`VoxelGrid`], preserving exact BVH surface normals,
+    /// double-sided thin baffles, and multi-body IDs.
+    pub fn reset_with_voxel(&mut self, voxel: &VoxelGrid) -> Result<(), GpuError> {
+        let body_ids = (!voxel.body_ids.is_empty()).then_some(voxel.body_ids.as_slice());
+        self.reset_with_sdf_and_hints(
+            &voxel.sdf,
+            voxel.char_length_lb as f32,
+            voxel.frontal_area_lb,
+            voxel.planform_area_lb,
+            body_ids,
+            Some(&voxel.surface_hints),
+        )
+    }
+
+    pub fn reset_with_sdf_and_hints(
+        &mut self,
+        sdf: &[f32],
+        char_length_lb: f32,
+        frontal_area_lb: f64,
+        planform_area_lb: f64,
+        body_ids: Option<&[u16]>,
+        hints: Option<&SurfaceBoundaryHints>,
     ) -> Result<(), GpuError> {
         let n = (self.config.nx as usize) * (self.config.ny as usize) * (self.config.nz as usize);
         if sdf.len() != n {
@@ -1838,269 +1657,207 @@ impl Lbm3dSolver {
             .queue
             .write_buffer(&self.sdf_buffer, 0, bytemuck::cast_slice(sdf));
 
-        match &mut self.backend {
-            SolverBackend::Aa(aa) => {
-                let f_init = if aa.is_f16 {
-                    let w32: [f32; 19] = std::array::from_fn(|q| D3Q19_W[q] as f32);
-                    let mut out = vec![0_u16; (19 * n).div_ceil(2) * 2];
-                    for (idx, &d) in sdf.iter().enumerate() {
-                        if d < 0.0 {
-                            macro_init[idx] = [0.0, 0.0, 0.0, 1.0];
-                        } else {
-                            fluid_count += 1;
-                            let ux = if rest_start {
-                                0.0
-                            } else if d >= 2.0 {
-                                u_init_lb
-                            } else {
-                                u_init_lb * (d / 2.0).clamp(0.0, 1.0)
-                            };
-                            macro_init[idx] = [ux, 0.0, 0.0, 1.0];
-                            for q in 0..19 {
-                                let v = if rest_start {
-                                    u_rest[q]
-                                } else if d >= 2.0 {
-                                    u_free[q]
-                                } else {
-                                    d3q19_feq(q, 1.0, [f64::from(ux), 0.0, 0.0]) as f32
-                                };
-                                out[q * n + idx] = f32_to_f16_bits(v - w32[q]);
-                            }
-                        }
+        {
+            let aa = &mut self.aa;
+            let mut out = vec![0.0_f32; 19 * n];
+            for (idx, &d) in sdf.iter().enumerate() {
+                if d < 0.0 {
+                    macro_init[idx] = [0.0, 0.0, 0.0, 1.0];
+                    for q in 0..19 {
+                        out[q * n + idx] = u_rest[q];
                     }
-                    InitPopBuf::F16(out)
                 } else {
-                    let mut out = vec![0.0_f32; 19 * n];
-                    for (idx, &d) in sdf.iter().enumerate() {
-                        if d < 0.0 {
-                            macro_init[idx] = [0.0, 0.0, 0.0, 1.0];
-                            for q in 0..19 {
-                                out[q * n + idx] = u_rest[q];
-                            }
-                        } else {
-                            fluid_count += 1;
-                            let ux = if rest_start {
-                                0.0
-                            } else if d >= 2.0 {
-                                u_init_lb
-                            } else {
-                                u_init_lb * (d / 2.0).clamp(0.0, 1.0)
-                            };
-                            macro_init[idx] = [ux, 0.0, 0.0, 1.0];
-                            for q in 0..19 {
-                                out[q * n + idx] = if rest_start {
-                                    u_rest[q]
-                                } else if d >= 2.0 {
-                                    u_free[q]
-                                } else {
-                                    d3q19_feq(q, 1.0, [f64::from(ux), 0.0, 0.0]) as f32
-                                };
-                            }
-                        }
-                    }
-                    InitPopBuf::F32(out)
-                };
-                let (bytes_a, bytes_b) = f_init.as_split_bytes(n);
-                self.gpu.queue.write_buffer(&aa.f_buf_a, 0, bytes_a);
-                self.gpu.queue.write_buffer(&aa.f_buf_b, 0, bytes_b);
-
-                let needs_vel = matches!(
-                    self.config.effective_turbulence(),
-                    TurbulenceModel::Wale | TurbulenceModel::WaleWallModeled
-                );
-                let mut need_rebuild_bg = false;
-                if needs_vel && aa.vel_buffers.is_none() {
-                    self.gpu.ensure_storage_binding_fits((n * 8) as u64)?;
-                    let vel_init: Vec<[u32; 2]> = macro_init
-                        .iter()
-                        .map(|m| [pack_2xf16(m[0], m[1]), pack_2xf16(m[2], 0.0)])
-                        .collect();
-                    let va =
-                        self.gpu
-                            .device
-                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                label: Some("d3q19-vel-a"),
-                                contents: bytemuck::cast_slice(&vel_init),
-                                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                            });
-                    let vb =
-                        self.gpu
-                            .device
-                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                label: Some("d3q19-vel-b"),
-                                contents: bytemuck::cast_slice(&vel_init),
-                                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                            });
-                    aa.vel_buffers = Some([va, vb]);
-                    self.vram_bytes += 2 * (n * 8) as u64;
-                    need_rebuild_bg = true;
-                } else if let Some([va, vb]) = &aa.vel_buffers {
-                    let vel_init: Vec<[u32; 2]> = macro_init
-                        .iter()
-                        .map(|m| [pack_2xf16(m[0], m[1]), pack_2xf16(m[2], 0.0)])
-                        .collect();
-                    let raw = bytemuck::cast_slice(&vel_init);
-                    self.gpu.queue.write_buffer(va, 0, raw);
-                    self.gpu.queue.write_buffer(vb, 0, raw);
-                }
-
-                let tiles = Self::build_active_tiles(&self.config, sdf);
-                let links = Self::build_boundary_links(&self.config, sdf);
-                aa.num_active_tiles = tiles.len() as u32;
-                aa.num_boundary_links = links.len() as u32;
-                aa.num_boundary_wgs = aa.num_boundary_links.div_ceil(64);
-                aa.active_body_ids = vec![1];
-                let num_macro_wgs = (n as u32).div_ceil(64);
-                self.num_partials = (aa.num_boundary_wgs + num_macro_wgs).max(1);
-
-                if tiles.len() > aa.active_tiles_cap {
-                    aa.active_tiles_cap = tiles.len();
-                    aa.active_tiles_buffer =
-                        self.gpu
-                            .device
-                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                label: Some("d3q19-active-tiles"),
-                                contents: bytemuck::cast_slice(&tiles),
-                                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                            });
-                    need_rebuild_bg = true;
-                } else {
-                    self.gpu.queue.write_buffer(
-                        &aa.active_tiles_buffer,
-                        0,
-                        bytemuck::cast_slice(&tiles),
-                    );
-                }
-
-                if links.len() > aa.links_cap {
-                    aa.links_cap = links.len();
-                    aa.links_buffer =
-                        self.gpu
-                            .device
-                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                label: Some("d3q19-boundary-links"),
-                                contents: bytemuck::cast_slice(&links),
-                                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                            });
-                    aa.bouzidi_vals_buffer =
-                        self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                            label: Some("d3q19-bouzidi-vals"),
-                            size: (aa.links_cap * std::mem::size_of::<f32>()) as u64,
-                            usage: wgpu::BufferUsages::STORAGE,
-                            mapped_at_creation: false,
-                        });
-                    need_rebuild_bg = true;
-                } else if !links.is_empty() {
-                    self.gpu
-                        .queue
-                        .write_buffer(&aa.links_buffer, 0, bytemuck::cast_slice(&links));
-                }
-
-                if self.num_partials > self.partial_cap {
-                    self.partial_cap = self.num_partials;
-                    let partial_bytes = (self.partial_cap as usize
-                        * std::mem::size_of::<PartialReduceRaw>())
-                        as u64;
-                    self.partial_reduce_buffer =
-                        self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                            label: Some("d3q19-partial-reduce"),
-                            size: partial_bytes,
-                            usage: wgpu::BufferUsages::STORAGE,
-                            mapped_at_creation: false,
-                        });
-                    self.reduce_bind_group =
-                        self.gpu
-                            .device
-                            .create_bind_group(&wgpu::BindGroupDescriptor {
-                                label: Some("force-reduce-bg"),
-                                layout: &self.reduce_bgl,
-                                entries: &[
-                                    wgpu::BindGroupEntry {
-                                        binding: 0,
-                                        resource: self.partial_reduce_buffer.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 1,
-                                        resource: self.total_reduce_buffer.as_entire_binding(),
-                                    },
-                                ],
-                            });
-                    need_rebuild_bg = true;
-                }
-                if need_rebuild_bg {
-                    aa.step_bgs = Self::build_aa_step_bgs(
-                        &self.gpu.device,
-                        &aa.step_bgl,
-                        &aa.uniform_buffer,
-                        &aa.f_buf_a,
-                        &aa.f_buf_b,
-                        &self.sdf_buffer,
-                        &self.macro_buffer,
-                        &aa.active_tiles_buffer,
-                        aa.vel_buffers.as_ref(),
-                        &aa.dummy_vel_buffers,
-                        &self.partial_reduce_buffer,
-                        &aa.fan_ports_buffer,
-                        &aa.zones_buffer,
-                    );
-                    aa.boundary_bgs = Self::build_aa_boundary_bgs(
-                        &self.gpu.device,
-                        &aa.boundary_bgl,
-                        &aa.uniform_buffer,
-                        &aa.f_buf_a,
-                        &aa.f_buf_b,
-                        &aa.links_buffer,
-                        &aa.bouzidi_vals_buffer,
-                        &self.partial_reduce_buffer,
-                        aa.vel_buffers.as_ref(),
-                        &aa.dummy_vel_buffers,
-                        &self.sdf_buffer,
-                    );
-                }
-
-                let total_init = TotalReduceRaw {
-                    num_partials: self.num_partials,
-                    ..TotalReduceRaw::zeroed()
-                };
-                self.gpu.queue.write_buffer(
-                    &self.total_reduce_buffer,
-                    0,
-                    bytemuck::bytes_of(&total_init),
-                );
-            }
-            SolverBackend::PackedF16(pf) => {
-                let mut f_packed = vec![0_u32; 10 * n];
-                let pairs_a = [1usize, 3, 5, 7, 8, 11, 12, 15, 16];
-                let pairs_b = [2usize, 4, 6, 10, 9, 14, 13, 18, 17];
-                let w32: [f32; 19] = std::array::from_fn(|q| D3Q19_W[q] as f32);
-                for (idx, &d) in sdf.iter().enumerate() {
-                    if d < 0.0 {
-                        macro_init[idx] = [0.0, 0.0, 0.0, 1.0];
+                    fluid_count += 1;
+                    let ux = if rest_start {
+                        0.0
+                    } else if d >= 2.0 {
+                        u_init_lb
                     } else {
-                        fluid_count += 1;
-                        let ux = if d >= 2.0 {
-                            self.config.u_lb
+                        u_init_lb * (d / 2.0).clamp(0.0, 1.0)
+                    };
+                    macro_init[idx] = [ux, 0.0, 0.0, 1.0];
+                    for q in 0..19 {
+                        out[q * n + idx] = if rest_start {
+                            u_rest[q]
+                        } else if d >= 2.0 {
+                            u_free[q]
                         } else {
-                            self.config.u_lb * (d / 2.0).clamp(0.0, 1.0)
-                        };
-                        macro_init[idx] = [ux, 0.0, 0.0, 1.0];
-                        let u_vals: [f32; 19] = std::array::from_fn(|q| {
                             d3q19_feq(q, 1.0, [f64::from(ux), 0.0, 0.0]) as f32
-                        });
-                        f_packed[idx] = pack_2xf16(u_vals[0] - w32[0], 0.0);
-                        for p in 0..9 {
-                            f_packed[(p + 1) * n + idx] = pack_2xf16(
-                                u_vals[pairs_a[p]] - w32[pairs_a[p]],
-                                u_vals[pairs_b[p]] - w32[pairs_b[p]],
-                            );
-                        }
+                        };
                     }
                 }
-                let raw = bytemuck::cast_slice(&f_packed);
-                self.gpu.queue.write_buffer(&pf.f_buffers[0], 0, raw);
-                self.gpu.queue.write_buffer(&pf.f_buffers[1], 0, raw);
-                pf.ping_pong = false;
             }
+            let f_init = InitPopBuf(out);
+            let (bytes_a, bytes_b) = f_init.as_split_bytes(n);
+            self.gpu.queue.write_buffer(&aa.f_buf_a, 0, bytes_a);
+            self.gpu.queue.write_buffer(&aa.f_buf_b, 0, bytes_b);
+
+            let needs_vel = matches!(
+                self.config.effective_turbulence(),
+                TurbulenceModel::Wale | TurbulenceModel::WaleWallModeled
+            );
+            let mut need_rebuild_bg = false;
+            if needs_vel && aa.vel_buffers.is_none() {
+                self.gpu.ensure_storage_binding_fits((n * 16) as u64)?;
+                let vel_init: Vec<[f32; 4]> =
+                    macro_init.iter().map(|m| [m[0], m[1], m[2], 0.0]).collect();
+                let va = self
+                    .gpu
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("d3q19-vel-a"),
+                        contents: bytemuck::cast_slice(&vel_init),
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    });
+                let vb = self
+                    .gpu
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("d3q19-vel-b"),
+                        contents: bytemuck::cast_slice(&vel_init),
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    });
+                aa.vel_buffers = Some([va, vb]);
+                self.vram_bytes += 2 * (n * 16) as u64;
+                need_rebuild_bg = true;
+            } else if let Some([va, vb]) = &aa.vel_buffers {
+                let vel_init: Vec<[f32; 4]> =
+                    macro_init.iter().map(|m| [m[0], m[1], m[2], 0.0]).collect();
+                let raw = bytemuck::cast_slice(&vel_init);
+                self.gpu.queue.write_buffer(va, 0, raw);
+                self.gpu.queue.write_buffer(vb, 0, raw);
+            }
+
+            let tiles = Self::build_active_tiles(&self.config, sdf);
+            let (links, exact_normal_links, thin_baffle_links) =
+                Self::build_boundary_links_with_hints(&self.config, sdf, body_ids, hints);
+            let mut unique_ids: Vec<u16> = links.iter().map(|l| l.body_id as u16).collect();
+            unique_ids.sort_unstable();
+            unique_ids.dedup();
+            if unique_ids.is_empty() {
+                unique_ids.push(1);
+            }
+            aa.num_active_tiles = tiles.len() as u32;
+            aa.num_boundary_links = links.len() as u32;
+            aa.num_boundary_wgs = aa.num_boundary_links.div_ceil(64);
+            aa.exact_normal_links = exact_normal_links;
+            aa.thin_baffle_links = thin_baffle_links;
+            aa.active_body_ids = unique_ids;
+            let num_macro_wgs = (n as u32).div_ceil(64);
+            self.num_partials = (aa.num_boundary_wgs + num_macro_wgs).max(1);
+
+            if tiles.len() > aa.active_tiles_cap {
+                aa.active_tiles_cap = tiles.len();
+                aa.active_tiles_buffer =
+                    self.gpu
+                        .device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("d3q19-active-tiles"),
+                            contents: bytemuck::cast_slice(&tiles),
+                            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                        });
+                need_rebuild_bg = true;
+            } else {
+                self.gpu.queue.write_buffer(
+                    &aa.active_tiles_buffer,
+                    0,
+                    bytemuck::cast_slice(&tiles),
+                );
+            }
+
+            if links.len() > aa.links_cap {
+                aa.links_cap = links.len();
+                aa.links_buffer =
+                    self.gpu
+                        .device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("d3q19-boundary-links"),
+                            contents: bytemuck::cast_slice(&links),
+                            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                        });
+                aa.bouzidi_vals_buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("d3q19-bouzidi-vals"),
+                    size: (aa.links_cap * std::mem::size_of::<f32>()) as u64,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
+                need_rebuild_bg = true;
+            } else if !links.is_empty() {
+                self.gpu
+                    .queue
+                    .write_buffer(&aa.links_buffer, 0, bytemuck::cast_slice(&links));
+            }
+
+            if self.num_partials > self.partial_cap {
+                self.partial_cap = self.num_partials;
+                let partial_bytes =
+                    (self.partial_cap as usize * std::mem::size_of::<PartialReduceRaw>()) as u64;
+                self.partial_reduce_buffer =
+                    self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("d3q19-partial-reduce"),
+                        size: partial_bytes,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    });
+                self.reduce_bind_group =
+                    self.gpu
+                        .device
+                        .create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("force-reduce-bg"),
+                            layout: &self.reduce_bgl,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: self.partial_reduce_buffer.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: self.total_reduce_buffer.as_entire_binding(),
+                                },
+                            ],
+                        });
+                need_rebuild_bg = true;
+            }
+            if need_rebuild_bg {
+                aa.step_bgs = Self::build_aa_step_bgs(
+                    &self.gpu.device,
+                    &aa.step_bgl,
+                    &aa.uniform_buffer,
+                    &aa.f_buf_a,
+                    &aa.f_buf_b,
+                    &self.sdf_buffer,
+                    &self.macro_buffer,
+                    &aa.active_tiles_buffer,
+                    aa.vel_buffers.as_ref(),
+                    &aa.dummy_vel_buffers,
+                    &self.partial_reduce_buffer,
+                    &aa.fan_ports_buffer,
+                    &aa.zones_buffer,
+                );
+                aa.boundary_bgs = Self::build_aa_boundary_bgs(
+                    &self.gpu.device,
+                    &aa.boundary_bgl,
+                    &aa.uniform_buffer,
+                    &aa.f_buf_a,
+                    &aa.f_buf_b,
+                    &aa.links_buffer,
+                    &aa.bouzidi_vals_buffer,
+                    &self.partial_reduce_buffer,
+                    aa.vel_buffers.as_ref(),
+                    &aa.dummy_vel_buffers,
+                    &self.sdf_buffer,
+                );
+            }
+
+            let total_init = TotalReduceRaw {
+                num_partials: self.num_partials,
+                ..TotalReduceRaw::zeroed()
+            };
+            self.gpu.queue.write_buffer(
+                &self.total_reduce_buffer,
+                0,
+                bytemuck::bytes_of(&total_init),
+            );
         }
 
         self.initial_mass = fluid_count as f64;
@@ -2123,37 +1880,10 @@ impl Lbm3dSolver {
         if steps == 0 {
             return;
         }
-        if matches!(self.backend, SolverBackend::PackedF16(_)) {
-            if let SolverBackend::PackedF16(pf) = &mut self.backend {
-                pf.step_in_encoder(
-                    &self.gpu,
-                    &self.config,
-                    &mut self.step_count,
-                    self.ramp_start_step,
-                    self.ramp_steps,
-                    self.u_prev_lb,
-                    encoder,
-                    &self.reduce_pipeline,
-                    &self.reduce_bind_group,
-                    steps,
-                    reduce_forces,
-                );
-            }
-            if self.config.passive_scalar.enabled {
-                if let Some(ps) = &mut self.passive_scalar {
-                    for _ in 0..steps {
-                        ps.step_in_encoder(encoder, self.config.nx, self.config.ny, self.config.nz);
-                    }
-                }
-            }
-            return;
-        }
 
         self.write_aa_uniform_slots(steps, reduce_forces);
         {
-            let SolverBackend::Aa(aa) = &self.backend else {
-                return;
-            };
+            let aa = &self.aa;
 
             let dispatch_tiles = dispatch_2d_for_wgs(aa.num_active_tiles);
             let dispatch_bnd = dispatch_2d_for_wgs(aa.num_boundary_wgs);
@@ -2236,9 +1966,7 @@ impl Lbm3dSolver {
     /// Encodes exactly one AA D3Q19 step (boundary + optional pre-force + collide/stream + optional post-force)
     /// into `encoder` using the pre-uploaded coupled uniform slots `60`/`61` (see [`Self::prepare_coupled_uniforms`]).
     pub fn encode_coupled_step(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        let SolverBackend::Aa(aa) = &self.backend else {
-            return;
-        };
+        let aa = &self.aa;
         let dispatch_tiles = dispatch_2d_for_wgs(aa.num_active_tiles);
         let dispatch_bnd = dispatch_2d_for_wgs(aa.num_boundary_wgs);
         let n_cells = (self.config.nx * self.config.ny * self.config.nz).max(1);
@@ -2289,14 +2017,27 @@ impl Lbm3dSolver {
     /// Returns the sorted list of unique solid `body_id`s currently present in the boundary links.
     #[must_use]
     pub fn active_body_ids(&self) -> &[u16] {
-        match &self.backend {
-            SolverBackend::Aa(aa) => &aa.active_body_ids,
-            SolverBackend::PackedF16(_) => &[],
-        }
+        &self.aa.active_body_ids
     }
 
-    /// Assigns per-cell solid `body_id` tags (`0` = fluid, `1..=65535` = solid part ID) to the
-    /// sparse boundary link table so GPU Momentum Exchange Method (MEM) can reduce 6-DoF
+    /// Number of double-sided sub-voxel thin-wall / baffle Bouzidi links active on the GPU.
+    #[must_use]
+    pub fn thin_baffle_link_count(&self) -> u32 {
+        self.aa.thin_baffle_links
+    }
+
+    /// Number of boundary links carrying exact BVH triangle normals instead of SDF finite differences.
+    #[must_use]
+    pub fn exact_normal_link_count(&self) -> u32 {
+        self.aa.exact_normal_links
+    }
+
+    /// Number of active solid/baffle boundary links.
+    #[must_use]
+    pub fn boundary_link_count(&self) -> u32 {
+        self.aa.num_boundary_links
+    }
+
     /// forces and right-hand moments independently per part without allocating extra GPU buffers.
     pub fn set_body_ids(&mut self, body_ids: &[u16], sdf: &[f32]) -> Result<(), GpuError> {
         let n = (self.config.nx as usize) * (self.config.ny as usize) * (self.config.nz as usize);
@@ -2316,11 +2057,7 @@ impl Lbm3dSolver {
             unique_ids.push(1);
         }
 
-        let SolverBackend::Aa(aa) = &mut self.backend else {
-            return Err(GpuError::Validation(
-                "set_body_ids requires AA D3Q19 backend".to_string(),
-            ));
-        };
+        let aa = &mut self.aa;
         let mut need_rebuild_bg = false;
         aa.num_boundary_links = links.len() as u32;
         aa.num_boundary_wgs = aa.num_boundary_links.div_ceil(64);
@@ -2442,11 +2179,7 @@ impl Lbm3dSolver {
         let dispatch_macro = dispatch_2d_for_wgs(n_cells.div_ceil(64));
 
         {
-            let SolverBackend::Aa(aa) = &self.backend else {
-                return Err(GpuError::Validation(
-                    "Instantaneous 6-DoF MEM reduction requires AA D3Q19 backend".to_string(),
-                ));
-            };
+            let aa = &self.aa;
             self.gpu
                 .queue
                 .write_buffer(&aa.uniform_buffer, 63 * 256, bytemuck::bytes_of(&u));
@@ -2510,19 +2243,10 @@ impl Lbm3dSolver {
         &mut self,
         pivot_lb: [f64; 3],
     ) -> Result<Vec<BodyForce6Dof>, GpuError> {
-        let ids: Vec<u16> = match &self.backend {
-            SolverBackend::Aa(aa) => {
-                if aa.num_boundary_links == 0 {
-                    return Ok(Vec::new());
-                }
-                aa.active_body_ids.clone()
-            }
-            SolverBackend::PackedF16(_) => {
-                return Err(GpuError::Validation(
-                    "sample_body_forces_6dof requires AA D3Q19 backend".to_string(),
-                ));
-            }
-        };
+        if self.aa.num_boundary_links == 0 {
+            return Ok(Vec::new());
+        }
+        let ids = self.aa.active_body_ids.clone();
 
         let center_lb = [
             0.5 * f64::from(self.config.nx),
@@ -2597,22 +2321,13 @@ impl Lbm3dSolver {
             self.force_inject = None;
             return;
         };
-        let SolverBackend::Aa(aa) = &self.backend else {
-            log::warn!("attach_force_field is not supported on PackedF16 backend; ignoring");
-            self.force_inject = None;
-            return;
-        };
-        let wgsl = if aa.is_f16 {
-            SHADER_FORCE_INJECT_F16
-        } else {
-            SHADER_FORCE_INJECT_F32
-        };
+        let aa = &self.aa;
         let shader = self
             .gpu
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("force_inject.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+                source: wgpu::ShaderSource::Wgsl(SHADER_FORCE_INJECT_F32.into()),
             });
         let bgl = self
             .gpu

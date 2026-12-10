@@ -191,6 +191,15 @@ impl MeshRenderer {
     }
 
     pub fn bind_solver(&mut self, device: &wgpu::Device, solver: &Lbm3dSolver) {
+        self.bind_buffers(device, solver.macro_buffer(), solver.sdf_buffer());
+    }
+
+    pub fn bind_buffers(
+        &mut self,
+        device: &wgpu::Device,
+        macro_buf: &wgpu::Buffer,
+        sdf_buf: &wgpu::Buffer,
+    ) {
         self.bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("mesh-bg"),
             layout: &self.bgl,
@@ -201,11 +210,11 @@ impl MeshRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: solver.macro_buffer().as_entire_binding(),
+                    resource: macro_buf.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: solver.sdf_buffer().as_entire_binding(),
+                    resource: sdf_buf.as_entire_binding(),
                 },
             ],
         }));
@@ -219,6 +228,26 @@ impl MeshRenderer {
         camera: &crate::OrbitCamera,
         draw: MeshDrawConfig,
     ) {
+        let cfg = solver.config();
+        self.render_dims(
+            queue,
+            rpass,
+            [cfg.nx, cfg.ny, cfg.nz],
+            solver.reference_velocity_lb(),
+            camera,
+            draw,
+        );
+    }
+
+    pub fn render_dims<'a>(
+        &'a self,
+        queue: &wgpu::Queue,
+        rpass: &mut wgpu::RenderPass<'a>,
+        dims: [u32; 3],
+        u_ref: f32,
+        camera: &crate::OrbitCamera,
+        draw: MeshDrawConfig,
+    ) {
         let (Some(bg), Some(vb), Some(ib)) =
             (&self.bind_group, &self.vertex_buffer, &self.index_buffer)
         else {
@@ -228,18 +257,18 @@ impl MeshRenderer {
             return;
         }
 
-        let cfg = solver.config();
+        let [nx, ny, nz] = dims;
         let view_proj = camera.view_proj(draw.aspect);
         let eye = camera.eye();
-        let (clip_min_lat, clip_max_lat) = draw.clip_box.lattice_bounds(cfg.nx, cfg.ny, cfg.nz);
+        let (clip_min_lat, clip_max_lat) = draw.clip_box.lattice_bounds(nx, ny, nz);
         let u = MeshUniforms {
             view_proj: view_proj.to_cols_array_2d(),
             eye_pos: [eye.x, eye.y, eye.z, 1.0],
-            nx: cfg.nx,
-            ny: cfg.ny,
-            nz: cfg.nz,
+            nx,
+            ny,
+            nz,
             surface_mode: draw.mode as u32,
-            u_ref: solver.reference_velocity_lb(),
+            u_ref,
             clip_z_max: draw.clip_z_max,
             clip_y_max: draw.clip_y_max,
             _pad2: 0.0,

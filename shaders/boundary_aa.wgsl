@@ -40,6 +40,10 @@ struct BoundaryLink {
     opp_q: u32,
     qw: f32,
     body_id: u32,
+    nx_w: f32,
+    ny_w: f32,
+    nz_w: f32,
+    link_flags: u32,
 };
 
 struct PartialReduce {
@@ -71,14 +75,15 @@ struct PartialReduce {
 @group(0) @binding(3) var<storage, read_write> bouzidi_vals: array<f32>;
 @group(0) @binding(4) var<storage, read_write> partial_reduce: array<PartialReduce>;
 @group(0) @binding(5) var<storage, read_write> f_buf_b: array<f32>;
-@group(0) @binding(6) var<storage, read> vel_in: array<vec2<u32>>;
+@group(0) @binding(6) var<storage, read> vel_in: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read> sdf: array<f32>;
 
 fn unpack_vel(idx: u32) -> vec3<f32> {
-    let p = vel_in[idx];
-    let xy = unpack2x16float(p.x);
-    let zw = unpack2x16float(p.y);
-    return vec3<f32>(xy.x, xy.y, zw.x);
+    return vel_in[idx].xyz;
+}
+
+fn unpack_drho(idx: u32) -> f32 {
+    return vel_in[idx].w;
 }
 
 fn wrap_i(c_in: i32, dim: i32, periodic: bool) -> i32 {
@@ -137,6 +142,54 @@ fn sample_vel_trilinear(p: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(u_acc, w_sum);
 }
 
+fn sample_drho_trilinear(p: vec3<f32>) -> vec2<f32> {
+    let nxi = i32(u.nx);
+    let nyi = i32(u.ny);
+    let nzi = i32(u.nz);
+    let px = clamp(p.x, 0.0, f32(nxi - 1));
+    let py = clamp(p.y, 0.0, f32(nyi - 1));
+    let z_per = (u.flags & 1u) != 0u;
+    let pz = select(clamp(p.z, 0.0, f32(nzi - 1)), p.z, z_per);
+
+    let x0_f = floor(px);
+    let y0_f = floor(py);
+    let z0_f = floor(pz);
+    let tx = px - x0_f;
+    let ty = py - y0_f;
+    let tz = pz - z0_f;
+
+    let x0_r = i32(x0_f);
+    let y0_r = i32(y0_f);
+    let z0_r = i32(z0_f);
+    let x_per = (u.flags & 2u) != 0u;
+    let y_per = (u.flags & 4u) != 0u;
+
+    let xs = array<i32, 2>(wrap_i(x0_r, nxi, x_per), wrap_i(x0_r + 1, nxi, x_per));
+    let ys = array<i32, 2>(wrap_i(y0_r, nyi, y_per), wrap_i(y0_r + 1, nyi, y_per));
+    let zs = array<i32, 2>(wrap_i(z0_r, nzi, z_per), wrap_i(z0_r + 1, nzi, z_per));
+    let wx = array<f32, 2>(1.0 - tx, tx);
+    let wy = array<f32, 2>(1.0 - ty, ty);
+    let wz = array<f32, 2>(1.0 - tz, tz);
+
+    var dr_acc = 0.0;
+    var w_sum = 0.0;
+    let sy = u.nx;
+    let sz = u.nx * u.ny;
+    for (var dz = 0u; dz < 2u; dz = dz + 1u) {
+        for (var dy = 0u; dy < 2u; dy = dy + 1u) {
+            for (var dx = 0u; dx < 2u; dx = dx + 1u) {
+                let c_idx = u32(xs[dx]) + sy * u32(ys[dy]) + sz * u32(zs[dz]);
+                if sdf[c_idx] >= 0.0 {
+                    let w = wx[dx] * wy[dy] * wz[dz];
+                    dr_acc = dr_acc + w * unpack_drho(c_idx);
+                    w_sum = w_sum + w;
+                }
+            }
+        }
+    }
+    return vec2<f32>(dr_acc, w_sum);
+}
+
 fn read_slot(q: u32, cell: u32) -> f32 {
     if q < 10u {
         return f_buf_a[q * u.n_cells + cell];
@@ -178,7 +231,9 @@ struct WmlesWallState {
     alpha: f32,
 };
 
-fn compute_wmles_slip(fluid_idx: u32, q: u32) -> WmlesWallState {
+fn compute_wmles_slip(link: BoundaryLink) -> WmlesWallState {
+    let fluid_idx = link.fluid_idx;
+    let q = link.q;
     let nx = u.nx;
     let ny = u.ny;
     let nz = u.nz;
@@ -188,44 +243,54 @@ fn compute_wmles_slip(fluid_idx: u32, q: u32) -> WmlesWallState {
     let tmp = fluid_idx / nx;
     let y = tmp % ny;
     let z = tmp / ny;
-    let d_here = max(sdf[fluid_idx], 0.0);
+    let c_len = length(vec3<f32>(f32(EX[q]), f32(EY[q]), f32(EZ[q])));
+    let d_here = select(
+        max(sdf[fluid_idx], 0.0),
+        clamp(link.qw * c_len, 0.02, 1.415),
+        (link.link_flags & 2u) != 0u,
+    );
 
-    var grad_d = vec3<f32>(0.0);
-    if x > 0u && x + 1u < nx {
-        grad_d.x = 0.5 * (sdf[fluid_idx + 1u] - sdf[fluid_idx - 1u]);
-    } else if (u.flags & 2u) != 0u {
-        let xp_i = select(fluid_idx + 1u, sy * y + sz * z, x + 1u >= nx);
-        let xm_i = select(fluid_idx - 1u, (nx - 1u) + sy * y + sz * z, x == 0u);
-        grad_d.x = 0.5 * (sdf[xp_i] - sdf[xm_i]);
-    } else if x + 1u < nx {
-        grad_d.x = sdf[fluid_idx + 1u] - sdf[fluid_idx];
-    } else if x > 0u {
-        grad_d.x = sdf[fluid_idx] - sdf[fluid_idx - 1u];
+    var n_w = vec3<f32>(link.nx_w, link.ny_w, link.nz_w);
+    if (link.link_flags & 1u) != 0u && length(n_w) > 0.5 {
+        n_w = normalize(n_w);
+    } else {
+        var grad_d = vec3<f32>(0.0);
+        if x > 0u && x + 1u < nx {
+            grad_d.x = 0.5 * (sdf[fluid_idx + 1u] - sdf[fluid_idx - 1u]);
+        } else if (u.flags & 2u) != 0u {
+            let xp_i = select(fluid_idx + 1u, sy * y + sz * z, x + 1u >= nx);
+            let xm_i = select(fluid_idx - 1u, (nx - 1u) + sy * y + sz * z, x == 0u);
+            grad_d.x = 0.5 * (sdf[xp_i] - sdf[xm_i]);
+        } else if x + 1u < nx {
+            grad_d.x = sdf[fluid_idx + 1u] - sdf[fluid_idx];
+        } else if x > 0u {
+            grad_d.x = sdf[fluid_idx] - sdf[fluid_idx - 1u];
+        }
+
+        if y > 0u && y + 1u < ny {
+            grad_d.y = 0.5 * (sdf[fluid_idx + sy] - sdf[fluid_idx - sy]);
+        } else if y + 1u < ny {
+            grad_d.y = sdf[fluid_idx + sy] - sdf[fluid_idx];
+        } else if y > 0u {
+            grad_d.y = sdf[fluid_idx] - sdf[fluid_idx - sy];
+        }
+
+        if z > 0u && z + 1u < nz {
+            grad_d.z = 0.5 * (sdf[fluid_idx + sz] - sdf[fluid_idx - sz]);
+        } else if (u.flags & 1u) != 0u {
+            let zp_i = select(fluid_idx + sz, x + sy * y, z + 1u >= nz);
+            let zm_i = select(fluid_idx - sz, x + sy * y + sz * (nz - 1u), z == 0u);
+            grad_d.z = 0.5 * (sdf[zp_i] - sdf[zm_i]);
+        } else if z + 1u < nz {
+            grad_d.z = sdf[fluid_idx + sz] - sdf[fluid_idx];
+        } else if z > 0u {
+            grad_d.z = sdf[fluid_idx] - sdf[fluid_idx - sz];
+        }
+
+        let g_len = length(grad_d);
+        let n_fallback = normalize(vec3<f32>(f32(EX[q]), f32(EY[q]), f32(EZ[q])));
+        n_w = select(n_fallback, grad_d / max(g_len, 1.0e-5), g_len > 1.0e-4);
     }
-
-    if y > 0u && y + 1u < ny {
-        grad_d.y = 0.5 * (sdf[fluid_idx + sy] - sdf[fluid_idx - sy]);
-    } else if y + 1u < ny {
-        grad_d.y = sdf[fluid_idx + sy] - sdf[fluid_idx];
-    } else if y > 0u {
-        grad_d.y = sdf[fluid_idx] - sdf[fluid_idx - sy];
-    }
-
-    if z > 0u && z + 1u < nz {
-        grad_d.z = 0.5 * (sdf[fluid_idx + sz] - sdf[fluid_idx - sz]);
-    } else if (u.flags & 1u) != 0u {
-        let zp_i = select(fluid_idx + sz, x + sy * y, z + 1u >= nz);
-        let zm_i = select(fluid_idx - sz, x + sy * y + sz * (nz - 1u), z == 0u);
-        grad_d.z = 0.5 * (sdf[zp_i] - sdf[zm_i]);
-    } else if z + 1u < nz {
-        grad_d.z = sdf[fluid_idx + sz] - sdf[fluid_idx];
-    } else if z > 0u {
-        grad_d.z = sdf[fluid_idx] - sdf[fluid_idx - sz];
-    }
-
-    let g_len = length(grad_d);
-    let n_fallback = normalize(vec3<f32>(f32(EX[q]), f32(EY[q]), f32(EZ[q])));
-    let n_w = select(n_fallback, grad_d / max(g_len, 1.0e-5), g_len > 1.0e-4);
 
     let step_n = max(2.0 - d_here, 1.0);
     var y_ex = d_here + step_n;
@@ -284,7 +349,30 @@ fn compute_wmles_slip(fluid_idx: u32, q: u32) -> WmlesWallState {
         + 7.8 * ((1.0 / 11.0) * e1 - (1.0 / 11.0) * e2 + (0.33 * y_ref_plus / 11.0) * e2);
     let u_slip_ref = u_tau * max(u_ref_plus - y_ref_plus * du_ref_plus, 0.0);
 
-    let u_slip_target = min(u_slip_ref, 0.85 * u_tan);
+    let u_ex_hat = u_ex_tan_vec / u_tan;
+    let u_slip_eq = min(u_slip_ref, 0.85 * u_tan);
+
+    // Non-equilibrium streamwise pressure-gradient correction using the exact Duprat et al. (2011)
+    // pressure-gradient velocity scale u_p = (nu_0 * |dp/ds|)^(1/3) (grid-height independent):
+    // Under zero/favorable PG (dp/ds <= 0), apg_factor = 1.0 identically.
+    // Under strong adverse PG approaching separation (u_p >= u_tau), apg_factor = u_tau^2 / (u_tau^2 + u_p^2)
+    // smoothly relaxes both u_slip and alpha toward exact no-slip MEM without perturbing attached airfoils.
+    let s_dr_p = sample_drho_trilinear(p_ex + u_ex_hat);
+    let s_dr_m = sample_drho_trilinear(p_ex - u_ex_hat);
+    var u_tau_eff = u_tau;
+    var apg_factor = 1.0;
+    if s_dr_p.y > 0.25 && s_dr_m.y > 0.25 {
+        let dp_ds = (1.0 / 6.0) * (s_dr_p.x / s_dr_p.y - s_dr_m.x / s_dr_m.y);
+        if dp_ds > 0.0 {
+            let u_p = pow(nu0 * dp_ds, 0.33333334);
+            let u_tau2 = u_tau * u_tau;
+            let u_p2 = u_p * u_p;
+            apg_factor = clamp(u_tau2 / max(u_tau2 + u_p2, 1.0e-12), 0.15, 1.0);
+            u_tau_eff = u_tau * sqrt(apg_factor);
+        }
+    }
+
+    let u_slip_target = u_slip_eq * apg_factor;
 
     // Smooth shear-preserving passive-wall separation guard (grid-shift invariant, zero ratchet):
     // Along an attached linear/concave-down profile from u_slip_target at y=0 to u_tan at y=y_ex,
@@ -295,16 +383,15 @@ fn compute_wmles_slip(fluid_idx: u32, q: u32) -> WmlesWallState {
     let u1 = unpack_vel(fluid_idx);
     let u1_tan_vec = u1 - dot(u1, n_w) * n_w;
     let u1_tan = length(u1_tan_vec);
-    let u_ex_hat = u_ex_tan_vec / u_tan;
     let u1_proj = dot(u1_tan_vec, u_ex_hat);
     let align_cos = u1_proj / max(u1_tan, 1.0e-8);
     let w_align = smoothstep(0.0, 0.5, align_cos);
-    let shear_drop = (min(d_here, y_ex) / max(y_ex, 0.5)) * max(u_tan - u_slip_target, 0.0);
+    let shear_drop = (min(d_here, y_ex) / max(y_ex, 0.5)) * max(u_tan - u_slip_eq, 0.0);
     let u_passive = max(u1_proj - shear_drop, 0.0);
 
     let u_slip_mag = min(w_wm * w_align * min(u_slip_target, u_passive), 0.15);
-    let alpha = clamp(u_slip_mag / max(u_slip_target, 1.0e-8), 0.0, 1.0);
-    return WmlesWallState(u_ex_hat * u_slip_mag, n_w, u_ex_hat, u_tau, alpha);
+    let alpha = clamp(u_slip_mag / max(u_slip_eq, 1.0e-8), 0.0, 1.0);
+    return WmlesWallState(u_ex_hat * u_slip_mag, n_w, u_ex_hat, u_tau_eff, alpha);
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -364,7 +451,7 @@ fn boundary_pre_main(
         var wmles = WmlesWallState(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0.0);
         var delta_u = 0.0;
         if ((u.flags >> 12u) & 3u) == 3u && (u.flags & 16384u) != 0u {
-            wmles = compute_wmles_slip(link.fluid_idx, link.q);
+            wmles = compute_wmles_slip(link);
             delta_u = 6.0 * wq * dot(c_vec, wmles.u_slip);
         }
 

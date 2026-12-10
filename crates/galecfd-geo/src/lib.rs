@@ -14,7 +14,7 @@ pub mod vector2d;
 pub mod voxelize;
 pub mod vtk_export;
 
-pub use bvh::Bvh;
+pub use bvh::{Bvh, ClosestSurfaceHit};
 pub use fsi_export::{
     export_calculix_inp, export_freecad_fem_json, export_fsi_csv, export_fsi_vtp,
     project_analytical_loads_to_mesh, project_voxel_loads_to_mesh, ConservationMode,
@@ -54,7 +54,8 @@ pub use vector2d::load_vector2d_file;
 pub use vector2d::{load_vector2d_bytes, parse_dxf_bytes, parse_svg_bytes, Contour2D, Vector2D};
 pub use voxelize::{
     map_mesh_to_nested_level, transform_mesh_to_lattice, voxelize_composite_meshes, voxelize_mesh,
-    voxelize_transformed_mesh, CompositeBodyInput, TransformConfig, VoxelGrid,
+    voxelize_transformed_mesh, CompositeBodyInput, FeatureFocusBox, SurfaceBoundaryHints,
+    ThinBaffleLink, TransformConfig, VoxelGrid,
 };
 pub use vtk_export::{
     base64_decode, base64_encode, extract_vtk_f32_array, write_vti_string, write_vtp_string,
@@ -461,6 +462,81 @@ f 1 2 4
             v_srv.sdf[bay_idx] > 0.0,
             "2U center fan bay blocked: sdf={}",
             v_srv.sdf[bay_idx]
+        );
+    }
+
+    #[test]
+    fn surface_hints_exact_normals_thin_baffles_and_feature_focus() {
+        // 1. Sphere exact BVH outward normals must match analytical radial direction (> 0.99)
+        let sphere = generate_sphere(0.5, 24, 48);
+        let center = glam::Vec3::new(32.0, 24.0, 24.0);
+        let vs = voxelize_mesh(
+            &sphere,
+            64,
+            48,
+            48,
+            &TransformConfig {
+                target_length_lb: Some(16.0),
+                center_lb: Some(center.to_array()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !vs.surface_hints.cell_normals.is_empty(),
+            "sphere must populate exact narrow-band BVH normals"
+        );
+        let mut dot_sum = 0.0_f64;
+        let mut cnt = 0usize;
+        for &(idx, n_arr) in &vs.surface_hints.cell_normals {
+            let x = (idx % vs.nx) as f32;
+            let tmp = idx / vs.nx;
+            let y = (tmp % vs.ny) as f32;
+            let z = (tmp / vs.ny) as f32;
+            let expected = (glam::Vec3::new(x, y, z) - center).normalize();
+            let got = glam::Vec3::from_array(n_arr);
+            dot_sum += f64::from(got.dot(expected));
+            cnt += 1;
+        }
+        let mean_dot = dot_sum / cnt.max(1) as f64;
+        assert!(
+            mean_dot > 0.99,
+            "BVH outward normals on sphere must match analytical radial direction (got mean dot {mean_dot:.4})"
+        );
+
+        // 2. Razor-thin trailing edge on NACA 0012 at coarse resolution must emit double-sided thin baffles
+        let wing = generate_naca_4digit("0012", 1.0, 0.5, 48, 8, true).expect("naca0012");
+        let vw = voxelize_mesh(
+            &wing,
+            96,
+            48,
+            16,
+            &TransformConfig {
+                target_length_lb: Some(36.0),
+                center_lb: Some([36.0, 24.0, 7.5]),
+                full_span_z: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            !vw.surface_hints.thin_baffles.is_empty(),
+            "thin NACA trailing edge must produce double-sided sub-voxel baffle links"
+        );
+        for b in &vw.surface_hints.thin_baffles {
+            assert!(
+                (0.02..=0.98).contains(&b.qw),
+                "baffle qw out of bounds: {}",
+                b.qw
+            );
+            assert!(
+                glam::Vec3::from_array(b.normal).length() > 0.9,
+                "baffle normal must be unit length"
+            );
+            assert!(vw.sdf[b.fluid_idx as usize] >= 0.0);
+            assert!(vw.sdf[b.other_idx as usize] >= 0.0);
+        }
+        assert!(
+            vw.surface_hints.feature_focus.is_some(),
+            "airfoil must auto-detect high-curvature leading/trailing-edge feature focus box"
         );
     }
 }

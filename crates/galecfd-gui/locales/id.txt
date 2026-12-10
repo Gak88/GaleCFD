@@ -62,7 +62,6 @@ grid_fast = Cepat (128×64×64)
 grid_default = Standar (256×128×128)
 grid_high = Tinggi (384×160×160)
 grid_ultra = Ultra (512×256×256)
-grid_ultra_plus = Ultra+ (768×384×352 F16 — 103.8M)
 grid_custom = Kustom
 nested_refinement = Penghalusan Bersarang 2:1
 view_label = Tampilan:
@@ -78,8 +77,6 @@ turb_laminar = Laminer (Tanpa Model)
 turb_wale = WALE LES
 turb_wmles = WALE + Dinding Geser WMLES
 turb_smagorinsky = Smagorinsky LES
-precision_label = Presisi:
-precision_f16 = f16 (2× Kapasitas RAM)
 ref_area_label = Luas Acuan:
 area_frontal = Frontal
 area_planform = Planform (Sayap)
@@ -276,6 +273,5 @@ use_mesh_scale_btn = Pakai X ({0} m)
 fluid_is_liquid_checkbox = Fluida tak termampatkan (kontinum)
 mars_nominal_note = Referensi CO2 Mars: 210 K (-63.2 °C), 793 Pa
 mach_warning_fmt = Ma={0} > 0.30: melampaui batas LBM tak termampatkan
-f16_low_drag_warning_fmt = F16 dengan |Cd|={0} < 0.05: risiko derau kuantisasi (gunakan f32)
 liquid_compress_warning_fmt = Drift cairan {0}% > 5%: kurangi laju/ΔP (tanpa kavitasi)
 scalar_nested_note = Skalar pasif memerlukan grid tunggal (matikan Nested)

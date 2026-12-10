@@ -267,7 +267,28 @@ impl QCriterionRenderer {
         depth_view: &wgpu::TextureView,
     ) {
         let cfg = solver.config();
-        let dims = (cfg.nx.max(1), cfg.ny.max(1), cfg.nz.max(1));
+        self.bind_buffers(
+            device,
+            [cfg.nx, cfg.ny, cfg.nz],
+            solver.macro_buffer(),
+            solver.sdf_buffer(),
+            depth_view,
+        );
+    }
+
+    pub fn bind_buffers(
+        &mut self,
+        device: &wgpu::Device,
+        grid_dims: [u32; 3],
+        macro_buf: &wgpu::Buffer,
+        sdf_buf: &wgpu::Buffer,
+        depth_view: &wgpu::TextureView,
+    ) {
+        let dims = (
+            grid_dims[0].max(1),
+            grid_dims[1].max(1),
+            grid_dims[2].max(1),
+        );
         if dims != self.grid_dims || self.q_texture.is_none() {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("q-criterion-3d-tex"),
@@ -300,11 +321,11 @@ impl QCriterionRenderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: solver.macro_buffer().as_entire_binding(),
+                        resource: macro_buf.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: solver.sdf_buffer().as_entire_binding(),
+                        resource: sdf_buf.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
@@ -355,11 +376,38 @@ impl QCriterionRenderer {
         settings: &QCriterionSettings,
         clip_box: crate::ClipBox,
     ) {
+        let cfg = solver.config();
+        self.compute_volume_dims(
+            queue,
+            encoder,
+            [cfg.nx, cfg.ny, cfg.nz],
+            solver.reference_velocity_lb(),
+            cfg.char_length_lb,
+            camera,
+            viewport_rect,
+            settings,
+            clip_box,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_volume_dims(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        dims: [u32; 3],
+        u_lb: f32,
+        char_length_lb: f32,
+        camera: &OrbitCamera,
+        viewport_rect: [f32; 4],
+        settings: &QCriterionSettings,
+        clip_box: crate::ClipBox,
+    ) {
         if !settings.enabled || viewport_rect[2] <= 0.0 || viewport_rect[3] <= 0.0 {
             return;
         }
-        let cfg = solver.config();
-        if cfg.nx < 16 || cfg.ny < 8 || cfg.nz < 4 {
+        let [nx, ny, nz] = dims;
+        if nx < 16 || ny < 8 || nz < 4 {
             return;
         }
         let Some(compute_bg) = &self.compute_bg else {
@@ -371,10 +419,10 @@ impl QCriterionRenderer {
         let inv_vp: Mat4 = view_proj.inverse();
         let eye: Vec3 = camera.eye();
 
-        let ny_f = cfg.ny as f32;
-        let hx = 0.5 * (cfg.nx as f32) / ny_f;
+        let ny_f = ny as f32;
+        let hx = 0.5 * (nx as f32) / ny_f;
         let hy = 0.5;
-        let hz = 0.5 * (cfg.nz as f32) / ny_f;
+        let hz = 0.5 * (nz as f32) / ny_f;
         let dx_w = 1.0 / ny_f;
         let mut box_min = [-hx + 2.0 * dx_w, -hy + 2.0 * dx_w, -hz + dx_w, 0.0];
         let mut box_max = [
@@ -384,7 +432,7 @@ impl QCriterionRenderer {
             0.0,
         ];
         if clip_box.enabled {
-            let (c_min, c_max) = clip_box.world_bounds(cfg.nx, cfg.ny, cfg.nz);
+            let (c_min, c_max) = clip_box.world_bounds(nx, ny, nz);
             box_min[0] = box_min[0].max(c_min.x);
             box_min[1] = box_min[1].max(c_min.y);
             box_min[2] = box_min[2].max(c_min.z);
@@ -399,12 +447,12 @@ impl QCriterionRenderer {
             box_min,
             box_max,
             viewport_rect,
-            nx: cfg.nx,
-            ny: cfg.ny,
-            nz: cfg.nz,
+            nx,
+            ny,
+            nz,
             color_mode: settings.color_mode as u32,
-            u_lb: solver.reference_velocity_lb(),
-            char_length_lb: cfg.char_length_lb.max(2.0),
+            u_lb,
+            char_length_lb: char_length_lb.max(2.0),
             q_threshold: settings.threshold.max(0.05),
             opacity: settings.opacity.clamp(0.0, 1.0),
         };
@@ -416,7 +464,7 @@ impl QCriterionRenderer {
         });
         cpass.set_pipeline(&self.compute_pipeline);
         cpass.set_bind_group(0, compute_bg, &[]);
-        cpass.dispatch_workgroups(cfg.nx.div_ceil(32), cfg.ny.div_ceil(2), cfg.nz.div_ceil(2));
+        cpass.dispatch_workgroups(nx.div_ceil(32), ny.div_ceil(2), nz.div_ceil(2));
     }
 
     pub fn render<'a>(&'a self, rpass: &mut wgpu::RenderPass<'a>, settings: &QCriterionSettings) {
